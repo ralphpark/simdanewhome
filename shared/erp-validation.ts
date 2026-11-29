@@ -31,12 +31,14 @@ export function isBusinessNumber(value: string): boolean {
 }
 
 export const loginName = z.string().trim().regex(/^[a-z0-9._-]{3,30}$/, "영문 소문자·숫자·점·밑줄·붙임표로 3~30자를 입력해 주세요.");
+export const slackUserId = z.string().trim().regex(/^U[A-Z0-9]{8,}$/, "U로 시작하는 슬랙 사용자 ID를 입력해 주세요.");
 export const passwordInput = z.string().min(10, "비밀번호를 10자 이상 입력해 주세요.").max(256, "비밀번호는 256자까지 입력할 수 있습니다.");
 const accountMessage = "계좌번호는 적지 않습니다. 별칭만 적어 주세요.";
 const withoutAccount = (schema: z.ZodString) => schema.refine(value => !containsAccountNumber(value), accountMessage);
 const memoText = z.string().trim().max(5000, "5,000자까지 입력할 수 있습니다.");
 export const safeNote = withoutAccount(memoText)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
+export const activityNoteInput = safeNote.refine(value => value.length > 0, "메모를 입력해 주세요.");
 const aliasText = memoText.refine(value => !containsAccountNumber(value, "alias"), accountMessage)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
 export const staffNameInput = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(100, "이름은 100자까지 입력할 수 있습니다."));
@@ -98,6 +100,10 @@ export const channelInput = createInsertSchema(erpChannels).omit(systemFields).e
   pg: z.enum(paymentProviders).nullish(), settlementBank: z.enum(settlementBanks).nullish(),
   pgAdminUrl: webAddress, siteAdminUrl: webAddress, ownerStaffId,
 }).strict();
+
+export const clientPatch = clientInput.partial();
+export const sitePatch = siteInput.omit({ clientId: true }).partial();
+export const channelPatch = channelInput.partial();
 
 export type ClientInput = z.infer<typeof clientInput>;
 export type SiteInput = z.infer<typeof siteInput>;

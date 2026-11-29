@@ -83,7 +83,7 @@ test("list predicates preserve wildcard characters as literals and combine filte
   assert.equal(clientsQuery.safeParse({ sort: "danger" }).success, false);
 });
 
-const member: ErpStaff = { id: "00000000-0000-4000-8000-000000000001", name: "직원", login: "member", role: "member", active: true, lastLoginAt: null };
+const member: ErpStaff = { id: "00000000-0000-4000-8000-000000000001", name: "직원", login: "member", role: "member", active: true, lastLoginAt: null, slackUserId: null };
 const owner = { ...member, role: "owner" as const };
 function fixtureStore(partial: Partial<ErpStore> = {}) {
   // Unexpected method calls fail the request instead of silently answering.
@@ -165,7 +165,7 @@ test("login rotates the session without removing homepage administrator status a
   assert.equal(session.isAdmin, true);
 });
 
-test("bot routes require the configured bearer even with a session and cannot write with a bot token", async () => {
+test("bot routes require the configured bearer even with a session and keep web writes session-only", async () => {
   const token = "fixture-token";
   assert.equal(matchesBotToken("Bearer fixture-token", undefined), false);
   assert.equal(matchesBotToken("Basic fixture-token", token), false);
@@ -226,7 +226,7 @@ test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용�
     businessType: "서비스", businessItem: "조경", invoiceEmail: null, status: "진행중", categories: ["정기관리"],
     billingMethod: "월 정액", monthlyFee: 0, payerNames: "정원상사", contactPerson: "김담당", phone: "01012345678",
     email: "garden@example.invalid", address: "정원로", ownerStaffName: "박담당", memo: "입금 123456789012" };
-  const site = { name: "본관", address: "정원로 1", visitCycle: "월 1회", preContact: "방문 전 010-1234-5678로 전화",
+  const site = { id: "site-1", name: "본관", address: "정원로 1", visitCycle: "월 1회", preContact: "방문 전 010-1234-5678로 전화",
     accessNotes: "비번: fixture", careNotes: "입금 123456789012", contactPerson: "이소장", phone: "0212345678" };
   const row = (id: number, fields: unknown[]) => [String(id), ...Object.values(client), ...fields];
   const noSite = Object.values(site).map(() => null);
@@ -239,7 +239,7 @@ test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용�
   assert.equal(first.status, 200);
   assert.equal(first.body.hasMore, false);
   assert.equal(first.body.items.length, 20);
-  assert.deepEqual(first.body.items[0], { ...client, memo: "가림", sites: [
+  assert.deepEqual(first.body.items[0], { id: "1", ...client, memo: "가림", sites: [
     { ...site, accessNotes: "가림", careNotes: "가림" }, { ...site, name: "별관", accessNotes: "후문 주차", careNotes: "가림" },
   ] });
   assert.deepEqual(first.body.items[1].sites, []);
@@ -443,4 +443,80 @@ test("기존 쿠키가 있는 429는 express-session의 touch·set·destroy를 �
   assert.equal(destroy.mock.callCount(), 0);
   assert.equal((await inMemoryRequest("/still-admin", cookie)).statusCode, 200);
   assert.equal(touch.mock.callCount(), 1);
+});
+
+test("봇 쓰기는 토큰과 연결된 직원을 확인한 뒤 웹 검사와 보관 경로만 사용한다", async () => {
+  const user = "U12345678", header = "Bearer fixture";
+  const archives: unknown[] = [];
+  const router = createErpRouter(fixtureStore({
+    async linkedStaff(id) { return id === user ? member : undefined; },
+    async archiveRecord(...args) { archives.push(args); return {} as any; },
+  }), { ERP_BOT_TOKEN: "fixture" });
+  const send = (method: string, path: string, body: object) => request(router, { method, path: "/bot/" + path, header, body });
+  assert.deepEqual((await send("GET", "staff/by-slack/" + user, {})).body, { name: member.name, role: "member" });
+  assert.equal((await send("GET", "staff/by-slack/U00000000", {})).status, 404);
+  for (const slackUserId of [undefined, "U00000000", "invalid"]) {
+    assert.equal((await send("POST", "clients", { name: "정원", slackUserId })).status, 403);
+  }
+  assert.equal((await request(router, { path: "/bot/clients", method: "POST", session: signedIn(), body: { slackUserId: user, name: "정원" } })).status, 401);
+  for (const [method, path, body] of [
+    ["POST", "clients", { memo: "123456789012", name: "정원" }],
+    ["PATCH", "sites/" + member.id, { careNotes: "123456789012" }],
+    ["PATCH", "channels/" + member.id, { settlementAccountAlias: "123456789012" }],
+    ["POST", "activity/note", { entity: "site", id: member.id, note: "123456789012" }],
+  ] as const) {
+    const result = await send(method, path, { ...body, slackUserId: user });
+    assert.equal(result.status, 400);
+    assert.match(JSON.stringify(result.body.fields), /계좌번호/);
+    assert.doesNotMatch(JSON.stringify(result.body), /123456789012/);
+  }
+  for (const entity of ["client", "site"]) {
+    const path = entity + "s/" + member.id;
+    assert.equal((await send("DELETE", path, { slackUserId: user })).status, 404);
+    assert.equal((await send("POST", path + "/restore", { slackUserId: user })).status, 404);
+    assert.equal((await send("POST", path + "/archive", { slackUserId: user })).status, 200);
+  }
+  assert.deepEqual(archives, ["client", "site"].map(entity => [entity, member.id, true, { staffId: member.id, slackUserId: user }]));
+  assert.equal((await send("POST", "channels", { slackUserId: user, site: "몰" })).status, 404);
+  assert.equal((await send("POST", "channels/" + member.id + "/archive", { slackUserId: user })).status, 404);
+  assert.equal((await send("POST", "activity/note", { slackUserId: user, entity: "staff", id: member.id, note: "메모" })).status, 403);
+});
+
+test("직원 연결을 대표만 설정·해제하고 중복 ID는 필드 오류로 표시한다", async () => {
+  const path = "/staff/" + member.id;
+  const user = "U12345678";
+  const patches: unknown[] = [];
+  const router = createErpRouter(fixtureStore({ async getStaff() { return owner; },
+    async updateStaff(_id, patch) {
+      patches.push(patch);
+      if (patch.slackUserId === "U00000000") throw Object.assign(Error(), { code: "23505", constraint: "erp_staff_slack_user_id_idx" });
+      return { ...member, ...patch };
+    },
+  }));
+  const edit = (slackUserId: string | null, api = router) => request(api, { method: "PATCH", path, body: { slackUserId }, session: signedIn() });
+  assert.equal((await edit(user, createErpRouter(fixtureStore()))).status, 403);
+  assert.equal((await edit("U123")).status, 400);
+  assert.equal((await edit(user)).body.slackUserId, user);
+  assert.equal((await edit(null)).body.slackUserId, null);
+  const duplicate = await edit("U00000000");
+  assert.equal(duplicate.status, 409);
+  assert.ok(duplicate.body.fields.slackUserId);
+  assert.deepEqual(patches, [{ slackUserId: user }, { slackUserId: null }, { slackUserId: "U00000000" }]);
+});
+
+test("슬랙 메모는 저장 시 연결·활성·잠금을 재확인하고 같은 트랜잭션에 작성자와 경유 표시를 기록한다", async () => {
+  const actor = { staffId: member.id, slackUserId: "U12345678" };
+  const { store, calls } = recordingStore(sql => sql.startsWith("select") ? [[member.id]] : []);
+  await store.note("site", member.id, "후문 방문", actor);
+  const [begin, staff, site, activity, commit] = calls;
+  assert.equal(begin.sql, "begin");
+  assert.match(staff.sql, /"slack_user_id" = .*"active" = .*"locked_until" is null or .*"locked_until" <= statement_timestamp\(\).*for share/);
+  assert.deepEqual(staff.params, [member.id, actor.slackUserId, true]);
+  assert.match(site.sql, /"erp_sites".*for key share/);
+  assert.match(activity.sql, /insert into "erp_activity"/);
+  for (const value of ["site", "note", actor.staffId, "via: slack\n후문 방문"]) assert.ok(activity.params.includes(value));
+  assert.equal(commit.sql, "commit");
+  const denied = recordingStore(() => []);
+  await assert.rejects(denied.store.note("site", member.id, "메모", actor), { status: 403 });
+  assert.ok(denied.calls.every(q => !q.sql.startsWith("insert")));
 });

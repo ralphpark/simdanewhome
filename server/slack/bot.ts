@@ -2,7 +2,8 @@ import { pathToFileURL } from "node:url";
 import { LogLevel, SocketModeClient, type Logger } from "@slack/socket-mode";
 import { WebAPIPlatformError, WebClient } from "@slack/web-api";
 import { answerQuestion, AssistantError } from "./assistant";
-import { createToolExecutor } from "./erp-tools";
+import { createConfirmations, type Interaction } from "./confirmations";
+import { createBotWriteApi, createToolExecutor, type TargetNames } from "./erp-tools";
 import { createModelRouter } from "./model";
 import { loadChannelRoles, roles, type ChannelRoles, type RoleName } from "./roles";
 
@@ -57,7 +58,7 @@ function logError(stage: string, error: unknown) {
 }
 
 export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<string>,
-  answer: (context: string[], question: string, role: RoleName) => Promise<string>, channelRoles?: ChannelRoles) {
+  answer: (context: string[], question: string, role: RoleName, incoming: Incoming) => Promise<string>, channelRoles?: ChannelRoles) {
   const recent = new Map<string, string>();
   const eventIds = new Set<string>();
   const names = new Map<string, string>([[self, "심다비서"]]);
@@ -147,7 +148,7 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
     try {
       const context = await conversation(incoming);
       const name = await userName(incoming.user);
-      chunks = splitReply(await answer(context, `${name}: ${question}`, role));
+      chunks = splitReply(await answer(context, `${name}: ${question}`, role, incoming));
       if (!chunks.length) throw new AssistantError("EmptyReply");
     } catch (error) {
       logError("slack_reply", error);
@@ -180,10 +181,17 @@ async function main(env: NodeJS.ProcessEnv) {
   const { user_id: self } = await web.auth.test();
   if (!self) throw new AssistantError("MissingBotUserId");
   const call = createModelRouter(env);
-  const execute = createToolExecutor(env.NOTION_TOKEN!);
+  const confirmations = createConfirmations(web.chat, createBotWriteApi());
   const channelRoles = await loadChannelRoles(env.SLACK_CHANNEL_ROLES_FILE);
   const handle = createEventHandler(web, self, allowedUsers(env.SLACK_ALLOWED_USER_IDS),
-    (context, question, role) => answerQuestion(context, question, call, execute, role), channelRoles);
+    (context, question, role, { user, target }) => {
+      const targets: TargetNames = new Map();
+      const read = createToolExecutor(env.NOTION_TOKEN!, fetch, undefined, targets);
+      return answerQuestion(context, question, call, read, role, tool => confirmations.propose(user, target, tool, targets));
+    }, channelRoles);
+  socket.on("interactive", (envelope: Interaction) => {
+    void confirmations.interact(envelope).catch(error => logError("slack_interactive", error));
+  });
   for (const type of ["app_mention", "message"]) {
     socket.on(type, (envelope: Envelope) => { void handle(envelope).catch(error => logError("slack_event_error", error)); });
   }

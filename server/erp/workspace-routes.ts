@@ -3,21 +3,22 @@ import { randomBytes } from "node:crypto";
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { activityEntities, staffRoles } from "../../shared/erp-options";
-import { channelInput, clientInput, loginName, passwordInput, safeNote, siteInput, staffNameInput } from "../../shared/erp-validation";
+import { activityNoteInput, channelInput, channelPatch, clientInput, clientPatch, loginName, passwordInput, siteInput, sitePatch, slackUserId, staffNameInput } from "../../shared/erp-validation";
 import { hashPassword, matchesBotToken, requireErp, requireOwner } from "./auth";
-import { channelsQuery, clientsQuery, ErpStoreError, type BusinessEntity, type ErpStore } from "./store";
+import { channelsQuery, clientsQuery, ErpStoreError, type BusinessEntity, type ErpStore, type WriteActor } from "./store";
 
 const uuid = z.string().uuid("항목 번호를 확인해 주세요.");
 const staffInput = z.object({
   name: staffNameInput,
   login: loginName,
+  slackUserId: slackUserId.nullish(),
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
 const activityQuery = z.object({ entity: z.enum(activityEntities), id: uuid }).strict();
 const noteInput = activityQuery.extend({
   entity: z.enum(["client", "site", "channel", "staff"]),
-  note: safeNote.refine(value => value.length > 0, "메모를 입력해 주세요."),
+  note: activityNoteInput,
 });
 const loginInput = z.object({ login: loginName, password: z.string().min(1).max(256) }).strict();
 const passwordChange = z.object({ currentPassword: z.string().min(1).max(256), newPassword: passwordInput }).strict();
@@ -59,6 +60,11 @@ export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
       delete (req as Partial<Request>).session;
     }
     res.status(err.status).json({ message: err.message, fields: err.fields });
+    return;
+  }
+  const dbError = err?.cause ?? err;
+  if (dbError?.code === "23505" && dbError.constraint === "erp_staff_slack_user_id_idx") {
+    res.status(409).json({ message: "이미 다른 직원과 연결된 슬랙 사용자 ID입니다.", fields: { slackUserId: "기존 직원의 연결을 먼저 해제해 주세요." } });
     return;
   }
   if (err?.code === "23503" || err?.cause?.code === "23503") {
@@ -116,6 +122,15 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
   }));
   router.get("/bot/channels", handle(async (_req, res) => res.json(await store.botChannels())));
   router.get("/bot/clients/summary", handle(async (_req, res) => res.json(await store.botClientSummary())));
+  router.get("/bot/staff/by-slack/:slackUserId", handle(async (req, res) => {
+    const user = slackUserId.safeParse(req.params.slackUserId);
+    const staff = user.success && await store.linkedStaff(user.data);
+    if (!staff) throw new ErpStoreError(404, "연결된 ERP 직원을 찾을 수 없습니다.");
+    res.json({ name: staff.name, role: staff.role });
+  }));
+  router.use("/bot", recordWrites(store, true));
+  const missing: RequestHandler = (_req, res) => { res.status(404).json({ message: "ERP 경로를 찾을 수 없습니다." }); };
+  router.use("/bot", missing);
   router.post("/login", handle(async (req, res) => {
     const { login, password } = loginInput.parse(req.body);
     const ip = loginIp(req.ip);
@@ -168,38 +183,63 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
   router.get("/clients/:id", handle(async (req, res) => res.json(await store.clientDetail(uuid.parse(req.params.id)))));
   router.get("/sites/:id", handle(async (req, res) => res.json(await store.getRecord("site", uuid.parse(req.params.id)))));
   router.get("/channels/:id", handle(async (req, res) => res.json(await store.getRecord("channel", uuid.parse(req.params.id)))));
-  router.post("/clients", handle(async (req, res) =>
-    res.json(await store.createRecord({ entity: "client", data: clientInput.parse(req.body) }, res.locals.erpStaff.id))));
-  router.post("/sites", handle(async (req, res) =>
-    res.json(await store.createRecord({ entity: "site", data: siteInput.parse(req.body) }, res.locals.erpStaff.id))));
-  router.post("/channels", handle(async (req, res) =>
-    res.json(await store.createRecord({ entity: "channel", data: channelInput.parse(req.body) }, res.locals.erpStaff.id))));
-  router.patch("/clients/:id", handle(async (req, res) =>
-    res.json(await store.updateRecord(uuid.parse(req.params.id), { entity: "client", data: nonempty(clientInput.partial().parse(req.body)) }, res.locals.erpStaff.id))));
-  router.patch("/sites/:id", handle(async (req, res) =>
-    res.json(await store.updateRecord(uuid.parse(req.params.id), { entity: "site", data: nonempty(siteInput.omit({ clientId: true }).partial().parse(req.body)) }, res.locals.erpStaff.id))));
-  router.patch("/channels/:id", handle(async (req, res) =>
-    res.json(await store.updateRecord(uuid.parse(req.params.id), { entity: "channel", data: nonempty(channelInput.partial().parse(req.body)) }, res.locals.erpStaff.id))));
-  for (const entity of ["client", "site", "channel"] satisfies BusinessEntity[]) {
-    for (const action of ["archive", "restore"]) {
-      router.post(`/${entity}s/:id/${action}`, handle(async (req, res) => {
-        emptyBody.parse(req.body);
-        res.json(await store.archiveRecord(entity, uuid.parse(req.params.id), action === "archive", res.locals.erpStaff.id));
-      }));
-    }
-  }
+  router.use(recordWrites(store, false));
   router.get("/activity", handle(async (req, res) => {
     const { entity, id } = activityQuery.parse(req.query);
     assertActivityAccess(entity, res.locals.erpStaff.role);
     res.json(await store.activity(entity, id));
   }));
-  router.post("/activity/note", handle(async (req, res) => {
-    const { entity, id, note } = noteInput.parse(req.body);
-    assertActivityAccess(entity, res.locals.erpStaff.role);
-    await store.note(entity, id, note, res.locals.erpStaff.id);
-    res.json({ success: true });
-  }));
-  router.use((_req, res) => res.status(404).json({ message: "ERP 경로를 찾을 수 없습니다." }));
+  router.use(missing);
   router.use(workspaceError);
+  return router;
+}
+
+// Both transports register the same record handlers. Only the web also mounts
+// channel creation, channel archival, restoration and staff notes.
+function recordWrites(store: ErpStore, bot: boolean) {
+  const router = Router();
+  type Write = (body: unknown, id: string, actor: WriteActor, role: string) => Promise<unknown>;
+  function write(fn: Write) {
+    return handle(async (req, res) => {
+      let body = req.body;
+      let staff = res.locals.erpStaff;
+      let actor: WriteActor;
+      if (bot) {
+        const link = slackUserId.safeParse(body?.slackUserId);
+        const linked = link.success && await store.linkedStaff(link.data);
+        if (!linked) throw new ErpStoreError(403, "사용 가능한 ERP 직원 연결이 필요합니다.");
+        staff = linked;
+        actor = { staffId: staff.id, slackUserId: link.data };
+        const { slackUserId: _user, ...fields } = body;
+        body = fields;
+      } else {
+        actor = staff.id;
+      }
+      const result = await fn(body, req.params.id && uuid.parse(req.params.id), actor, staff.role);
+      res.json(bot ? { success: true } : result);
+    });
+  }
+  router.post("/clients", write((body, _id, actor) => store.createRecord({ entity: "client", data: clientInput.parse(body) }, actor)));
+  router.post("/sites", write((body, _id, actor) => store.createRecord({ entity: "site", data: siteInput.parse(body) }, actor)));
+  if (!bot) router.post("/channels", write((body, _id, actor) => store.createRecord({ entity: "channel", data: channelInput.parse(body) }, actor)));
+  router.patch("/clients/:id", write((body, id, actor) => store.updateRecord(id, { entity: "client", data: nonempty(clientPatch.parse(body)) }, actor)));
+  router.patch("/sites/:id", write((body, id, actor) => store.updateRecord(id, { entity: "site", data: nonempty(sitePatch.parse(body)) }, actor)));
+  router.patch("/channels/:id", write((body, id, actor) => store.updateRecord(id, { entity: "channel", data: nonempty(channelPatch.parse(body)) }, actor)));
+  for (const entity of ["client", "site", "channel"] satisfies BusinessEntity[]) {
+    if (bot && entity === "channel") continue;
+    for (const action of bot ? ["archive"] : ["archive", "restore"]) {
+      router.post(`/${entity}s/:id/${action}`, write((body, id, actor) => {
+        emptyBody.parse(body);
+        return store.archiveRecord(entity, id, action === "archive", actor);
+      }));
+    }
+  }
+  router.post("/activity/note", write(async (body, _id, actor, role) => {
+    const { entity, id, note } = noteInput.parse(body);
+    if (bot && entity === "staff") throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
+    assertActivityAccess(entity, role);
+    await store.note(entity, id, note, actor);
+    return { success: true };
+  }));
   return router;
 }

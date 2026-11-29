@@ -6,6 +6,7 @@ import { Check, KeyRound, Pencil, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { slackUserId } from "@shared/erp-validation";
 import { roleLabels } from "@shared/erp-options";
 import type { ErpStaff, TemporaryPasswordResponse } from "@shared/erp-schema";
 import { ErpError, errorText, useWorkspaceRequest, sessionChanged, useErpQuery, useRefresh } from "./api";
@@ -62,7 +63,7 @@ function StaffEditor({ person, ids, self }: { person?: ErpStaff; ids: string[]; 
   const path = "/erp/settings/staff";
   const search = useSearch();
   const title = person?.name ?? "직원 추가";
-  const defaults = { name: person?.name ?? "", login: person?.login ?? "", role: person?.role ?? "member", active: person?.active ?? true };
+  const defaults = { slackUserId: person?.slackUserId ?? "", name: person?.name ?? "", login: person?.login ?? "", role: person?.role ?? "member", active: person?.active ?? true };
   const [draft, setDraft] = useState(defaults);
   const [edit, setEdit] = useState(!person);
   const [error, setError] = useState<unknown>();
@@ -77,14 +78,17 @@ function StaffEditor({ person, ids, self }: { person?: ErpStaff; ids: string[]; 
     if (busy) return;
     setBusy(true); setSaved(false); setError(undefined);
     try {
+      const link = slackUserId.nullable().safeParse(draft.slackUserId.trim() || null);
+      if (!reset && !link.success) throw new ErpError(400, "슬랙 사용자 ID를 확인해 주세요.", { slackUserId: link.error.issues[0].message });
       if (reset || !person) {
         const result = reset ? await request<TemporaryPasswordResponse>("staff/" + person!.id + "/reset-password", "POST")
-          : await request<TemporaryPasswordResponse>("staff", "POST", { name: draft.name, login: draft.login, role: draft.role });
+          : await request<TemporaryPasswordResponse>("staff", "POST", { name: draft.name, login: draft.login, role: draft.role, slackUserId: link.data });
         cache.setQueryData<ErpStaff[]>(["staff"], staff => [...(staff ?? []).filter(item => item.id !== result.staff.id), result.staff]);
         setIssued(result);
         return;
       } else {
-        const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => key !== "login" && defaults[key as keyof typeof draft] !== value));
+        const changes: Record<string, unknown> = Object.fromEntries(Object.entries(draft).filter(([key, value]) => key !== "login" && defaults[key as keyof typeof draft] !== value));
+        if ("slackUserId" in changes) changes.slackUserId = link.data;
         if (Object.keys(changes).length) await request("staff/" + person.id, "PATCH", changes);
         setEdit(false); setSaved(true); window.dispatchEvent(new Event(sessionChanged));
       }
@@ -115,6 +119,7 @@ function StaffEditor({ person, ids, self }: { person?: ErpStaff; ids: string[]; 
       {person && !edit ? <dl className="erp-staff-fields erp-staff-read">
         <div><dt>이름</dt><dd>{person.name}</dd></div>
         <div><dt>아이디</dt><dd>{person.login}</dd></div>
+        <div><dt>슬랙 사용자 ID</dt><dd>{person.slackUserId || "연결 안 됨"}</dd></div>
         <div><dt>권한</dt><dd>{roleLabels[person.role]}</dd></div>
         <div><dt>계정 상태</dt><dd>{person.active ? "활성" : "비활성"}</dd></div>
         <div><dt>마지막 로그인</dt><dd className={person.lastLoginAt ? undefined : "erp-missing"}>{dateLabel(person.lastLoginAt)}</dd></div>
@@ -124,6 +129,10 @@ function StaffEditor({ person, ids, self }: { person?: ErpStaff; ids: string[]; 
             pattern={key === "login" ? "[a-z0-9._\\-]{3,30}" : undefined} aria-describedby={"error-" + key}
             autoCapitalize={key === "login" ? "none" : undefined} autoComplete="off" onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
           {key === "login" && !person && <small>영문 소문자, 숫자, 마침표, 밑줄, 하이픈으로 3~30자</small>}{errorField(error, key)}</div>)}
+        <div><label htmlFor="staff-slack">슬랙 사용자 ID</label>
+          <Input id="staff-slack" value={draft.slackUserId} disabled={busy} autoCapitalize="none" autoComplete="off"
+            aria-describedby="staff-slack-hint error-slackUserId" onChange={e => setDraft({ ...draft, slackUserId: e.target.value })} />
+          <small id="staff-slack-hint">슬랙 프로필에서 복사한 멤버 ID를 입력하세요. 비우고 저장하면 연결이 해제됩니다.</small>{errorField(error, "slackUserId")}</div>
         <div><label htmlFor="staff-role">권한</label><select id="staff-role" value={draft.role} disabled={busy} onChange={e => setDraft({ ...draft, role: e.target.value as ErpStaff["role"] })}>
           <option value="member">직원</option><option value="owner">대표</option></select>{errorField(error, "role")}</div>
         {person && <div><label htmlFor="staff-active">계정 상태</label><select id="staff-active" disabled={busy} value={String(draft.active)}

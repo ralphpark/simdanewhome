@@ -127,11 +127,13 @@ test("관계 페이지 중복·404를 캐시하고 한 호출에서 최대 20개
 });
 
 test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 칸, 한도 표시, HTTP 상태만 반환한다", async () => {
-  const row = { name: "심다 꽃집", legalName: "심다상회", businessNumber: "1234567890", representative: "김대표",
+  const clientId = "00000000-0000-4000-8000-000000000001", siteId = "00000000-0000-4000-8000-000000000002";
+  const targets = new Map<string, string>();
+  const row = { id: clientId, name: "심다 꽃집", legalName: "심다상회", businessNumber: "1234567890", representative: "김대표",
     businessType: "도매", businessItem: "화훼", invoiceEmail: "billing@example.com",
     status: "진행중", categories: ["정기관리", "정원"], billingMethod: "월 정액", monthlyFee: 0,
     payerNames: "심다", contactPerson: "김담당", phone: "02-123-4567", email: null, address: "꽃길 1",
-    ownerStaffName: "박담당", memo: "가림", login: "excluded", sites: [{ name: "본관", address: "꽃길 2", visitCycle: "월 1회",
+    ownerStaffName: "박담당", memo: "가림", login: "excluded", sites: [{ id: siteId, name: "본관", address: "꽃길 2", visitCycle: "월 1회",
       preContact: "먼저 전화", accessNotes: "후문 주차", careNotes: "가림", contactPerson: "이담당", phone: null, sourceId: "excluded" }] };
   const execute = createToolExecutor("notion-fixture", async (url, init) => {
     const request = new URL(String(url));
@@ -143,17 +145,18 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
     if (request.searchParams.get("q") === "오류") return new Response("fixture-sensitive-response", { status: 403 });
     assert.equal(request.searchParams.get("q"), "심다 & 꽃");
     return Response.json({ items: Array(20).fill(row), hasMore: true });
-  }, { baseUrl: "https://erp.example", token: "erp-fixture" });
+  }, { baseUrl: "https://erp.example", token: "erp-fixture" }, targets);
   const lookup = (name: string) => execute({ id: "find", name: "find_customers", input: { name } });
   const result = JSON.parse(String((await lookup("심다 & 꽃")).content));
   assert.equal(result.거래처.length, 20);
   assert.equal(result.추가결과, true);
-  assert.deepEqual(result.거래처[0], { 거래처명: "심다 꽃집", 상호: "심다상회", 사업자번호: "123-45-67890",
+  assert.deepEqual(result.거래처[0], { 번호: clientId, 거래처명: "심다 꽃집", 상호: "심다상회", 사업자번호: "123-45-67890",
     대표자명: "김대표", 업태: "도매", 종목: "화훼", "계산서 이메일": "billing@example.com",
     상태: "진행중", 구분: ["정기관리", "정원"], "청구 방식": "월 정액", "월 관리비": 0, 입금자명: "심다",
     "고객 담당자": "김담당", 연락처: "02-123-4567", 이메일: null, 주소: "꽃길 1", "우리 담당": "박담당", 메모: "가림",
-    현장: [{ "현장 이름": "본관", 주소: "꽃길 2", "방문 주기": "월 1회", "사전 연락": "먼저 전화", "주차·출입 요령": "후문 주차",
+    현장: [{ 번호: siteId, "현장 이름": "본관", 주소: "꽃길 2", "방문 주기": "월 1회", "사전 연락": "먼저 전화", "주차·출입 요령": "후문 주차",
       "관리 유의사항": "가림", "현장 담당자": "이담당", 연락처: null }] });
+  assert.deepEqual(Array.from(targets), [["client/" + clientId, "심다 꽃집"], ["site/" + siteId, "심다 꽃집 / 본관"]]);
   assert.deepEqual(await lookup("오류"), { type: "tool_result", tool_use_id: "find", is_error: true,
     content: "ERP 조회 실패 (HTTP 403)" });
 });

@@ -1,9 +1,12 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { clientCategories, clientStatuses, visitCycles } from "../../shared/erp-options";
+import { billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "../../shared/erp-options";
 import type { BotChannel, BotClient, BotSite } from "../../shared/erp-schema";
 import { createNotionRequest } from "../erp/notion-client";
 import { BILL, BILLING_DATA_SOURCE_ID, CUSTOMER, CUSTOMER_DATA_SOURCE_ID, STATUS } from "../erp/notion-schema";
+
+import { activityNoteInput, channelPatch, clientInput, clientPatch, siteInput, sitePatch } from "../../shared/erp-validation";
+import { channelWrites, clientWrites, type WriteTool } from "./roles";
 
 const statuses = [STATUS.ready, STATUS.pending, STATUS.complete, STATUS.failed] as const;
 function customerName(min: number) {
@@ -22,7 +25,7 @@ const billsInput = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
-export const tools: Anthropic.Tool[] = [
+const readTools: Anthropic.Tool[] = [
   { name: "find_bills", description: "노션 청구 조회. from/to는 계산서 발행일 양 끝을 포함한다. 거래처명 배열의 null은 이름을 확인하지 못한 관계다.",
     input_schema: { type: "object", additionalProperties: false, properties: {
       status: { type: "string", enum: statuses },
@@ -39,7 +42,7 @@ export const tools: Anthropic.Tool[] = [
     input_schema: { type: "object", properties: {}, additionalProperties: false } },
 ];
 
-class ToolError extends Error {}
+export class ToolError extends Error {}
 
 export function parseToolInput(name: string, input: unknown) {
   if (name === "find_customers") {
@@ -78,17 +81,91 @@ const customerLabels = {
   businessType: "업태", businessItem: "종목", invoiceEmail: "계산서 이메일",
   status: "상태", billingMethod: "청구 방식", payerNames: "입금자명", contactPerson: "고객 담당자",
   phone: "연락처", email: "이메일", address: "주소", ownerStaffName: "우리 담당", memo: "메모",
-} satisfies TextLabels<Omit<BotClient, "monthlyFee" | "categories" | "sites">>;
+} satisfies TextLabels<Omit<BotClient, "id" | "monthlyFee" | "categories" | "sites">>;
 const siteLabels = {
   name: "현장 이름", address: "주소", visitCycle: "방문 주기", preContact: "사전 연락", accessNotes: "주차·출입 요령",
   careNotes: "관리 유의사항", contactPerson: "현장 담당자", phone: "연락처",
-} satisfies TextLabels<BotSite>;
+} satisfies TextLabels<Omit<BotSite, "id">>;
 const channelLabels = {
   site: "사이트", url: "주소", purpose: "용도", platform: "운영 플랫폼", pg: "결제사",
   paymentMethods: "결제 수단", fee: "수수료", settlementCycle: "정산 주기", settlementBank: "정산 은행",
   settlementAccountAlias: "정산 계좌 별칭", refundMethod: "환불 방법", pgSupport: "결제사 고객센터",
   pgAdminUrl: "결제사 관리자", siteAdminUrl: "사이트 관리자",
-} satisfies TextLabels<BotChannel>;
+} satisfies TextLabels<Omit<BotChannel, "id">>;
+
+type Entity = "client" | "site" | "channel";
+type Action = "create" | "update" | "archive" | "note";
+const entityNames = { client: "거래처", site: "현장", channel: "채널" };
+const actionNames = { create: "추가", update: "수정", archive: "보관", note: "메모" };
+const labels: Record<Entity, Record<string, string>> = {
+  client: { ...customerLabels, categories: "구분", monthlyFee: "월 관리비", ownerStaffId: "담당 직원 번호" },
+  site: { ...siteLabels, clientId: "거래처 번호" },
+  channel: { ...channelLabels, memo: "메모", ownerStaffId: "담당 직원 번호" },
+};
+const choices: Record<string, readonly string[]> = { status: clientStatuses, billingMethod: billingMethods,
+  visitCycle: visitCycles, purpose: channelPurposes, platform: channelPlatforms, pg: paymentProviders, settlementBank: settlementBanks };
+const uuid = z.string().uuid("ERP 항목 번호를 확인해 주세요.");
+function operation(name: WriteTool) {
+  const [action, entity] = name.split("_") as [Action, Entity];
+  const schema = entity === "channel" ? channelPatch : entity === "site"
+    ? (action === "create" ? siteInput : sitePatch) : (action === "create" ? clientInput : clientPatch);
+  return { action, entity, schema, title: entityNames[entity] + " " + actionNames[action] };
+}
+function writeTool(name: WriteTool): Anthropic.Tool {
+  const { action, entity, schema, title } = operation(name);
+  const properties: Record<string, unknown> = {};
+  if (action !== "create") properties.id = { type: "string", format: "uuid", description: "이번 ERP 조회 결과의 항목 번호" };
+  if (action === "note") properties.note = { type: "string", description: "활동 기록에 남길 메모" };
+  if (action === "create" || action === "update") {
+    const fields: Record<string, unknown> = {};
+    for (const [key, field] of Object.entries(schema.shape)) {
+      const type = key === "categories" ? "array" : key === "monthlyFee" ? "integer" : "string";
+      fields[key] = { type: field.isNullable() ? [type, "null"] : type, description: labels[entity][key],
+        ...(key === "categories" && { items: { type: "string", enum: clientCategories } }),
+        ...(choices[key] && { enum: field.isNullable() ? [...choices[key], null] : choices[key] }) };
+    }
+    properties.data = { type: "object", properties: fields, additionalProperties: false,
+      required: Object.entries(schema.shape).filter(([, field]) => !field.isOptional()).map(([key]) => key) };
+  }
+  return { name, description: title + " 내용을 제안한다. 기존 항목과 상위 거래처는 현재 조회한 번호를 사용한다. 요청자가 버튼으로 확인해야 저장된다.",
+    input_schema: { type: "object", properties, required: Object.keys(properties), additionalProperties: false } };
+}
+export const tools: Anthropic.Tool[] = [...readTools, ...[...clientWrites, ...channelWrites].map(writeTool)];
+
+export type WriteProposal = { path: string; method: "POST" | "PATCH"; body: Record<string, unknown>; summary: string };
+export type TargetNames = Map<string, string>;
+export function prepareWrite(name: WriteTool, input: unknown, targets: TargetNames): WriteProposal {
+  const { action, entity, schema, title } = operation(name);
+  const args = action === "note" ? z.object({ id: uuid, note: activityNoteInput }).strict().parse(input)
+    : action === "archive" ? z.object({ id: uuid }).strict().parse(input)
+    : action === "create" ? z.object({ data: schema }).strict().parse(input)
+    : z.object({ id: uuid, data: schema }).strict().parse(input);
+  const id = "id" in args ? args.id : undefined;
+  let path = entity + "s" + (id ? "/" + id : "");
+  const body: Record<string, unknown> = "data" in args ? { ...args.data } : {};
+  const lines = [title];
+  function target(kind: Entity, key: string) {
+    const label = targets.get(kind + "/" + key);
+    if (!label) throw new ToolError(entityNames[kind] + "를 먼저 조회해 대상을 확인해 주세요.");
+    return label + " (" + key + ")";
+  }
+  if (id) lines.push("대상 · " + target(entity, id));
+  if ("note" in args) {
+    path = "activity/note";
+    Object.assign(body, { entity, id, note: args.note });
+    lines.push("메모 · " + args.note);
+  } else if (action === "archive") {
+    path += "/archive";
+  } else {
+    if (action === "update" && !Object.keys(body).length) throw new ToolError("변경할 내용을 입력해 주세요.");
+    for (const [key, value] of Object.entries(body)) {
+      const display = key === "clientId" ? target("client", String(value))
+        : Array.isArray(value) ? value.join(", ") || "비움" : value === null ? "비움" : String(value);
+      lines.push(labels[entity][key] + " · " + display);
+    }
+  }
+  return { path, method: action === "update" ? "PATCH" : "POST", body, summary: lines.join("\n") };
+}
 
 const erpRow = z.record(z.unknown());
 const erpList = z.object({ items: z.array(erpRow), hasMore: z.boolean() });
@@ -111,10 +188,16 @@ function textFields(item: Record<string, unknown>, labels: Record<string, string
     return [label, value];
   }));
 }
-function customerRow(item: Record<string, unknown>) {
+function targetNumber(entity: Entity, item: Record<string, unknown>, targets?: TargetNames, parent?: string) {
+  if (typeof item.id !== "string" || !uuid.safeParse(item.id).success) return {};
+  const name = String(entity === "channel" ? item.site : item.name);
+  targets?.set(entity + "/" + item.id, parent ? parent + " / " + name : name);
+  return { 번호: item.id };
+}
+function customerRow(item: Record<string, unknown>, targets?: TargetNames) {
   const { monthlyFee, categories, sites } = clientFields.parse(item);
-  return { ...textFields(item, customerLabels), 구분: categories, "월 관리비": monthlyFee,
-    현장: sites.map(site => textFields(site, siteLabels)) };
+  return { ...textFields(item, customerLabels), ...targetNumber("client", item, targets), 구분: categories, "월 관리비": monthlyFee,
+    현장: sites.map(site => ({ ...textFields(site, siteLabels), ...targetNumber("site", site, targets, String(item.name)) })) };
 }
 
 export function billRow(page: Page, names: ReadonlyMap<string, string | null>) {
@@ -129,8 +212,49 @@ export function billRow(page: Page, names: ReadonlyMap<string, string | null>) {
     "발행 상태": p[BILL.status]?.select?.name ?? null, "승인번호 있음": Boolean(textValue(p[BILL.approval]?.rich_text)) };
 }
 
+type ErpConfig = { baseUrl: string; token?: string };
+function createErpRequest(fetchImpl: typeof fetch, erp?: ErpConfig) {
+  return async (path: string, method: "GET" | "POST" | "PATCH", body?: object, q?: string) => {
+    const erpToken = erp ? erp.token : process.env.ERP_BOT_TOKEN;
+    if (!erpToken?.trim()) throw new ToolError("ERP_BOT_TOKEN 설정이 필요합니다.");
+    const url = new URL(`/api/erp/bot/${path}`, erp?.baseUrl || process.env.ERP_BASE_URL || "https://simda.kr");
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
+      throw new ToolError("ERP_BASE_URL은 HTTPS 주소여야 합니다.");
+    }
+    if (q) url.searchParams.set("q", q);
+    return fetchImpl(url, {
+      method, headers: { Authorization: `Bearer ${erpToken}`, ...(body && { "Content-Type": "application/json" }) },
+      ...(body && { body: JSON.stringify(body) }),
+      redirect: "error", signal: AbortSignal.timeout(15_000),
+    });
+  };
+}
+
+export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConfig) {
+  const request = createErpRequest(fetchImpl, erp);
+  return {
+    async linkedStaff(user: string) {
+      const response = await request("staff/by-slack/" + encodeURIComponent(user), "GET");
+      if (response.status === 404) return null;
+      if (!response.ok) throw new ToolError(`ERP 직원 조회 실패 (HTTP ${response.status})`);
+      return z.object({ name: z.string(), role: z.enum(staffRoles) }).parse(await response.json());
+    },
+    async save(user: string, proposal: WriteProposal) {
+      const response = await request(proposal.path, proposal.method, { ...proposal.body, slackUserId: user });
+      if (!response.ok) {
+        const error = z.object({ message: z.string(), fields: z.record(z.string()).optional() })
+          .safeParse(await response.json().catch(() => null));
+        const detail = error.success ? [error.data.message, ...Object.values(error.data.fields ?? {})].join(" ") : "";
+        throw new ToolError(`ERP 저장 오류 (HTTP ${response.status}) ${detail}`.trim().slice(0, 500));
+      }
+      z.object({ success: z.literal(true) }).parse(await response.json());
+    },
+  };
+}
+
 export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetch,
-  erp?: { baseUrl: string; token?: string }) {
+  erp?: ErpConfig, targets?: TargetNames) {
+  const erpRequest = createErpRequest(fetchImpl, erp);
   const request = createNotionRequest(token, fetchImpl);
 
   async function* query(source: string, filter: unknown, pageSize: number,
@@ -154,17 +278,7 @@ export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetc
     query(CUSTOMER_DATA_SOURCE_ID, { property: CUSTOMER.title, title: { contains: name } }, size);
 
   async function readErp(entity: "clients" | "channels" | "clients/summary", name?: string) {
-    const erpToken = erp ? erp.token : process.env.ERP_BOT_TOKEN;
-    if (!erpToken?.trim()) throw new ToolError("ERP_BOT_TOKEN 설정이 필요합니다.");
-    const url = new URL(`/api/erp/bot/${entity}`, erp?.baseUrl || process.env.ERP_BASE_URL || "https://simda.kr");
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
-      throw new ToolError("ERP_BASE_URL은 HTTPS 주소여야 합니다.");
-    }
-    if (name) url.searchParams.set("q", name);
-    const response = await fetchImpl(url, {
-      method: "GET", headers: { Authorization: `Bearer ${erpToken}` },
-      redirect: "error", signal: AbortSignal.timeout(15_000),
-    });
+    const response = await erpRequest(entity, "GET", undefined, name);
     if (!response.ok) throw new ToolError(`ERP 조회 실패 (HTTP ${response.status})`);
     const payload: unknown = await response.json();
     if (entity === "clients/summary") {
@@ -172,8 +286,8 @@ export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetc
       return { "전체 거래처 수": total, 상태별: byStatus, 구분별: byCategory, "방문 주기별": byVisitCycle };
     }
     const { items, hasMore } = erpList.parse(payload);
-    if (entity === "clients") return { 거래처: items.map(customerRow), 추가결과: hasMore };
-    return { 채널: items.map(item => textFields(item, channelLabels)), 추가결과: hasMore };
+    if (entity === "clients") return { 거래처: items.map(item => customerRow(item, targets)), 추가결과: hasMore };
+    return { 채널: items.map(item => ({ ...textFields(item, channelLabels), ...targetNumber("channel", item, targets) })), 추가결과: hasMore };
   }
 
   async function findBills(args: z.infer<typeof billsInput>) {

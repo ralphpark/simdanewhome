@@ -23,8 +23,8 @@ export const channelsQuery = commonQuery.extend({
 }).strict();
 type ClientsQuery = z.infer<typeof clientsQuery>;
 type ChannelsQuery = z.infer<typeof channelsQuery>;
-type StaffData = Pick<ErpStaff, "role" | "name" | "login">;
-type StaffEdit = Partial<Pick<ErpStaff, "name" | "role" | "active">>;
+type StaffData = Pick<ErpStaff, "role" | "name" | "login"> & Partial<Pick<ErpStaff, "slackUserId">>;
+type StaffEdit = Partial<Pick<ErpStaff, "name" | "role" | "active" | "slackUserId">>;
 type InternalField = "id" | "createdAt" | "updatedAt" | "archivedAt" | "sourceId";
 type RecordWrite =
   | { entity: "client"; data: Omit<typeof erpClients.$inferInsert, InternalField> }
@@ -38,7 +38,9 @@ export type BusinessEntity = RecordWrite["entity"];
 type Entity = ActivityEntry["entity"];
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
+export type WriteActor = string | { staffId: string; slackUserId: string };
 export interface ErpStore {
+  linkedStaff(slackUserId: string): Promise<ErpStaff | undefined>;
   getStaff(id: string): Promise<ErpStaff | undefined>;
   authenticate(login: string, password: string, ip: string | null): Promise<ErpStaff | undefined>;
   changePassword(id: string, current: string, newHash: string, currentSession: string): Promise<void>;
@@ -51,11 +53,11 @@ export interface ErpStore {
   listChannels(query: ChannelsQuery): Promise<ErpChannel[]>;
   clientDetail(id: string): Promise<ClientDetail>;
   getRecord(entity: BusinessEntity, id: string): Promise<ErpRecord>;
-  createRecord(input: RecordWrite, actor: string): Promise<ErpRecord>;
-  updateRecord(id: string, input: RecordPatch, actor: string): Promise<ErpRecord>;
-  archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: string): Promise<ErpRecord>;
+  createRecord(input: RecordWrite, actor: WriteActor): Promise<ErpRecord>;
+  updateRecord(id: string, input: RecordPatch, actor: WriteActor): Promise<ErpRecord>;
+  archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: WriteActor): Promise<ErpRecord>;
   activity(entity: Entity, id: string): Promise<ActivityEntry[]>;
-  note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: string): Promise<void>;
+  note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: WriteActor): Promise<void>;
   botClients(q: string): Promise<BotList<BotClient>>;
   botClientSummary(): Promise<BotClientSummary>;
   botChannels(): Promise<BotList<BotChannel>>;
@@ -69,7 +71,7 @@ function requireRow<T>(row: T | undefined): T {
   return row;
 }
 const entityTables = { client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
-const publicStaff = { id: erpStaff.id, name: erpStaff.name, role: erpStaff.role, login: erpStaff.login, active: erpStaff.active, lastLoginAt: erpStaff.lastLoginAt };
+const publicStaff = { id: erpStaff.id, name: erpStaff.name, role: erpStaff.role, login: erpStaff.login, active: erpStaff.active, lastLoginAt: erpStaff.lastLoginAt, slackUserId: erpStaff.slackUserId };
 const botClient = {
   name: erpClients.name, legalName: erpClients.legalName, businessNumber: erpClients.businessNumber, representative: erpClients.representative,
   businessType: erpClients.businessType, businessItem: erpClients.businessItem, invoiceEmail: erpClients.invoiceEmail,
@@ -78,7 +80,7 @@ const botClient = {
   address: erpClients.address, ownerStaffName: erpStaff.name, memo: erpClients.memo,
 };
 const botSite = {
-  name: erpSites.name, address: erpSites.address, visitCycle: erpSites.visitCycle, preContact: erpSites.preContact,
+  id: erpSites.id, name: erpSites.name, address: erpSites.address, visitCycle: erpSites.visitCycle, preContact: erpSites.preContact,
   accessNotes: erpSites.accessNotes, careNotes: erpSites.careNotes, contactPerson: erpSites.contactPerson, phone: erpSites.phone,
 };
 const activeClientSite = and(eq(erpSites.clientId, erpClients.id), isNull(erpSites.archivedAt));
@@ -89,7 +91,7 @@ function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
   return Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
 }
 const botChannel = {
-  site: erpChannels.site, url: erpChannels.url, purpose: erpChannels.purpose, platform: erpChannels.platform,
+  id: erpChannels.id, site: erpChannels.site, url: erpChannels.url, purpose: erpChannels.purpose, platform: erpChannels.platform,
   pg: erpChannels.pg, paymentMethods: erpChannels.paymentMethods, fee: erpChannels.fee, settlementCycle: erpChannels.settlementCycle,
   settlementBank: erpChannels.settlementBank, settlementAccountAlias: erpChannels.settlementAccountAlias, refundMethod: erpChannels.refundMethod,
   pgSupport: erpChannels.pgSupport, pgAdminUrl: erpChannels.pgAdminUrl, siteAdminUrl: erpChannels.siteAdminUrl,
@@ -133,10 +135,24 @@ export function activityDiff(before: object, after: object): ActivityChanges {
 
 type Database = typeof appDb;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
-async function audit(tx: Tx, entity: Entity, entityId: string | null, action: ActivityEntry["action"], staffId: string | null,
+const linkedStaffCondition = (user: string) => and(eq(erpStaff.slackUserId, user), eq(erpStaff.active, true),
+  or(isNull(erpStaff.lockedUntil), sql`${erpStaff.lockedUntil} <= statement_timestamp()`));
+
+async function requireRecordActor(tx: Tx, actor: WriteActor) {
+  if (typeof actor === "string") return actor;
+  // Keep unlink, deactivation and a concurrent login lock ordered with the actual write.
+  const [staff] = await tx.select({ id: erpStaff.id }).from(erpStaff)
+    .where(and(eq(erpStaff.id, actor.staffId), linkedStaffCondition(actor.slackUserId))).for("share");
+  if (!staff) throw new ErpStoreError(403, "사용 가능한 ERP 직원 연결이 필요합니다.");
+  return staff.id;
+}
+async function audit(tx: Tx, entity: Entity, entityId: string | null, action: ActivityEntry["action"], actor: WriteActor | null,
   extra: Pick<typeof erpActivity.$inferInsert, "ip" | "note" | "changes"> = {}) {
   // A writer may have been waiting on an import's row lock since the start of its transaction.
-  await tx.insert(erpActivity).values({ entity, entityId, action, staffId, ...extra, createdAt: sql`clock_timestamp()` });
+  const viaSlack = actor !== null && typeof actor === "object";
+  const staffId = viaSlack ? actor.staffId : actor;
+  const note = viaSlack ? ["via: slack", extra.note].filter(Boolean).join("\n") : extra.note;
+  await tx.insert(erpActivity).values({ entity, entityId, action, staffId, ...extra, note, createdAt: sql`clock_timestamp()` });
 }
 // A reset or deactivation removes only the ERP identity from the shared sessions table.
 async function revokeSessions(tx: Tx, id: string, keep?: string) {
@@ -155,6 +171,9 @@ const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 export class DrizzleErpStore implements ErpStore {
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {}
   async getStaff(id: string) { return (await this.db.select(publicStaff).from(erpStaff).where(eq(erpStaff.id, id)))[0]; }
+  async linkedStaff(user: string) {
+    return (await this.db.select(publicStaff).from(erpStaff).where(linkedStaffCondition(user)))[0];
+  }
   listStaff() { return this.db.select(publicStaff).from(erpStaff).orderBy(asc(erpStaff.name), asc(erpStaff.login)); }
   staffOptions() {
     return this.db.select({ id: erpStaff.id, name: erpStaff.name }).from(erpStaff)
@@ -269,8 +288,9 @@ export class DrizzleErpStore implements ErpStore {
     const table = entityTables[entity];
     return requireRow((await this.db.select().from(table).where(eq(table.id, id)))[0]);
   }
-  createRecord(input: RecordWrite, actor: string) {
+  createRecord(input: RecordWrite, actor: WriteActor) {
     return this.db.transaction(async tx => {
+      await requireRecordActor(tx, actor);
       let row: ErpRecord;
       switch (input.entity) {
         case "client": [row] = await tx.insert(erpClients).values(input.data).returning(); break;
@@ -281,8 +301,9 @@ export class DrizzleErpStore implements ErpStore {
       return row;
     });
   }
-  updateRecord(id: string, input: RecordPatch, actor: string) {
+  updateRecord(id: string, input: RecordPatch, actor: WriteActor) {
     return this.db.transaction(async tx => {
+      await requireRecordActor(tx, actor);
       const table = entityTables[input.entity];
       const [old] = await tx.select().from(table).where(eq(table.id, id)).for("update");
       requireRow(old);
@@ -294,8 +315,9 @@ export class DrizzleErpStore implements ErpStore {
       return updated;
     });
   }
-  archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: string) {
+  archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: WriteActor) {
     return this.db.transaction(async tx => {
+      await requireRecordActor(tx, actor);
       const table = entityTables[entity];
       const [old] = await tx.select().from(table).where(eq(table.id, id)).for("update");
       requireRow(old);
@@ -313,9 +335,10 @@ export class DrizzleErpStore implements ErpStore {
       .leftJoin(erpStaff, eq(erpActivity.staffId, erpStaff.id)).where(and(eq(erpActivity.entity, entity), eq(erpActivity.entityId, id)))
       .orderBy(desc(erpActivity.createdAt), desc(erpActivity.id));
   }
-  note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: string) {
+  note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: WriteActor) {
     return this.db.transaction(async tx => {
-      if (entity === "staff") await ownerLock(tx, actor);
+      const staffId = await requireRecordActor(tx, actor);
+      if (entity === "staff") await ownerLock(tx, staffId);
       const table = entityTables[entity];
       requireRow((await tx.select({ id: table.id }).from(table).where(eq(table.id, id)).for("key share"))[0]);
       await audit(tx, entity, id, "note", actor, { note });
@@ -333,7 +356,7 @@ export class DrizzleErpStore implements ErpStore {
       let client = clients.get(id);
       if (!client) {
         if (clients.size === 20) return { items: Array.from(clients.values()), hasMore: true };
-        client = { ...fields, memo: botNote(fields.memo), sites: [] };
+        client = { id, ...fields, memo: botNote(fields.memo), sites: [] };
         clients.set(id, client);
       }
       if (site) client.sites.push({ ...site, preContact: botNote(site.preContact),

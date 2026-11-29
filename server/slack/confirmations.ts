@@ -1,0 +1,94 @@
+import { randomUUID } from "node:crypto";
+import type { WebClient } from "@slack/web-api";
+import { ZodError } from "zod";
+import { prepareWrite, ToolError, type TargetNames, type WriteProposal, type createBotWriteApi } from "./erp-tools";
+import { isWriteTool } from "./roles";
+
+type Chat = Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update">;
+type Target = { channel: string; thread_ts?: string };
+export type Interaction = { ack(): Promise<void>; body: {
+  type: string; user?: { id: string }; channel?: { id: string }; message?: { ts: string };
+  actions?: { action_id: string; value?: string }[];
+} };
+const ttl = 10 * 60_000;
+const confirm = "erp_register", cancel = "erp_cancel";
+const expired = "만료된 요청입니다. 다시 요청해 주세요.";
+
+function proposalError(error: unknown) {
+  if (error instanceof ToolError) return error.message;
+  if (error instanceof ZodError) {
+    const issue = error.issues.find(issue => /[가-힣]/.test(issue.message) && issue.code === "custom");
+    return issue?.message ?? "입력한 항목과 값을 확인해 주세요.";
+  }
+  return "등록 제안을 준비하지 못했습니다.";
+}
+
+export function createConfirmations(chat: Chat, api: ReturnType<typeof createBotWriteApi>, now = Date.now) {
+  // ponytail: 한 봇 프로세스의 메모리만 사용한다. 재시작하면 이전 확인 버튼은 만료된다.
+  const pending = new Map<string, { user: string; channel: string; proposal: WriteProposal; expires: number }>();
+  // Slack 메시지 갱신만 실패한 경우에도 다음 클릭으로 같은 결과를 다시 표시할 수 있다.
+  const outcomes = new Map<string, Promise<string>>();
+
+  async function propose(user: string, target: Target, tool: { name: string; input: unknown }, targets: TargetNames) {
+    if (!isWriteTool(tool.name)) return "지원하지 않는 변경입니다.";
+    let proposal: WriteProposal;
+    let staff;
+    try {
+      staff = await api.linkedStaff(user);
+      if (!staff) return "ERP 직원 연결이 필요합니다. 설정 › 직원에서 슬랙 사용자 ID를 연결해 주세요.";
+      proposal = prepareWrite(tool.name, tool.input, targets);
+    } catch (error) { return proposalError(error); }
+
+    const id = user + "." + randomUUID();
+    pending.set(id, { user, channel: target.channel, proposal, expires: now() + ttl });
+    setTimeout(() => pending.delete(id), ttl).unref();
+    const summary = staff.name + "님의 등록 요청\n" + proposal.summary;
+    // plain_text로 표시해 메모 속 링크·멘션·서식이 확인 화면의 의미를 바꾸지 않게 한다.
+    const chunks = [];
+    const characters = Array.from(summary);
+    for (let start = 0; start < characters.length; start += 2800) chunks.push(characters.slice(start, start + 2800).join(""));
+    try {
+      await chat.postMessage({ ...target, text: "ERP 등록 요청 · " + proposal.summary.split("\n")[0],
+        blocks: [...chunks.map(text => ({ type: "section" as const, text: { type: "plain_text" as const, text, emoji: false } })),
+          { type: "actions", elements: [
+            { type: "button", action_id: confirm, value: id, style: "primary", text: { type: "plain_text", text: "등록" } },
+            { type: "button", action_id: cancel, value: id, text: { type: "plain_text", text: "취소" } },
+          ] }] });
+    } catch (error) {
+      pending.delete(id);
+      throw error;
+    }
+    return "요청 내용을 확인하고 10분 안에 등록 또는 취소를 눌러 주세요.";
+  }
+
+  async function save(user: string, proposal: WriteProposal) {
+    try {
+      await api.save(user, proposal);
+      return "저장됨";
+    } catch (error) {
+      return error instanceof ToolError ? error.message : "오류 · ERP 저장 결과를 확인하지 못했습니다.";
+    }
+  }
+
+  async function interact({ ack, body }: Interaction) {
+    await ack();
+    const action = body.actions?.[0], id = action?.value;
+    const user = body.user?.id, channel = body.channel?.id, ts = body.message?.ts;
+    if (body.type !== "block_actions" || !action || ![confirm, cancel].includes(action.action_id)
+      || !id || !user || !channel || !ts) return;
+    const job = pending.get(id);
+    if (id.split(".")[0] !== user || (job && (job.user !== user || job.channel !== channel))) {
+      await chat.postEphemeral({ channel, user, text: "요청한 사람만 이 버튼을 누를 수 있습니다." });
+      return;
+    }
+    pending.delete(id);
+    let outcome = outcomes.get(id);
+    if (!outcome && job && now() < job.expires) {
+      outcome = action.action_id === cancel ? Promise.resolve("취소됨") : save(job.user, job.proposal);
+      outcomes.set(id, outcome);
+      setTimeout(() => outcomes.delete(id), ttl).unref();
+    }
+    await chat.update({ channel, ts, text: outcome ? await outcome : expired, blocks: [] });
+  }
+  return { propose, interact };
+}
