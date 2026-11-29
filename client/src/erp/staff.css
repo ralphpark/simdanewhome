@@ -1,0 +1,96 @@
+.erp-staff-page {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+  display: grid;
+  gap: 18px;
+}
+.erp-staff-heading, .erp-staff-toolbar, .erp-staff-filters, .erp-staff-actions,
+.erp-staff-identity, .erp-staff-saved, .erp-password h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-2);
+}
+.erp-staff-heading, .erp-staff-toolbar, .erp-staff-identity { justify-content: space-between; }
+.erp-staff-heading { align-items: flex-end; }
+.erp-staff-heading h1 { margin-top: 4px; }
+.erp-staff-heading .hover-elevate, .erp-staff-actions .hover-elevate, .erp-password .hover-elevate, .erp-reset {
+  min-height: 40px;
+  padding-inline: 18px;
+}
+.erp-staff-filters { justify-content: space-between; gap: 16px; }
+.erp-staff-filters > :first-child { flex: 1; min-width: 0; }
+.erp-staff-filters > span, .erp-staff-saved, .erp-account-info dt, .erp-staff-fields > div > :is(label,span,dt),
+.erp-staff-identity :is(p, span:not(.erp-staff-initial)), .erp-password label { color: var(--erp-ink-2); font-size: 13px; }
+.erp-staff-saved { gap: 4px; }
+.erp-staff-toolbar, .erp-staff-actions { flex-wrap: wrap; }
+.erp-staff-detail, .erp-account-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  align-items: start;
+  gap: var(--erp-space-5);
+}
+.erp-staff-create { max-width: 860px; }
+.erp-staff-sheet {
+  min-width: 0;
+  padding: clamp(20px, 2.4vw, 36px);
+  background: var(--erp-surface);
+  border: 1px solid var(--erp-line);
+  border-radius: 18px;
+}
+.erp-staff-identity { margin-bottom: 24px; padding-bottom: 24px; border-bottom: 1px solid var(--erp-line); }
+.erp-staff-identity h1 { margin: 4px 0; }
+.erp-staff-identity h2 { font-size: 26px; }
+.erp-staff-initial {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--erp-bg);
+  color: var(--erp-ink-2);
+  font-size: 21px;
+  font-weight: 700;
+}
+.erp-staff-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 28px;
+  margin-top: 18px;
+}
+.erp-staff-fields > div, .erp-password > div { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.erp-staff-fields :is(input, select), .erp-password input { width: 100%; height: 42px; border: 1px solid var(--erp-border); border-radius: 10px; background: var(--erp-surface); padding: 0 12px; }
+.erp-staff-fields small { color: var(--erp-ink-2); font-size: 12px; }
+.erp-staff-fields p { font-size: 15px; }
+.erp-reset { margin-top: 24px; }
+.erp-account-grid { max-width: 1000px; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+.erp-account-info { margin-top: 12px; }
+.erp-account-info > div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.erp-account-info > div + div { border-top: 1px solid var(--erp-line); }
+.erp-account-info dd { text-align: right; }
+.erp-password { display: grid; gap: 16px; }
+.erp-password button { justify-self: start; }
+.erp-secret-dialog { width: min(420px, calc(100% - 32px)); border-radius: 18px; background: var(--erp-surface); border-color: var(--erp-line); }
+.erp-secret-dialog code { user-select: all; padding: 16px; background: var(--erp-bg); border-radius: 10px; }
+@media (max-width: 700px) {
+  .erp-staff-page { padding: 16px 16px max(32px, env(safe-area-inset-bottom)); gap: 14px; }
+  .erp-staff-heading h1 { font-size: 28px; }
+  .erp-staff-toolbar { align-items: flex-start; gap: 12px; }
+  .erp-staff-actions { margin-left: auto; }
+  .erp-staff-filters { align-items: flex-start; }
+  .erp-staff-filters > span { white-space: nowrap; padding-top: 10px; }
+  .erp-staff-page .erp-list-cards { padding: 0; }
+  .erp-staff-page .erp-list-phone-filters { margin-inline: 0; padding-inline: 0; }
+  .erp-staff-detail, .erp-account-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .erp-staff-sheet { padding: 18px 16px; border: 0; border-radius: var(--erp-card); }
+  .erp-staff-identity { margin-bottom: 16px; padding-bottom: 16px; }
+  .erp-staff-fields { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 8px; }
+  .erp-staff-fields > div { padding: 10px 0; }
+  .erp-staff-fields > div + div { border-top: 1px solid var(--erp-line); }
+  .erp-staff-read > div { grid-template-columns: 1fr 2fr; align-items: baseline; }
+  .erp-staff-read dd { text-align: right; }
+  .erp-staff-fields :is(input, select), .erp-password input { font-size: 16px; height: 44px; }
+  .erp-staff-page .hover-elevate { min-height: 44px; }
+}

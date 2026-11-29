@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>거래처 상세 — 폰</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#03684f}a:hover{color:#02362f}
+</style>
+</helmet>
+<div style="width: 390px; height: 1560px; box-sizing: border-box; overflow: hidden; background: #f5f5f7; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro KR', 'Apple SD Gothic Neo', 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif; word-break: keep-all; display: flex; flex-direction: column">
+<header style="height: 56px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: rgba(255, 255, 255, 0.9); border-bottom: 1px solid #e3e3e8">
+<a href="Mobile-List.dc.html" style="height: 44px; padding: 0 6px; display: flex; align-items: center; gap: 2px; text-decoration: none; color: #03684f; font-size: 16px"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#03684f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>거래처</a>
+<span style="flex: 1"></span>
+<button type="button" aria-label="더 보기" style="width: 44px; height: 44px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="#1d1d1f" aria-hidden="true"><circle cx="5.5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="18.5" cy="12" r="1.6"></circle></svg></button>
+<button type="button" style="height: 36px; padding: 0 16px; margin-right: 6px; border: 0; border-radius: 980px; background: #03473e; color: #ffffff; font: inherit; font-size: 15px; font-weight: 600">편집</button>
+</header>
+<main style="flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 20px 16px 32px">
+<div style="display: flex; align-items: center; gap: 14px">
+<span aria-hidden="true" style="width: 60px; height: 60px; flex-shrink: 0; border-radius: 18px; background: #e4edf6; color: #24507a; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700">넥</span>
+<div style="display: flex; flex-direction: column; gap: 6px; min-width: 0">
+<h1 style="margin: 0; font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -0.015em">법무법인 넥서스</h1>
+<span style="font-size: 14px; color: #6a6a6f">정기관리 · 방문 월 2회</span>
+</div>
+</div>
+
+<div role="group" aria-label="상태" style="display: flex; padding: 3px; gap: 2px; border-radius: 980px; background: #e8e8ed">
+<button type="button" aria-pressed="true" style="flex: 1; height: 36px; border: 0; border-radius: 980px; background: #03473e; color: #ffffff; font: inherit; font-size: 14px; font-weight: 600">진행중</button>
+<button type="button" aria-pressed="false" style="flex: 1; height: 36px; border: 0; border-radius: 980px; background: transparent; color: #1d1d1f; font: inherit; font-size: 14px">일시중지</button>
+<button type="button" aria-pressed="false" style="flex: 1; height: 36px; border: 0; border-radius: 980px; background: transparent; color: #1d1d1f; font: inherit; font-size: 14px">종료</button>
+</div>
+
+<div style="display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px">
+<a href="#" style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 10px; border-radius: 16px; background: #ffffff; text-decoration: none; color: #1d1d1f"><dc-import name="AppIcon" app="visits" size="34" hint-size="34px,34px"></dc-import><span style="display: flex; flex-direction: column; line-height: 1.2"><strong style="font-size: 17px">1</strong><span style="font-size: 12px; color: #6a6a6f">현장</span></span></a>
+<a href="#" style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 10px; border-radius: 16px; background: #ffffff; text-decoration: none; color: #1d1d1f"><dc-import name="AppIcon" app="billing" size="34" hint-size="34px,34px"></dc-import><span style="display: flex; flex-direction: column; line-height: 1.2"><strong style="font-size: 17px; color: #6a6a6f">—</strong><span style="font-size: 12px; color: #6a6a6f">청구</span></span></a>
+<a href="#" style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 10px; border-radius: 16px; background: #ffffff; text-decoration: none; color: #1d1d1f"><dc-import name="AppIcon" app="receivables" size="34" hint-size="34px,34px"></dc-import><span style="display: flex; flex-direction: column; line-height: 1.2"><strong style="font-size: 17px; color: #6a6a6f">—</strong><span style="font-size: 12px; color: #6a6a6f">미수금</span></span></a>
+<a href="#" style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 10px; border-radius: 16px; background: #ffffff; text-decoration: none; color: #1d1d1f"><dc-import name="AppIcon" app="quote" size="34" hint-size="34px,34px"></dc-import><span style="display: flex; flex-direction: column; line-height: 1.2"><strong style="font-size: 17px; color: #6a6a6f">—</strong><span style="font-size: 12px; color: #6a6a6f">견적·계약</span></span></a>
+</div>
+
+<section aria-label="현장 갈 때" style="background: #ffffff; border-radius: 18px; padding: 18px 18px 8px">
+<h2 style="margin: 0 0 6px; font-size: 13px; font-weight: 700; color: #6a6a6f">현장 갈 때</h2>
+<a href="#" style="display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #efeff2; text-decoration: none; color: #1d1d1f"><dc-import name="AppIcon" app="visits" size="36" hint-size="36px,36px"></dc-import><span style="flex: 1; display: flex; flex-direction: column; gap: 2px"><strong style="font-size: 16px">본 현장</strong><span style="font-size: 13px; color: #6a6a6f">방문 월 2회</span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c7c7cc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></a>
+<dl style="margin: 0; display: flex; flex-direction: column">
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">사전 연락</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">주차·출입</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0"><dt style="color: #6a6a6f; font-size: 15px">관리 유의사항</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+</dl>
+</section>
+
+<section aria-label="연락" style="background: #ffffff; border-radius: 18px; padding: 18px 18px 8px">
+<h2 style="margin: 0 0 6px; font-size: 13px; font-weight: 700; color: #6a6a6f">연락</h2>
+<dl style="margin: 0; display: flex; flex-direction: column">
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">고객 담당자</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">연락처</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0"><dt style="color: #6a6a6f; font-size: 15px">우리 담당</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">지정 안 됨</dd></div>
+</dl>
+</section>
+
+<section aria-label="계약·청구" style="background: #ffffff; border-radius: 18px; padding: 18px 18px 8px">
+<h2 style="margin: 0 0 6px; font-size: 13px; font-weight: 700; color: #6a6a6f">계약·청구</h2>
+<dl style="margin: 0; display: flex; flex-direction: column">
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">청구 방식</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-bottom: 1px solid #efeff2"><dt style="color: #6a6a6f; font-size: 15px">월 관리비</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 14px 0"><dt style="color: #6a6a6f; font-size: 15px">입금자명</dt><dd style="margin: 0; font-size: 15px; color: #6a6a6f">미입력</dd></div>
+</dl>
+</section>
+
+<section aria-label="활동 기록" style="background: #ffffff; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<h2 style="margin: 0; font-size: 13px; font-weight: 700; color: #6a6a6f">활동 기록</h2>
+<button type="button" style="height: 34px; padding: 0 14px; border: 0; border-radius: 980px; background: #f5f5f7; font: inherit; font-size: 14px; color: #03684f; font-weight: 600">활동 예약</button>
+</div>
+<label for="m-chatter" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">메모</label>
+<div style="display: flex; align-items: flex-end; gap: 8px">
+<textarea id="m-chatter" rows="2" placeholder="메모 남기기" style="flex: 1; min-width: 0; resize: none; padding: 10px 14px; border: 0; border-radius: 18px; background: #f5f5f7; font: inherit; font-size: 16px; line-height: 1.4; color: #1d1d1f"></textarea>
+<button type="button" aria-label="메모 보내기" style="width: 40px; height: 40px; flex-shrink: 0; border: 0; border-radius: 980px; background: #03473e; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5 M6 11l6-6 6 6"></path></svg></button>
+</div>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px">
+<li style="display: flex; gap: 10px"><span aria-hidden="true" style="width: 30px; height: 30px; border-radius: 980px; background: #ebebed; color: #3a3a3f; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0">시</span><span style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 13px"><strong>시스템</strong> <span style="color: #6a6a6f">· 가져오기 · 오늘 04:04</span></span><span style="font-size: 15px; line-height: 1.45">노션 「심다 ERP › 거래처」에서 가져왔습니다.</span></span></li>
+</ol>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":1560}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

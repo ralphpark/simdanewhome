@@ -11,6 +11,10 @@ type Definition<T> = { title: string; fields: (Field & { key: keyof T })[] }[];
 export const labels = { clients: "거래처", sites: "현장", channels: "채널·결제" };
 export const entities = { clients: "client", sites: "site", channels: "channel" } as const;
 
+export function recordInitial(name: string) {
+  return Array.from(name.trim().replace(/^법무법인\s+/, ""))[0] ?? "";
+}
+
 const clients: Definition<ErpClient> = [
   { title: "기본", fields: [
     { key: "name", label: "거래처명", required: true }, { key: "categories", label: "구분", type: "multi", options: clientCategories },
@@ -57,7 +61,9 @@ export function fieldLabel(entity: string, key: string) {
 Object.assign(fieldNames, { role: "권한", active: "계정 상태", login: "아이디", archivedAt: "보관일", clientId: "거래처" });
 
 export function formatValue(key: string, value: unknown) {
-  if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) return "—";
+  if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) {
+    return key === "ownerStaffId" ? "지정 안 됨" : "미입력";
+  }
   if (key === "monthlyFee" && typeof value === "number") return `${value.toLocaleString("ko-KR")}원`;
   if (key === "businessNumber") return String(value).replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3");
   if (key === "role") return value === "owner" ? "대표" : "직원";
@@ -73,9 +79,9 @@ export function timeValue(value: string) {
   return Date.parse(iso);
 }
 export function dateLabel(value: string | Date | null) {
-  if (!value) return "—";
+  if (!value) return "미입력";
   const time = typeof value === "string" ? timeValue(value) : value.getTime();
-  return Number.isFinite(time) ? seoulDate.format(time) : "—";
+  return Number.isFinite(time) ? seoulDate.format(time) : "미입력";
 }
 const seoulClock = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export function clockLabel(value: string) {

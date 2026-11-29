@@ -1,0 +1,36 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-11-28T20:20:00Z" },
+  "title": "심다 ERP 디자인",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1440, "h": 900, "title": "앱 런처 (PC)", "expand": "fill", "is_interactive": true },
+    "List-Desktop.dc.html": { "x": 1520, "y": 0, "w": 1440, "h": 900, "title": "거래처 목록 (PC)", "expand": "fill", "is_interactive": true },
+    "Form-Desktop.dc.html": { "x": 3040, "y": 0, "w": 1440, "h": 1180, "title": "거래처 상세 (PC)", "expand": "fill", "is_interactive": true },
+    "Kanban-Desktop.dc.html": { "x": 4560, "y": 0, "w": 1440, "h": 900, "title": "고객관리 칸반 (PC, 2A 미리보기)", "expand": "fill" },
+    "Icons.dc.html": { "x": 0, "y": 1600, "w": 1440, "h": 1040, "title": "앱 아이콘 16종" },
+    "AppIcon.dc.html": { "x": 1520, "y": 1600, "w": 64, "h": 64, "title": "AppIcon 부품" },
+    "Mobile-Launcher.dc.html": { "x": 1664, "y": 1600, "w": 390, "h": 844, "title": "앱 런처 (폰)" },
+    "Mobile-List.dc.html": { "x": 2134, "y": 1600, "w": 390, "h": 844, "title": "거래처 목록 (폰)" },
+    "Mobile-Form.dc.html": { "x": 2604, "y": 1600, "w": 390, "h": 1560, "title": "거래처 상세 (폰)" }
+  },
+  "order": [
+    "Main.dc.html",
+    "List-Desktop.dc.html",
+    "Form-Desktop.dc.html",
+    "Kanban-Desktop.dc.html",
+    "Icons.dc.html",
+    "AppIcon.dc.html",
+    "Mobile-Launcher.dc.html",
+    "Mobile-List.dc.html",
+    "Mobile-Form.dc.html"
+  ],
+  "notes": {
+    "rowPc": { "x": 0, "y": -300, "text": "PC 화면 — 앱 런처 · 목록 · 상세 · 칸반", "kind": "title1", "maxW": 6000 },
+    "rowMobile": { "x": 0, "y": 1300, "text": "앱 아이콘 · 폰 화면", "kind": "title1", "maxW": 3000 }
+  },
+  "designSystems": [
+    { "title": "심다 simda", "namespace": "simda", "artifact": "https://claude.ai/artifact/Ci7QJ41L4hxVEWqhML2vCQ", "version": "1795962805-5346", "copiedAt": "2026-11-28T20:20:00Z" }
+  ]
+}

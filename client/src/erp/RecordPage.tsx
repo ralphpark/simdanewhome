@@ -1,13 +1,14 @@
-import { useRef, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useSearch } from "wouter";
-import { Archive, Building2, ChevronRight, FileText, MapPin, Pencil, Plus, RotateCcw, Save } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Check, ChevronLeft, ChevronRight, MoreHorizontal, Plus } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { AppIcon } from "./AppIcon";
 import type { ClientDetail, ErpChannel, ErpClient, ErpSite, StaffOption } from "@shared/erp-schema";
-import { ErpError, errorText, useWorkspaceRequest, useErpQuery, useRefresh } from "./api";
-import { Breadcrumbs, Busy, Chatter, Failure, Neighbors, SmartButton, StatusBar } from "./components";
-import { ErpForm } from "./ErpForm";
-import { groupedRows, listSearch, withSearch } from "./ErpList";
-import { dateLabel, entities, groups, labels, type Kind, type Values } from "./fields";
+import { ErpError, useWorkspaceRequest, useErpQuery, useRefresh } from "./api";
+import { Busy, Chatter, Failure, Neighbors, SmartButton, StatusBar } from "./components";
+import { ErpForm, ReadGroup } from "./ErpForm";
+import { groupedRows, listSearch, withListPage, withSearch } from "./ErpList";
+import { dateLabel, entities, groups, labels, recordInitial, type FieldGroup, type Kind, type Values } from "./fields";
 import { ErpLink, go, useDirty } from "./navigation";
 
 type Detail = ClientDetail | ErpSite | ErpChannel;
@@ -55,7 +56,8 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-  const sitesRef = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState("현장");
+  const mobile = useSyncExternalStore(subscribeMobile, isMobile, () => false);
   const patch = Object.fromEntries(Object.entries(values).filter(([key, v]) => JSON.stringify(base[key]) !== JSON.stringify(v)));
   const dirty = edit && Object.keys(patch).length > 0;
   useDirty(dirty, edit);
@@ -104,47 +106,151 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
       if (!row) go(withSearch("/erp/" + kind + "/" + saved.id, listSuffix), true, true);
     });
   }
-  const siteList = row && "sites" in row ? row.sites : [];
+  const client = row && "sites" in row ? row : undefined;
   const ids = kind === "sites" ? (parent.data?.sites ?? []).map(site => site.id)
     : Array.from(new Set(groupedRows(siblings.data ?? [], params.get("group")).flatMap(([, rows]) => rows.map(item => item.id))));
-  return <><div className="erp-detail-nav"><Breadcrumbs links={[
-    { text: labels[listKind], href: listPath },
-    ...(kind === "sites" && clientId ? [{ text: parent.data?.name ?? "거래처 상세", href: parentPath }] : []),
-    { text: title },
-  ]} />{row && <Neighbors id={row.id} ids={ids} href={id => withSearch("/erp/" + kind + "/" + id, listSuffix)} />}</div>
-    <header className="erp-page-heading"><div><h1>{title}</h1>{row && <p>{row.archivedAt ? "보관됨 · " : ""}최근 수정 {dateLabel(row.updatedAt)}</p>}</div>
-      <div className="erp-actions">{edit ? <><Button variant="outline" type="button" onClick={cancel} disabled={saving}>취소</Button>
-        <Button type="submit" form="erp-record-form" disabled={saving}><Save />{saving ? "저장 중…" : "저장"}</Button></>
-        : row && <><Button variant="outline" type="button" disabled={saving} onClick={() => {
-          if (!window.confirm(row.archivedAt ? "이 항목을 복원할까요?" : "이 항목을 보관함으로 옮길까요?")) return;
-          void run(async () => {
-            await request(`${kind}/${row.id}/${row.archivedAt ? "restore" : "archive"}`, "POST");
-            await refresh(); setNotice(row.archivedAt ? "복원했습니다." : "보관했습니다.");
-          });
-        }}>{row.archivedAt ? <RotateCcw /> : <Archive />}{row.archivedAt ? "복원" : "보관"}</Button>
-          {!row.archivedAt && <Button type="button" onClick={beginEdit} disabled={saving}><Pencil />편집</Button>}</>}</div></header>
-    {kind === "clients" && <StatusBar value={String(edit || !row ? values.status : (row as ClientDetail).status)} disabled={saving || Boolean(row?.archivedAt)} onChange={status => {
-      if (edit) setValues(v => ({ ...v, status }));
-      else void run(async () => { await request(kind + "/" + row!.id, "PATCH", { status }); await refresh(); setNotice("상태를 변경했습니다."); });
-    }} />}
+  function neighborHref(recordId: string) {
+    const search = kind === "sites" ? listSuffix : withListPage(listSuffix, ids.indexOf(recordId));
+    return withSearch("/erp/" + kind + "/" + recordId, search);
+  }
+  const index = row ? ids.indexOf(row.id) : -1;
+  const archiveLabel = row?.archivedAt ? "복원" : "보관";
+  function archive() {
+    if (!row || !window.confirm(row.archivedAt ? "이 항목을 복원할까요?" : "이 항목을 보관함으로 옮길까요?")) return;
+    void run(async () => {
+      await request(`${kind}/${row.id}/${row.archivedAt ? "restore" : "archive"}`, "POST");
+      await refresh();
+      setNotice(row.archivedAt ? "복원했습니다." : "보관했습니다.");
+    });
+  }
+  function showSites() {
+    setTab("현장");
+    requestAnimationFrame(() => {
+      const sites = document.getElementById("erp-record-sites");
+      sites?.focus({ preventScroll: true });
+      sites?.scrollIntoView({ block: "nearest" });
+    });
+  }
+  const sections = kind === "clients" ? groups.clients.map(group => ({
+    ...group, fields: group.fields.filter(field => field.key !== "status"),
+  })) : groups[kind];
+  const shown = edit ? values : fieldValues(kind, row);
+  const name = String(shown[kind === "channels" ? "site" : "name"] || title);
+  const chips = kind === "clients" && Array.isArray(shown.categories) ? shown.categories
+    : kind === "channels" && shown.purpose ? [String(shown.purpose)] : [];
+  const cycles = Array.from(new Set(client?.sites.filter(site => !site.archivedAt && site.visitCycle).map(site => "방문 " + site.visitCycle)));
+  const siteCards = client && <SiteCards client={client} mobile={mobile} listSuffix={listSuffix} newSiteSearch={newSiteParams.toString()} />;
+  return <div className="erp-record">
+    <header className="erp-record-toolbar" data-erp-mobile-header>
+      {mobile ? <ErpLink className="erp-record-back" href={kind === "sites" && clientId ? parentPath : listPath}>
+        <ChevronLeft size={22} /><span>{kind === "sites" && clientId ? parent.data?.name ?? "거래처 상세" : labels[listKind]}</span>
+      </ErpLink> : <div className="erp-record-location"><nav aria-label="경로">
+        <ErpLink href={listPath}>{labels[listKind]}</ErpLink><ChevronRight size={13} />
+        {kind === "sites" && clientId && <><ErpLink href={parentPath}>{parent.data?.name ?? "거래처 상세"}</ErpLink><ChevronRight size={13} /></>}
+        <span aria-current="page">{title}</span>
+      </nav><span className="erp-record-saved" title={row ? "최근 수정 " + dateLabel(row.updatedAt) : undefined}>
+        {row && !dirty && !saving && <Check size={14} />} {saving ? "처리 중…" : dirty || !row ? "저장 전" : "저장됨"}
+      </span></div>}
+      <div className="erp-record-actions">
+        {row && (mobile ? <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="erp-record-more" aria-label="더 보기"><MoreHorizontal size={20} /></button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="erp-menu">
+            <DropdownMenuLabel>{index >= 0 && `${index + 1} / ${ids.length} · `}최근 수정 {dateLabel(row.updatedAt)}</DropdownMenuLabel>
+            <DropdownMenuItem disabled={index < 1} onSelect={() => go(neighborHref(ids[index - 1]))}>이전 항목</DropdownMenuItem>
+            <DropdownMenuItem disabled={index < 0 || index + 1 >= ids.length} onSelect={() => go(neighborHref(ids[index + 1]))}>다음 항목</DropdownMenuItem>
+            {!edit && <DropdownMenuItem disabled={saving} onSelect={archive}>{archiveLabel}</DropdownMenuItem>}
+          </DropdownMenuContent></DropdownMenu> : <><Neighbors id={row.id} ids={ids} href={neighborHref} />
+            {!edit && <button type="button" className="erp-record-secondary" disabled={saving} onClick={archive}>{archiveLabel}</button>}</>)}
+        {edit ? <><button className="erp-record-secondary" type="button" onClick={cancel} disabled={saving}>취소</button>
+          <button className="erp-record-primary" type="submit" form="erp-record-form" disabled={saving}>{saving ? "저장 중…" : "저장"}</button></>
+          : row && !row.archivedAt && <button className="erp-record-primary" type="button" onClick={beginEdit} disabled={saving}>편집</button>}
+      </div>
+    </header>
     {notice && <p className="erp-success" role="status">{notice}</p>}
     {error != null && <Failure error={error} />}
-    <div className={row ? "erp-detail-layout" : "erp-create-layout"}><div>
-      {row && kind === "clients" && <div className="erp-smart-row"><SmartButton title="현장" value={(row as ClientDetail).siteCount} icon={<MapPin size={19} />}
-        onClick={() => { sitesRef.current?.scrollIntoView({ block: "start" }); sitesRef.current?.focus({ preventScroll: true }); }} />
-        <SmartButton title="청구" value="—" icon={<FileText size={19} />} disabled /></div>}
-      {kind === "sites" && parent.data && <div className="erp-smart-row"><SmartButton title="거래처" value={parent.data.name} href={parentPath} icon={<Building2 size={19} />} /></div>}
-      {parent.isError && <Failure error={parent.error} retry={parent.refetch} />}
-      {staff.isError && <Failure error={staff.error} retry={staff.refetch} />}
-      <form noValidate id="erp-record-form" onSubmit={e => { e.preventDefault(); void save(); }}>
-        <ErpForm sections={groups[kind]} values={edit ? values : fieldValues(kind, row)} edit={edit} errors={fields} disabled={saving}
-          staff={staff.data ?? []} onField={(key, v) => { setValues(current => ({ ...current, [key]: v })); setFields(current => ({ ...current, [key]: "" })); }} />
-      </form>
-      {row && kind === "clients" && <section className="panel erp-site-list" ref={sitesRef} tabIndex={-1}><header><h2><MapPin size={19} />연결된 현장</h2>
-        {!row.archivedAt && <ErpLink className="erp-text-action" href={withSearch("/erp/sites/new", newSiteParams.toString())}><Plus size={17} />현장 추가</ErpLink>}</header>
-        {siteList.length ? siteList.map(site => <ErpLink className="erp-site-card" key={site.id} href={withSearch("/erp/sites/" + site.id, listSuffix)}>
-          <div><strong>{site.name}</strong><p>{[site.archivedAt && "보관됨", site.visitCycle, site.address].filter(Boolean).join(" · ") || "주소 미입력"}</p></div><ChevronRight size={18} /></ErpLink>)
-          : <p className="erp-muted">아직 연결된 현장이 없습니다.</p>}</section>}
-    </div>{row && <Chatter id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
+    {parent.isError && <Failure error={parent.error} retry={parent.refetch} />}
+    {staff.isError && <Failure error={staff.error} retry={staff.refetch} />}
+    <div className="erp-record-layout"><article className="erp-record-sheet">
+      {(kind === "clients" || (kind === "sites" && parent.data)) && <div className="erp-record-ribbon">
+        {client && <div className="erp-record-smart"><SmartButton title="현장" value={client.siteCount} icon={<AppIcon app="visits" size={32} />} onClick={showSites} />
+          <SmartButton title="청구 · 1B" value="—" icon={<AppIcon app="billing" size={32} />} disabled />
+          <SmartButton title="미수금 · 1C" value="—" icon={<AppIcon app="receivables" size={32} />} disabled />
+          <SmartButton title="견적·계약 · 2A" value="—" icon={<AppIcon app="quote" size={32} />} disabled /></div>}
+        {kind === "sites" && parent.data && <div className="erp-record-smart"><SmartButton title="거래처" value={parent.data.name} href={parentPath} icon={<AppIcon app="clients" size={32} />} /></div>}
+        {kind === "clients" && <StatusBar value={String(shown.status)} disabled={saving || Boolean(row?.archivedAt)} onChange={status => {
+          if (edit) setValues(v => ({ ...v, status }));
+          else void run(async () => { await request(kind + "/" + row!.id, "PATCH", { status }); await refresh(); setNotice("상태를 변경했습니다."); });
+        }} />}
+      </div>}
+      <header className="erp-record-identity"><div><h1>{name}</h1>
+        {(chips.length > 0 || cycles.length > 0 || row?.archivedAt) && <div className="erp-record-tags">
+          {row?.archivedAt && <span>보관됨</span>}{chips.map(chip => <span className="erp-record-category" key={chip}>{chip}</span>)}
+          {cycles.map(cycle => <span key={cycle}>{cycle}</span>)}
+        </div>}</div>
+        <span aria-hidden="true" className="erp-record-initial">{recordInitial(name)}</span>
+      </header>
+      {!edit && client ? <ClientRead values={shown} staff={staff.data ?? []} mobile={mobile} tab={tab} onTab={setTab} siteCount={client.siteCount} sites={siteCards} />
+        : <><form noValidate id="erp-record-form" onSubmit={e => { e.preventDefault(); void save(); }}>
+          <ErpForm sections={sections} values={shown} edit={edit} errors={fields} disabled={saving} staff={staff.data ?? []}
+            onField={(key, v) => { setValues(current => ({ ...current, [key]: v })); setFields(current => ({ ...current, [key]: "" })); }} />
+        </form>{siteCards && <div className="erp-edit-sites">{siteCards}</div>}</>}
+    </article>{row && <Chatter id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
+  </div>;
+}
+
+function isMobile() { return window.matchMedia("(max-width: 700px)").matches; }
+function subscribeMobile(callback: () => void) {
+  const query = window.matchMedia("(max-width: 700px)");
+  query.addEventListener("change", callback);
+  return () => query.removeEventListener("change", callback);
+}
+
+function SiteCards({ client, mobile, listSuffix, newSiteSearch }: { client: ClientDetail; mobile: boolean; listSuffix: string; newSiteSearch: string }) {
+  const visitFields = groups.sites.flatMap(group => group.fields).filter(field => ["preContact", "accessNotes", "careNotes"].includes(field.key));
+  return <section className="erp-record-sites" id="erp-record-sites" aria-label="연결된 현장" tabIndex={-1}>
+    {mobile && <h2>현장 갈 때</h2>}
+    {client.sites.map(site => <div className="erp-record-site" key={site.id}>
+      <ErpLink href={withSearch("/erp/sites/" + site.id, listSuffix)}>
+        <span aria-hidden="true"><AppIcon app="visits" size={mobile ? 36 : 40} /></span>
+        <span className="erp-site-summary"><strong>{site.name}</strong><small>{site.archivedAt && "보관됨 · "}{site.visitCycle ? "방문 " + site.visitCycle : "방문 주기 미입력"}
+          {!mobile && site.address && " · " + site.address}</small></span>
+        <span className="erp-open-site">{mobile ? <ChevronRight size={16} /> : "현장 열기 ›"}</span>
+      </ErpLink>
+      {mobile && <ReadGroup section={{ title: "방문 안내", fields: visitFields }} values={fieldValues("sites", site)} />}
+    </div>)}
+    {!client.sites.length && <p className="erp-value-empty">아직 연결된 현장이 없습니다.</p>}
+    {!client.archivedAt && <ErpLink className="erp-add-site" href={withSearch("/erp/sites/new", newSiteSearch)}><Plus size={15} />현장 추가</ErpLink>}
+  </section>;
+}
+
+const [basic, billing, tax, memo] = groups.clients;
+const contactFields = basic.fields.filter(field => ["contactPerson", "phone", "email", "address"].includes(field.key));
+const ownerFields = basic.fields.filter(field => field.key === "ownerStaffId");
+const clientTabs = ["현장", billing.title, tax.title, "문서", memo.title];
+function ClientRead({ values, staff, mobile, tab, onTab, siteCount, sites }: {
+  values: Values; staff: StaffOption[]; mobile: boolean; tab: string; onTab: (tab: string) => void; siteCount: number; sites: React.ReactNode;
+}) {
+  function group(section: FieldGroup) { return <ReadGroup section={section} values={values} staff={staff} />; }
+  if (mobile) return <div className="erp-record-groups">{sites}
+    {group({ title: "연락", fields: [...contactFields, ...ownerFields] })}{group(billing)}
+    {[tax, memo].map(section => <details className="erp-record-disclosure" key={section.title}><summary>{section.title}</summary>{group(section)}</details>)}
+    <div className="erp-record-planned">문서 <span>2A 준비 중</span></div>
+  </div>;
+  const selected = [billing, tax, memo].find(section => section.title === tab);
+  return <><div className="erp-record-overview">{group({ title: "연락", fields: contactFields })}
+    {group({ title: "담당·청구", fields: [...ownerFields, ...billing.fields] })}</div>
+    <div className="erp-record-tabs" role="tablist" aria-label="거래처 정보">
+      {clientTabs.map((title, i) => <button key={title} id={"erp-tab-" + i} role="tab" type="button" aria-selected={tab === title}
+        tabIndex={tab === title ? 0 : -1} aria-controls={title === tab ? "erp-tab-panel" : undefined} disabled={title === "문서"} onClick={() => onTab(title)}
+        onKeyDown={event => {
+          const choices = clientTabs.filter(item => item !== "문서");
+          const index = choices.indexOf(title);
+          const next = { ArrowRight: (index + 1) % choices.length, ArrowLeft: (index + choices.length - 1) % choices.length, Home: 0, End: choices.length - 1 }[event.key];
+          if (next === undefined) return;
+          event.preventDefault(); onTab(choices[next]); document.getElementById("erp-tab-" + clientTabs.indexOf(choices[next]))?.focus();
+        }}>{title}{title === "현장" ? " " + siteCount : title === "문서" ? " (준비 중)" : ""}</button>)}
+    </div>
+    <div className="erp-record-pane" role="tabpanel" id="erp-tab-panel" aria-labelledby={"erp-tab-" + clientTabs.indexOf(tab)}>
+      {selected ? group(selected) : sites}
+    </div>
   </>;
 }

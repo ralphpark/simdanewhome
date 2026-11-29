@@ -1,0 +1,94 @@
+.erp-main:has(> .erp-list-page) { width: 100%; max-width: 1320px; margin-inline: auto; padding: 28px 24px 40px; }
+.erp-list-page { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.erp-list-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--erp-space-4); }
+.erp-list-heading > div { display: grid; gap: var(--erp-space-1); }
+.erp-list-heading .erp-crumbs { font-size: 13px; color: var(--erp-ink-2); }
+.erp-list-heading .erp-crumbs a { min-width: 0; min-height: 0; }
+.erp .erp-list-heading h1 { margin: 0; font-size: 32px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
+.erp-list-create, .erp-list-fab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 18px; height: 40px; border-radius: var(--erp-pill); background: var(--erp-green); color: white; text-decoration: none; font-size: 14px; font-weight: 600; }
+.erp-list-create:hover, .erp-list-fab:hover { background: #02362f; color: white; }
+.erp-list-fab, .erp-list-phone-heading, .erp-list-phone-filters, .erp-list-cards, .erp-phone-page-nav { display: none; }
+
+.erp-list-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.erp-list-search { flex: 999 1 480px; min-width: 0; }
+.erp-list-searchbox { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 44px; padding: 4px 6px 4px 14px; border: 1px solid var(--erp-border); border-radius: 14px; background: var(--erp-surface); }
+.erp-list-searchbox > svg { color: var(--erp-ink-2); flex-shrink: 0; }
+.erp .erp-list-searchbox input[type=search] { flex: 1; width: 0; min-width: min(160px, 100%); height: 34px; min-height: 0; border: 0; border-radius: 0; background: transparent; font: inherit; font-size: 14px; outline: none; }
+.erp .erp-list-searchbox:focus-within { border-color: var(--erp-link); }
+.erp-inline-chips { display: contents; }
+.erp-filter-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 100%; padding: 0 6px 0 10px; border-radius: var(--erp-pill); background: var(--erp-selected); font-size: 13px; color: var(--erp-ink); overflow-wrap: anywhere; }
+.erp-filter-chip b { color: var(--erp-link); font-weight: 600; flex-shrink: 0; }
+.erp .erp-filter-chip button { display: grid; place-items: center; flex-shrink: 0; padding: 0; min-height: 0; width: 20px; height: 20px; background: transparent; border-radius: 50%; color: var(--erp-ink-2); }
+.erp .erp-search-submit, .erp .erp-list-menu-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; height: 34px; min-height: 0; border-radius: 10px; background: var(--erp-bg); color: var(--erp-ink); font: inherit; font-size: 13px; cursor: pointer; }
+.erp .erp-search-submit { background: transparent; color: var(--erp-link); font-weight: 600; }
+.erp-choice-check { display: inline-grid; place-items: center; width: 15px; }
+.erp-filter-menu { max-height: min(60dvh, 460px); overflow-y: auto; overscroll-behavior: contain; }
+.erp-list-desktop-tools, .erp-list-pager, .erp-list-views { display: flex; align-items: center; }
+.erp-list-desktop-tools { gap: 10px; margin-left: auto; }
+.erp-list-pager { gap: 2px; }
+.erp-list-pager > span { margin-right: 8px; font-size: 13px; color: var(--erp-ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.erp .erp-list-pager button, .erp .erp-list-views button { display: grid; place-items: center; padding: 0; min-height: 0; border-radius: var(--erp-pill); }
+.erp .erp-list-pager button { width: 32px; height: 32px; border: 1px solid var(--erp-border); background: white; }
+.erp .erp-list-pager button:disabled { color: var(--erp-ink-2); opacity: .55; }
+.erp-list-views { gap: 2px; padding: 3px; border-radius: var(--erp-pill); background: #e8e8ed; }
+.erp .erp-list-views button { width: 36px; height: 30px; color: var(--erp-ink-2); }
+.erp .erp-list-views button[aria-pressed=true] { color: var(--erp-ink); background: white; }
+.erp .erp-list-views button:disabled { cursor: default; }
+
+.erp-list-tablewrap, .erp-list-empty { min-width: 0; overflow-x: auto; background: var(--erp-surface); border: 1px solid var(--erp-line); border-radius: 18px; }
+.erp-list-table { width: 100%; min-width: 880px; border-collapse: collapse; text-align: left; font-size: 14px; }
+.erp-list-table thead th { border-bottom: 1px solid var(--erp-line); padding: 12px; color: var(--erp-ink-2); font-size: 12px; font-weight: 600; }
+.erp-list-table td { height: 52px; border-bottom: 1px solid #f0f0f3; padding: 0 12px; }
+.erp-list-table tbody:last-child tr:last-child td { border-bottom: 0; }
+.erp-list-table td:last-child, .erp-list-table thead th:last-child { padding-right: 18px; }
+.erp-list-table .erp-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.erp-list-table .erp-row-check { width: 44px; padding-left: 18px; padding-right: 0; }
+.erp-row-check input { display: block; width: 16px; height: 16px; accent-color: var(--erp-green); cursor: pointer; }
+.erp .erp-list-sort { display: inline-flex; align-items: center; gap: 3px; min-height: 0; padding: 0; background: transparent; color: inherit; font: inherit; }
+.erp-record-row { cursor: pointer; }
+.erp-record-row:hover { background: #fafafb; }
+.erp-record-row[data-selected] { background: var(--erp-selected); }
+.erp-row-link { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--erp-ink); text-decoration: none; font-weight: 600; }
+.erp-row-link:hover { text-decoration: underline; }
+.erp-row-initial { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: #e4edf6; color: #24507a; font-size: 13px; font-weight: 700; }
+.erp-row-initial[data-kind=channels] { background: #e9e7f6; color: #51457f; }
+.erp-row-initial[data-kind=staff] { background: #ebebef; color: #515157; }
+.erp-row-badge { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 10px; border-radius: var(--erp-pill); color: #505056; background: #f0f0f3; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.erp-row-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.erp-row-badge:is([data-value="진행중"], [data-value="활성"]) { background: var(--erp-selected); color: var(--erp-green); }
+.erp-row-badge[data-value="일시중지"] { background: #fbefd9; color: #78561e; }
+.erp .erp-row-group { padding: 14px 18px 8px; border-bottom: 1px solid var(--erp-line); background: #fafafb; font-size: 13px; font-weight: 700; color: var(--erp-ink); }
+.erp-row-group span, .erp-list-muted { color: var(--erp-ink-2); }
+.erp-row-group span { font-weight: 500; }
+
+@media (max-width: 700px) {
+  .erp-main:has(> .erp-list-page) { padding: 0; }
+  .erp-list-page { gap: 0; padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .erp-list-heading, .erp-inline-chips, .erp .erp-desktop-filter, .erp-list-desktop-tools, .erp-list-tablewrap { display: none; }
+  .erp-list-phone-heading { display: flex; align-items: center; gap: 6px; padding: 8px 16px 0; background: var(--erp-surface); }
+  .erp-list-phone-heading > a { display: grid; place-items: center; width: 44px; height: 44px; margin-left: -10px; color: var(--erp-link); }
+  .erp .erp-list-phone-heading h1 { flex: 1; margin: 0 0 0 4px; font-size: 20px; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
+  .erp-list-phone-heading > span:last-child { font-size: 13px; color: var(--erp-ink-2); }
+  .erp-list-toolbar { background: var(--erp-surface); padding: 12px 16px; border-bottom: 1px solid var(--erp-line); }
+  .erp-list-search { width: 100%; }
+  .erp-list-searchbox { flex-wrap: nowrap; gap: 8px; min-height: 40px; padding: 0 14px; background: #f0f0f3; border-color: transparent; border-radius: 12px; }
+  .erp .erp-list-searchbox input[type=search] { height: 38px; min-width: 0; font-size: 16px; }
+  .erp-list-phone-filters { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px; margin: 12px -16px 0; padding: 0 16px; overflow-x: auto; }
+  .erp-list-phone-filters > * { flex-shrink: 0; }
+  .erp .erp-list-phone-filters .erp-list-menu-trigger { padding: 0 14px; border-radius: var(--erp-pill); border: 1px solid var(--erp-border); background: white; font-size: 14px; }
+  .erp-filter-chip { height: 34px; font-size: 14px; }
+  .erp .erp-filter-chip button { width: 26px; height: 26px; }
+  .erp-list-cards { display: grid; gap: 10px; padding: 14px 16px 0; }
+  .erp-list-cards > section { display: grid; gap: 10px; }
+  .erp-list-card { display: flex; align-items: center; gap: 12px; padding: 14px; min-width: 0; border-radius: var(--erp-card); background: var(--erp-surface); color: var(--erp-ink); text-decoration: none; }
+  .erp-list-card:hover { background: #fafafb; }
+  .erp-list-card .erp-row-initial { width: 40px; height: 40px; border-radius: 12px; font-size: 15px; }
+  .erp-list-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .erp-list-card-text strong { font-size: 16px; line-height: 1.3; font-weight: 600; }
+  .erp-list-card-text > span { font-size: 13px; line-height: 1.35; color: var(--erp-ink-2); }
+  .erp-list-card .erp-row-badge { flex-shrink: 0; gap: 5px; padding: 0 9px; }
+  .erp-list-cards .erp-row-group { padding: 6px 0 0; background: none; border: 0; }
+  .erp-list-fab { position: fixed; z-index: 5; right: max(20px, env(safe-area-inset-right)); bottom: calc(28px + env(safe-area-inset-bottom)); display: inline-flex; gap: 8px; height: 52px; padding: 0 22px; font-size: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 18%); }
+  .erp-phone-page-nav { display: flex; justify-content: center; margin-top: 16px; }
+  .erp-list-page > :is(.erp-list-empty, .erp-busy, .erp-failure) { margin: 14px 16px 0; }
+}

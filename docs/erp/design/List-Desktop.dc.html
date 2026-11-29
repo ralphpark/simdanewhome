@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>거래처 목록</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f5f5f7}
+a{color:#03684f}a:hover{color:#02362f}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-direction: column; background: #f5f5f7; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro KR', 'Apple SD Gothic Neo', 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif; font-size: 14px; word-break: keep-all">
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 20px; background: rgba(255, 255, 255, 0.85); border-bottom: 1px solid #e3e3e8">
+<a href="Main.dc.html" aria-label="앱 런처로" style="width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; color: #1d1d1f">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="#1d1d1f" aria-hidden="true"><rect x="4" y="4" width="4" height="4" rx="1.2"></rect><rect x="10" y="4" width="4" height="4" rx="1.2"></rect><rect x="16" y="4" width="4" height="4" rx="1.2"></rect><rect x="4" y="10" width="4" height="4" rx="1.2"></rect><rect x="10" y="10" width="4" height="4" rx="1.2"></rect><rect x="16" y="10" width="4" height="4" rx="1.2"></rect><rect x="4" y="16" width="4" height="4" rx="1.2"></rect><rect x="10" y="16" width="4" height="4" rx="1.2"></rect><rect x="16" y="16" width="4" height="4" rx="1.2"></rect></svg>
+</a>
+<div style="display: flex; align-items: center; gap: 10px">
+<dc-import app="clients" size="28" hint-size="28px,28px" name="AppIcon"></dc-import>
+<span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em">거래처</span>
+</div>
+<nav aria-label="거래처 메뉴" style="display: flex; align-items: center; gap: 2px; flex: 1; min-width: 280px">
+<a href="List-Desktop.dc.html" aria-current="page" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; font-weight: 600; color: #03473e; background: #e8f0ec">거래처</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">현장</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">보고서</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">설정</a>
+</nav>
+<div style="display: flex; align-items: center; gap: 6px">
+<button type="button" aria-label="알림 3건" style="position: relative; width: 36px; height: 36px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z M10 20a2 2 0 0 0 4 0"></path></svg>
+<span style="position: absolute; top: 4px; right: 4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 980px; background: #d70015; color: #ffffff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center">3</span>
+</button>
+<button type="button" aria-label="박근수 계정 메뉴" style="width: 32px; height: 32px; border: 0; border-radius: 980px; background: #03473e; color: #ffffff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">박</button>
+</div>
+</header>
+
+<main style="flex: 1; width: 100%; max-width: 1320px; margin: 0 auto; padding: 28px 24px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<nav aria-label="경로" style="font-size: 13px; color: #6a6a6f"><a href="Main.dc.html" style="color: #6a6a6f; text-decoration: none">앱</a> › 거래처</nav>
+<h1 style="margin: 0; font-size: 32px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em">거래처</h1>
+</div>
+<div style="display: flex; align-items: center; gap: 8px">
+<button type="button" style="height: 40px; padding: 0 16px; border: 0; border-radius: 980px; background: #ffffff; box-shadow: inset 0 0 0 1px #d2d2d7; font: inherit; font-size: 14px; color: #1d1d1f; cursor: pointer">가져오기</button>
+<a href="Form-Desktop.dc.html" style="height: 40px; padding: 0 18px; border-radius: 980px; background: #03473e; color: #ffffff; text-decoration: none; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg>새로 만들기</a>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+<form role="search" style="flex: 999 1 480px; min-width: 0">
+<label for="client-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">거래처 검색</label>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; padding: 4px 6px 4px 14px; box-sizing: border-box; background: #ffffff; border-radius: 14px; box-shadow: inset 0 0 0 1px #d2d2d7">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z M20 20l-4.8-4.8"></path></svg>
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 980px; background: #e8f0ec; color: #1d1d1f; font-size: 13px"><span style="color: #03684f; font-weight: 600">상태</span>진행중
+<button type="button" aria-label="상태 조건 지우기" style="width: 20px; height: 20px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12 M18 6 6 18"></path></svg></button></span>
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 980px; background: #e8f0ec; color: #1d1d1f; font-size: 13px"><span style="color: #03684f; font-weight: 600">묶기</span>방문 주기
+<button type="button" aria-label="묶기 지우기" style="width: 20px; height: 20px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12 M18 6 6 18"></path></svg></button></span>
+<input id="client-search" type="search" placeholder="이름·상호·사업자번호·입금자명" style="flex: 1; min-width: 160px; height: 34px; border: 0; outline: none; background: transparent; font: inherit; font-size: 14px; color: #1d1d1f">
+<button type="button" aria-label="필터·묶기·즐겨찾기 열기" style="height: 34px; padding: 0 12px; border: 0; border-radius: 10px; background: #f5f5f7; display: flex; align-items: center; gap: 6px; font: inherit; font-size: 13px; color: #1d1d1f; cursor: pointer">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16 M7 12h10 M10 18h4"></path></svg>필터</button>
+</div>
+</form>
+<div style="display: flex; align-items: center; gap: 10px; margin-left: auto">
+<span style="font-size: 13px; color: #6a6a6f; font-variant-numeric: tabular-nums">1–10 / 10</span>
+<div role="group" aria-label="쪽 이동" style="display: flex; gap: 2px">
+<button type="button" aria-label="이전" style="width: 32px; height: 32px; border: 0; border-radius: 980px; background: #ffffff; box-shadow: inset 0 0 0 1px #d2d2d7; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<button type="button" aria-label="다음" style="width: 32px; height: 32px; border: 0; border-radius: 980px; background: #ffffff; box-shadow: inset 0 0 0 1px #d2d2d7; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></button>
+</div>
+<div role="group" aria-label="보기 방식" style="display: flex; padding: 3px; gap: 2px; border-radius: 980px; background: #e8e8ed">
+<button type="button" aria-pressed="true" aria-label="목록" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: #ffffff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h12 M8 12h12 M8 18h12 M4 6h.5 M4 12h.5 M4 18h.5"></path></svg></button>
+<button type="button" aria-pressed="false" aria-label="칸반" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v16H4z M14 4h6v10h-6z"></path></svg></button>
+<button type="button" aria-pressed="false" aria-label="지도" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6z M9 4v14 M15 6v14"></path></svg></button>
+</div>
+</div>
+</div>
+
+<div style="background: #ffffff; border-radius: 18px; overflow-x: auto; box-shadow: inset 0 0 0 1px #e3e3e8">
+<table style="width: 100%; min-width: 880px; border-collapse: collapse; font-size: 14px">
+<thead>
+<tr style="text-align: left; color: #6a6a6f; font-size: 12px; font-weight: 600">
+<th scope="col" style="width: 44px; padding: 12px 0 12px 18px; border-bottom: 1px solid #e3e3e8"><input type="checkbox" aria-label="모두 선택" style="width: 16px; height: 16px; accent-color: #03473e"></th>
+<th scope="col" style="padding: 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600">거래처명 ↑</th>
+<th scope="col" style="padding: 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600">구분</th>
+<th scope="col" style="padding: 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600">방문 주기</th>
+<th scope="col" style="padding: 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600">상태</th>
+<th scope="col" style="padding: 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600; text-align: right">월 관리비</th>
+<th scope="col" style="padding: 12px 18px 12px 12px; border-bottom: 1px solid #e3e3e8; font-weight: 600">우리 담당</th>
+</tr>
+</thead>
+<sc-for list="{{groups}}" as="grp" hint-placeholder-count="4">
+<tbody>
+<tr>
+<th scope="rowgroup" colspan="7" style="padding: 14px 18px 8px; text-align: left; background: #fafafb; border-bottom: 1px solid #e3e3e8; font-size: 13px; font-weight: 700; color: #1d1d1f">{{grp.title}} <span style="font-weight: 500; color: #6a6a6f">· {{grp.count}}곳</span></th>
+</tr>
+<sc-for list="{{grp.rows}}" as="row" hint-placeholder-count="3">
+<tr style="border-bottom: 1px solid #f0f0f3">
+<td style="padding: 0 0 0 18px; height: 52px; border-bottom: 1px solid #f0f0f3"><input type="checkbox" aria-label="{{row.name}} 선택" style="width: 16px; height: 16px; accent-color: #03473e"></td>
+<td style="padding: 0 12px; border-bottom: 1px solid #f0f0f3"><a href="Form-Desktop.dc.html" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #1d1d1f; font-weight: 600"><span aria-hidden="true" style="width: 30px; height: 30px; border-radius: 9px; background: #e4edf6; color: #24507a; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700">{{row.initial}}</span>{{row.name}}</a></td>
+<td style="padding: 0 12px; border-bottom: 1px solid #f0f0f3; color: #1d1d1f">{{row.cats}}</td>
+<td style="padding: 0 12px; border-bottom: 1px solid #f0f0f3; color: #1d1d1f">{{row.cycle}}</td>
+<td style="padding: 0 12px; border-bottom: 1px solid #f0f0f3"><span style="display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 980px; background: #e8f0ec; color: #03473e; font-size: 12px; font-weight: 600"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 980px; background: #03684f"></span>{{row.status}}</span></td>
+<td style="padding: 0 12px; border-bottom: 1px solid #f0f0f3; text-align: right; color: #6a6a6f; font-variant-numeric: tabular-nums">미입력</td>
+<td style="padding: 0 18px 0 12px; border-bottom: 1px solid #f0f0f3; color: #6a6a6f">지정 안 됨</td>
+</tr>
+</sc-for>
+</tbody>
+</sc-for>
+</table>
+</div>
+<p style="margin: 0; font-size: 13px; color: #6a6a6f">노션에서 옮긴 거래처 10곳입니다. 월 관리비와 우리 담당은 아직 비어 있어 '미입력'으로 보입니다.</p>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rows = [
+      ['강남성모병원 검진센터', '정기관리', '주 1회'],
+      ['마이리얼트립 강남', '정기관리', '월 2회'],
+      ['법무법인 넥서스', '정기관리', '월 2회'],
+      ['청년취업사관학교 강동', '정기관리', '월 2회'],
+      ['KOCCA 뮤직스튜디오', '정기관리', '월 1회'],
+      ['경옥채 한남점', '정기관리', '월 1회'],
+      ['논현 아펠바움 2차', '정기관리 · 정원', '월 1회'],
+      ['유엔빌리지 주머니빌라', '정기관리', '월 1회'],
+      ['캘러웨이 청담', '정기관리', '월 1회'],
+      ['헤이즈밀 베이커리', '정기관리 · 정원', '비정기']
+    ].map(([name, cats, cycle]) => ({ name, cats, cycle, status: '진행중', initial: name.replace(/^(법무법인|KOCCA)\s*/, '').slice(0, 1) }));
+    const order = ['주 1회', '월 2회', '월 1회', '비정기'];
+    return {
+      groups: order.map((title) => {
+        const list = rows.filter((r) => r.cycle === title);
+        return { title, count: list.length, rows: list };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

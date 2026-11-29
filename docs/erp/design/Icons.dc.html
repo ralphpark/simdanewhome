@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>심다 ERP 앱 아이콘 16종</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#03684f}a:hover{color:#02362f}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1040px; box-sizing: border-box; padding: 64px 72px; background: #ffffff; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro KR', 'Apple SD Gothic Neo', 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif; word-break: keep-all; display: flex; flex-direction: column; gap: 40px">
+<div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 40px">
+<div style="display: flex; flex-direction: column; gap: 10px; max-width: 760px">
+<span style="font-size: 17px; font-weight: 600; color: #03684f">앱 아이콘</span>
+<h1 style="margin: 0; font-size: 48px; line-height: 1.12; font-weight: 700; letter-spacing: -0.015em">앱마다 하나의 얼굴. <span style="color: #6a6a6f">자연에서 가져온 열여섯 가지 색.</span></h1>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: #6a6a6f; text-align: right">
+<span>24px 격자 · 선 1.6px · 둥근 끝</span>
+<span>옅은 면 + 진한 선의 두 톤</span>
+<span>모서리 = 아이콘 크기의 26%</span>
+</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 28px 16px">
+<sc-for list="{{apps}}" as="app" hint-placeholder-count="16">
+<div style="display: flex; flex-direction: column; align-items: center; gap: 10px">
+<dc-import name="AppIcon" app="{{app.key}}" size="88" hint-size="88px,88px"></dc-import>
+<span style="font-size: 15px; font-weight: 600; text-align: center">{{app.label}}</span>
+<span style="font-size: 12px; color: #6a6a6f">{{app.stage}}</span>
+</div>
+</sc-for>
+</div>
+
+<div style="display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px; flex: 1">
+<section aria-label="크기" style="background: #f5f5f7; border-radius: 22px; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px">
+<h2 style="margin: 0; font-size: 17px; font-weight: 700">크기별 쓰임</h2>
+<div style="display: flex; align-items: flex-end; gap: 28px">
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="96" hint-size="96px,96px"></dc-import><span style="font-size: 12px; color: #6a6a6f">96 · 소개</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="72" hint-size="72px,72px"></dc-import><span style="font-size: 12px; color: #6a6a6f">72 · 런처</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="56" hint-size="56px,56px"></dc-import><span style="font-size: 12px; color: #6a6a6f">56 · 폰 런처</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="40" hint-size="40px,40px"></dc-import><span style="font-size: 12px; color: #6a6a6f">40 · 목록</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="32" hint-size="32px,32px"></dc-import><span style="font-size: 12px; color: #6a6a6f">32 · 연결 버튼</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px"><dc-import name="AppIcon" app="billing" size="28" hint-size="28px,28px"></dc-import><span style="font-size: 12px; color: #6a6a6f">28 · 앱 막대</span></div>
+</div>
+<p style="margin: 0; font-size: 14px; line-height: 1.6; color: #6a6a6f">32px 아래에서는 아이콘 대신 앱 이름 글자만 씁니다. 아이콘 안에 글자나 숫자를 넣지 않습니다.</p>
+</section>
+<section aria-label="상태" style="background: #f5f5f7; border-radius: 22px; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px">
+<h2 style="margin: 0; font-size: 17px; font-weight: 700">런처에서의 상태</h2>
+<div style="display: flex; gap: 20px">
+<div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 8px 14px; border-radius: 18px"><dc-import name="AppIcon" app="clients" size="64" hint-size="64px,64px"></dc-import><span style="font-size: 13px; font-weight: 600">기본</span></div>
+<div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 8px 14px; border-radius: 18px; background: #ffffff; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08)"><dc-import name="AppIcon" app="clients" size="64" hint-size="64px,64px"></dc-import><span style="font-size: 13px; font-weight: 600">올렸을 때</span></div>
+<div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 8px 14px; border-radius: 18px; background: #ffffff; box-shadow: 0 0 0 2px #03684f"><dc-import name="AppIcon" app="clients" size="64" hint-size="64px,64px"></dc-import><span style="font-size: 13px; font-weight: 600">키보드 선택</span></div>
+<div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 8px 14px; border-radius: 18px"><dc-import name="AppIcon" app="clients" size="64" dim="{{yes}}" hint-size="64px,64px"></dc-import><span style="font-size: 13px; font-weight: 600; color: #6a6a6f">준비 중</span></div>
+</div>
+<p style="margin: 0; font-size: 14px; line-height: 1.6; color: #6a6a6f">평소에는 그림자 없이 두고, 마우스를 올린 아이콘에만 흰 바탕과 옅은 그림자를 줍니다. 아직 열리지 않은 앱은 회색으로 바꾸고 이름 아래 단계를 적습니다.</p>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const list = [
+      ['clients', '거래처', '1A · 사용 중'], ['channels', '채널·결제', '1A · 사용 중'], ['billing', '청구·세금계산서', '1B'], ['bank', '입금·은행', '1C'],
+      ['receivables', '미수금', '1C'], ['crm', '고객관리', '2A'], ['quote', '견적·전자서명', '2A'], ['docs', '문서', '2A · 구글 드라이브'],
+      ['visits', '현장 방문', '2B'], ['inventory', '재고', '2C'], ['purchase', '매입', '2C'], ['tasks', '업무', '3'],
+      ['hr', '인사', '3'], ['expenses', '경비', '3'], ['grants', '지원사업', '3'], ['settings', '설정', '1A · 사용 중']
+    ];
+    return { yes: true, apps: list.map(([key, label, stage]) => ({ key, label, stage })) };
+  }
+}
+</script>
+</body>
+</html>

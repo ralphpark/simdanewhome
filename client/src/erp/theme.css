@@ -1,0 +1,20 @@
+.erp, .erp-menu, .erp-reauth, .erp-secret-dialog {
+  --erp-bg: #f5f5f7;
+  --erp-surface: #fff;
+  --erp-ink: #1d1d1f;
+  --erp-ink-2: #6a6a6f;
+  --erp-line: #e3e3e8;
+  --erp-border: #d2d2d7;
+  --erp-green: #03473e;
+  --erp-link: #03684f;
+  --erp-selected: #e8f0ec;
+  --erp-pill: 980px;
+  --erp-card: 16px;
+  --erp-space-1: 4px;
+  --erp-space-2: 8px;
+  --erp-space-3: 12px;
+  --erp-space-4: 16px;
+  --erp-space-5: 20px;
+  --erp-space-6: 24px;
+  --erp-font: -apple-system, BlinkMacSystemFont, 'SF Pro KR', 'Apple SD Gothic Neo', 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif;
+}

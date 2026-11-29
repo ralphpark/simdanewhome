@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>고객관리 칸반 미리보기</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f5f5f7}
+a{color:#03684f}a:hover{color:#02362f}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-direction: column; background: #f5f5f7; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro KR', 'Apple SD Gothic Neo', 'Pretendard Variable', Pretendard, 'Noto Sans KR', sans-serif; font-size: 14px; word-break: keep-all">
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 20px; background: rgba(255, 255, 255, 0.85); border-bottom: 1px solid #e3e3e8">
+<a href="Main.dc.html" aria-label="앱 런처로" style="width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="#1d1d1f" aria-hidden="true"><rect x="4" y="4" width="4" height="4" rx="1.2"></rect><rect x="10" y="4" width="4" height="4" rx="1.2"></rect><rect x="16" y="4" width="4" height="4" rx="1.2"></rect><rect x="4" y="10" width="4" height="4" rx="1.2"></rect><rect x="10" y="10" width="4" height="4" rx="1.2"></rect><rect x="16" y="10" width="4" height="4" rx="1.2"></rect><rect x="4" y="16" width="4" height="4" rx="1.2"></rect><rect x="10" y="16" width="4" height="4" rx="1.2"></rect><rect x="16" y="16" width="4" height="4" rx="1.2"></rect></svg>
+</a>
+<div style="display: flex; align-items: center; gap: 10px">
+<dc-import app="crm" size="28" hint-size="28px,28px" name="AppIcon"></dc-import>
+<span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em">고객관리</span>
+</div>
+<nav aria-label="고객관리 메뉴" style="display: flex; align-items: center; gap: 2px; flex: 1; min-width: 280px">
+<a href="#" aria-current="page" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; font-weight: 600; color: #03473e; background: #e8f0ec">진행 건</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">견적</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">활동</a>
+<a href="#" style="padding: 8px 12px; border-radius: 980px; text-decoration: none; font-size: 14px; color: #1d1d1f">보고서</a>
+</nav>
+<button type="button" aria-label="박근수 계정 메뉴" style="width: 32px; height: 32px; border: 0; border-radius: 980px; background: #03473e; color: #ffffff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">박</button>
+</header>
+
+<main style="flex: 1; width: 100%; padding: 24px 24px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<span style="align-self: flex-start; height: 22px; padding: 0 10px; border-radius: 980px; background: #f5eddc; color: #6d5417; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center">2A 미리보기 · 카드 내용은 예시</span>
+<h1 style="margin: 0; font-size: 32px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em">진행 건</h1>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<div style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; width: 320px; max-width: 100%; box-sizing: border-box; background: #ffffff; border-radius: 12px; box-shadow: inset 0 0 0 1px #d2d2d7">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z M20 20l-4.8-4.8"></path></svg>
+<label for="crm-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">진행 건 검색</label>
+<input id="crm-search" type="search" placeholder="고객·요청 내용 검색" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font: inherit; font-size: 14px">
+</div>
+<div role="group" aria-label="보기 방식" style="display: flex; padding: 3px; gap: 2px; border-radius: 980px; background: #e8e8ed">
+<button type="button" aria-pressed="false" aria-label="목록" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h12 M8 12h12 M8 18h12 M4 6h.5 M4 12h.5 M4 18h.5"></path></svg></button>
+<button type="button" aria-pressed="true" aria-label="칸반" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: #ffffff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v16H4z M14 4h6v10h-6z"></path></svg></button>
+<button type="button" aria-pressed="false" aria-label="달력" style="width: 36px; height: 30px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14v14H5z M5 10h14 M9 3.5v4 M15 3.5v4"></path></svg></button>
+</div>
+<button type="button" style="height: 40px; padding: 0 18px; border: 0; border-radius: 980px; background: #03473e; color: #ffffff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer">+ 새 문의</button>
+</div>
+</div>
+
+<div style="display: flex; gap: 14px; overflow-x: auto; padding-bottom: 8px; align-items: flex-start">
+<sc-for list="{{cols}}" as="col" hint-placeholder-count="4">
+<section aria-label="{{col.name}}" style="flex: 0 0 300px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 0">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">{{col.name}} <span style="font-weight: 500; color: #6a6a6f">{{col.count}}</span></h2>
+<button type="button" aria-label="{{col.name}}에 추가" style="width: 28px; height: 28px; border: 0; border-radius: 980px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6a6a6f" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg></button>
+</div>
+<div aria-hidden="true" style="display: flex; height: 4px; border-radius: 980px; overflow: hidden; background: #e8e8ed">
+<span style="width: {{col.planned}}%; background: #03684f"></span><span style="width: {{col.today}}%; background: #9a7a3f"></span><span style="width: {{col.late}}%; background: #d70015"></span>
+</div>
+</div>
+<sc-for list="{{col.cards}}" as="card" hint-placeholder-count="2">
+<a href="#" style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; background: #ffffff; box-shadow: inset 0 0 0 1px #e3e3e8; text-decoration: none; color: #1d1d1f">
+<span style="font-size: 15px; font-weight: 600; line-height: 1.35">{{card.title}}</span>
+<span style="font-size: 13px; color: #6a6a6f">{{card.who}}</span>
+<span style="display: flex; flex-wrap: wrap; gap: 6px">
+<sc-for list="{{card.tags}}" as="tag" hint-placeholder-count="1"><span style="height: 22px; padding: 0 9px; border-radius: 980px; background: #f1e6f1; color: #6b3570; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center">{{tag}}</span></sc-for>
+</span>
+<span style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+<span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: {{card.actColor}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{card.actColor}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z M12 8v4.5l3 1.8"></path></svg>{{card.act}}</span>
+<span aria-hidden="true" style="width: 26px; height: 26px; border-radius: 980px; background: #03473e; color: #ffffff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{card.owner}}</span>
+</span>
+</a>
+</sc-for>
+</section>
+</sc-for>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const G = '#03684f', Y = '#7a5d1e', R = '#d70015';
+    const c = (title, who, tags, act, actColor, owner) => ({ title, who, tags, act, actColor, owner });
+    const cols = [
+      { name: '문의', planned: 50, today: 30, late: 20, cards: [
+        c('사무실 로비 식물 연출 문의', '예시 고객 A · 홈페이지 상담', ['실내 큐레이션'], '오늘 전화', Y, '박'),
+        c('병원 대기실 정기관리 문의', '예시 고객 B · 전화', ['정기관리'], '내일 회신', G, '이'),
+        c('베이커리 외부 화단 조성', '예시 고객 C · 소개', ['정원'], '회신 2일 지남', R, '박')
+      ]},
+      { name: '상담', planned: 70, today: 30, late: 0, cards: [
+        c('공유오피스 3개 층 식물 배치', '예시 고객 D · 현장 실측', ['실내 큐레이션', '정기관리'], '목요일 방문', G, '이'),
+        c('기업 원데이 클래스 30명', '예시 고객 E', ['교육'], '오늘 견적 초안', Y, '박')
+      ]},
+      { name: '견적 발송', planned: 100, today: 0, late: 0, cards: [
+        c('매장 오픈 식물 연출 견적', '예시 고객 F · 서명 대기', ['실내 큐레이션'], '서명 요청 보냄', G, '박'),
+        c('사옥 옥상정원 유지관리', '예시 고객 G · 열람함', ['정원', '정기관리'], '금요일 연락', G, '이')
+      ]},
+      { name: '계약', planned: 100, today: 0, late: 0, cards: [
+        c('정기관리 월 2회 계약', '예시 고객 H · 서명 완료', ['정기관리'], '첫 방문 일정 잡기', G, '박')
+      ]}
+    ].map((col) => ({ ...col, count: col.cards.length }));
+    return { cols };
+  }
+}
+</script>
+</body>
+</html>

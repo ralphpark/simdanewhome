@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, MessageSquare, RotateCw, Send } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ChevronLeft, ChevronRight, CircleAlert, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,25 +33,25 @@ export function Neighbors({ ids, id, href }: { ids: string[]; id: string; href: 
       : <button className="icon-btn" type="button" aria-label={text} disabled>{icon}</button>;
   }
   return <nav className="erp-neighbors" aria-label="항목 이동">{index >= 0 && <span>{index + 1} / {ids.length}</span>}
-    {arrow(-1, "이전 항목", <ArrowLeft size={17} />)}{arrow(1, "다음 항목", <ArrowRight size={17} />)}</nav>;
+    {arrow(-1, "이전 항목", <ChevronLeft size={15} />)}{arrow(1, "다음 항목", <ChevronRight size={15} />)}</nav>;
 }
 export function StatusBar({ value, disabled, onChange }: { value: string; disabled: boolean; onChange: (status: string) => void }) {
   return <div className="erp-statusbar" role="group" aria-label="거래처 상태">
-    {clientStatuses.map((state, i) => <div key={state}>{i > 0 && <ChevronRight size={14} />}
+    {clientStatuses.map(state => <div key={state}>
       <button type="button" disabled={disabled} aria-pressed={value === state} onClick={() => {
         if (state === value) return;
         if (state === clientStatuses[clientStatuses.length - 1] && !window.confirm("이 거래처의 상태를 종료로 변경할까요?")) return;
         onChange(state);
       }}>
-        {value === state && <Check size={15} />}{state}</button></div>)}
+        {state}</button></div>)}
   </div>;
 }
 export function SmartButton({ title, value, icon, href, onClick, disabled = false }: {
   title: string; value: string | number; icon: ReactNode; href?: string; onClick?: () => void; disabled?: boolean;
 }) {
-  const contents = <>{icon}<span>{title}</span><strong>{value}</strong>{disabled && <small>준비 중</small>}</>;
+  const contents = <><span aria-hidden="true">{icon}</span><span className="erp-smart-label"><strong>{value}</strong><span>{title}</span></span></>;
   return href ? <ErpLink className="erp-smart" href={href}>{contents}</ErpLink>
-    : <button className="erp-smart" type="button" disabled={disabled} onClick={onClick}>{contents}</button>;
+    : <button className="erp-smart" type="button" title={disabled ? title + " 준비 중" : undefined} disabled={disabled} onClick={onClick}>{contents}</button>;
 }
 export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["entity"]; id: string; staff?: StaffOption[] }) {
   const request = useWorkspaceRequest();
@@ -61,11 +61,27 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
   const [posting, setPosting] = useState(false);
   const refresh = useRefresh();
   useDirty(Boolean(note));
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const dates = new Map<string, ActivityEntry[]>();
+  for (const entry of [...(history.data ?? [])].sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))) {
+    const key = dateLabel(entry.createdAt);
+    const entries = dates.get(key);
+    if (entries) entries.push(entry);
+    else dates.set(key, [entry]);
+  }
   function activityValue(key: string, v: unknown) {
     if (key === "ownerStaffId" && v) return staff.find(person => person.id === v)?.name ?? "직원";
     return formatValue(key, v);
   }
-  return <aside className="erp-chatter panel" aria-label="활동 기록"><h2><MessageSquare size={19} />활동 기록</h2>
+  return <aside className="erp-chatter" aria-label="활동 기록">
+    <header className="erp-chatter-header">
+      <h2>활동 기록</h2>
+      <div className="erp-chatter-tools">
+        <button type="button" onClick={() => noteInput.current?.focus()}>메모 남기기</button>
+        <button type="button" disabled>활동 예약 <small>준비 중</small></button>
+        <button type="button" disabled>파일 첨부 <small>준비 중</small></button>
+      </div>
+    </header>
     <form onSubmit={async event => {
       event.preventDefault();
       if (posting || !note.trim()) return;
@@ -74,19 +90,25 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
       catch (error) { setFailure(error instanceof ErpError ? error.fields.note || error.message : errorText(error)); }
       finally { setPosting(false); }
     }}>
-      <label htmlFor="erp-note">업무 메모</label>
-      <Textarea id="erp-note" value={note} disabled={posting} onChange={e => setNote(e.target.value)} aria-invalid={Boolean(failure)}
-        aria-describedby={failure ? "note-error" : undefined} placeholder="이 항목에 메모 남기기" />
+      <label className="sr-only" htmlFor="erp-note">업무 메모</label>
+      <Textarea ref={noteInput} rows={3} id="erp-note" value={note} disabled={posting} onChange={e => setNote(e.target.value)}
+        aria-invalid={Boolean(failure)} aria-describedby={failure ? "note-error" : undefined} placeholder="이 항목에 메모 남기기" />
+      <button className="erp-note-send" type="submit" disabled={posting || !note.trim()} aria-label={posting ? "메모 전송 중" : "메모 보내기"}>
+        <ArrowUp size={18} aria-hidden="true" />
+      </button>
       {failure && <p className="field-error" role="alert" id="note-error">{failure}</p>}
-      <Button type="submit" variant="outline" disabled={posting || !note.trim()}><Send />{posting ? "등록 중…" : "메모 등록"}</Button>
     </form>
     {history.isPending ? <Busy /> : history.isError ? <Failure error={history.error} retry={history.refetch} />
-      : history.data?.length ? <ol className="erp-timeline">{history.data.slice().sort((a,b) => timeValue(b.createdAt) - timeValue(a.createdAt)).map(entry =>
-        <li key={entry.id}><div><strong>{entry.staffName ?? "시스템"}</strong><span>{actionLabels[entry.action]}</span></div>
-          <time dateTime={entry.createdAt}>{dateLabel(entry.createdAt)} {clockLabel(entry.createdAt)}</time>
-          {entry.note && <p>{entry.note}</p>}
-          {entry.changes && <ul>{Object.entries(entry.changes).map(([key, [before, after]]) =>
-            <li key={key}><b>{fieldLabel(entity, key)}</b> {activityValue(key, before)} → {activityValue(key, after)}</li>)}</ul>}
-        </li>)}</ol> : <p className="erp-muted">아직 기록된 활동이 없습니다.</p>}
+      : dates.size ? Array.from(dates, ([day, entries]) => <section className="erp-history-day" key={day}>
+        <h3><time dateTime={day}>{day === dateLabel(new Date()) ? "오늘" : day}</time></h3>
+        <ol>{entries.map(entry => <li key={entry.id}>
+          <span aria-hidden="true" className="erp-history-avatar" data-system={!entry.staffName}>{(entry.staffName ?? "시스템").slice(0, 1)}</span>
+          <div className="erp-history-body"><div className="erp-history-byline"><strong>{entry.staffName ?? "시스템"}</strong> · {actionLabels[entry.action]} · <time dateTime={entry.createdAt}>{clockLabel(entry.createdAt)}</time></div>
+            {entry.note && <p>{entry.note}</p>}
+            {entry.changes && <ul>{Object.entries(entry.changes).map(([key, [before, after]]) =>
+              <li key={key}><span>{fieldLabel(entity, key)}</span> <del>{activityValue(key, before)}</del> → <strong className={after == null || after === "" || (Array.isArray(after) && !after.length) ? "erp-value-empty" : undefined}>{activityValue(key, after)}</strong></li>)}</ul>}
+          </div>
+        </li>)}</ol>
+      </section>) : <p className="erp-chatter-empty">아직 기록된 활동이 없습니다.</p>}
   </aside>;
 }

@@ -1,62 +1,32 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Route, Switch, useLocation } from "wouter";
-import { ArrowUpRight, Banknote, BookOpenCheck, Boxes, Building2, CheckCheck, ChevronDown, CreditCard, FileText, Grid2X2, KeyRound, Leaf, LogOut, MapPin, Settings2, UserRound } from "lucide-react";
+import { Boxes, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { WorkspaceSession } from "./session";
 import { Input } from "@/components/ui/input";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { roleLabels } from "@shared/erp-options";
 import type { ErpStaff } from "@shared/erp-schema";
 import { ErpError, errorText, newErpCache, RequestContext, request, sessionChanged, useErpQuery } from "./api";
 import { Busy, Failure } from "./components";
 import { ErpList } from "./ErpList";
-import { dateLabel } from "./fields";
 import { ErpLink, focusContent, go, isEditing, mayLeave, useNavigationGuard } from "./navigation";
 import { RecordPage } from "./RecordPage";
 import { MyProfile, StaffPages } from "./StaffPages";
+import { Brand, ErpShell, Launcher } from "./WorkspaceShell";
+import "./theme.css";
 import "./erp.css";
-
-const apps = [
-  { name: "거래처", path: "/erp/clients", icon: Building2, tone: "sage" },
-  { name: "채널·결제", path: "/erp/channels", icon: CreditCard, tone: "clay" },
-  { name: "설정", path: "/erp/settings/staff", icon: Settings2, tone: "blue", owner: true },
-  { name: "청구·세금계산서", icon: FileText }, { name: "입금·은행", icon: Banknote },
-  { name: "미수금", icon: BookOpenCheck }, { name: "현장 방문", icon: MapPin }, { name: "업무", icon: CheckCheck },
-];
-
-function Brand() {
-  return <><span className="erp-brand-mark"><Leaf size={21} strokeWidth={1.8} /></span><span>심다 <b>ERP</b></span></>;
-}
-function Launcher({ me }: { me: ErpStaff }) {
-  return <><div className="erp-launch-heading"><div className="erp-launch-symbol"><Grid2X2 size={18} /><span>앱 런처</span></div>
-    <time>{dateLabel(new Date())}</time></div><header className="erp-page-heading"><h1>업무 공간</h1></header>
-    <div className="erp-launch-grid">{apps.filter(app => !app.owner || me.role === "owner").map(({ name, path, icon: Icon, tone }) =>
-      path ? <ErpLink key={name} href={path} className={"erp-tile " + tone}><div className="erp-tile-top"><span className="erp-app-icon"><Icon /></span><ArrowUpRight size={19} /></div><strong>{name}</strong></ErpLink>
-        : <button disabled key={name} className="erp-tile"><div className="erp-tile-top"><span className="erp-app-icon"><Icon /></span></div><strong>{name}</strong><small>준비 중</small></button>)}</div></>;
-}
-function ErpShell({ me, logout, children }: { me: ErpStaff; logout: () => void; children: ReactNode }) {
-  const [location] = useLocation();
-  return <div className="erp"><a className="erp-skip" href="#erp-content">본문으로 이동</a>
-    <header className="erp-top"><div><ErpLink className="erp-brand" href="/erp" aria-label="심다 ERP 앱 런처"><Brand /></ErpLink>
-      <nav className="erp-topnav" aria-label="업무 메뉴"><ErpLink href="/erp" aria-current={location === "/erp" ? "page" : undefined}><Grid2X2 size={17} />앱</ErpLink>
-        {apps.filter(app => app.path && (!app.owner || me.role === "owner")).map(app => <ErpLink key={app.name} href={app.path!}
-          aria-current={location.startsWith(app.path!) || (app.name === "거래처" && location.startsWith("/erp/sites")) ? "page" : undefined}>{app.name}</ErpLink>)}</nav>
-      <div className="erp-user"><DropdownMenu><DropdownMenuTrigger asChild><button className="erp-user-toggle" type="button" aria-label={me.name + " 사용자 메뉴"}>
-        <span className="erp-avatar">{me.name.slice(0, 1)}</span><span>{me.name}</span><ChevronDown size={15} /></button></DropdownMenuTrigger>
-        <DropdownMenuContent className="erp-menu" align="end"><DropdownMenuLabel>{me.name} · {roleLabels[me.role]}</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => go("/erp/me")}><UserRound size={16} />내 정보</DropdownMenuItem><DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={logout}><LogOut size={16} />로그아웃</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div></header>
-    <main className="erp-main" id="erp-content" tabIndex={-1}>{children}</main></div>;
-}
+import "./list.css";
+import "./record.css";
+import "./staff.css";
+import "./shell.css";
 
 function LoginForm({ onSuccess, expected }: { onSuccess: (staff: ErpStaff) => void | Promise<void>; expected?: ErpStaff }) {
   const [login, setLogin] = useState(expected?.login ?? "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  return <form noValidate onSubmit={async e => {
+  return <form className="erp-login-form" noValidate onSubmit={async e => {
       e.preventDefault(); if (busy) return;
       setBusy(true); setError(undefined);
       try { const staff = await request<ErpStaff>("login", "POST", { login, password }); setPassword(""); await onSuccess(staff); }
@@ -74,7 +44,7 @@ function LoginForm({ onSuccess, expected }: { onSuccess: (staff: ErpStaff) => vo
 function Login({ onSuccess }: { onSuccess: (staff: ErpStaff) => void }) {
   useEffect(() => { focusContent(); }, []);
   return <div className="erp erp-login"><main id="erp-content" tabIndex={-1} className="panel">
-    <div className="erp-brand"><Brand /></div><h1>직원 로그인</h1><LoginForm onSuccess={onSuccess} /></main></div>;
+    <Brand /><h1>직원 로그인</h1><LoginForm onSuccess={onSuccess} /></main></div>;
 }
 function warnRoleChange() {
   window.alert("편집 중에 직원 권한이 변경되었습니다. 새 권한으로 이용할 수 있는 화면에서 변경 내용을 확인해 주세요.");
