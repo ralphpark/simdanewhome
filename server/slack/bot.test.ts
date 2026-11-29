@@ -1,11 +1,53 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { WebAPIPlatformError } from "@slack/web-api";
 import { allowedUsers, classifyEvent, createEventHandler, splitReply } from "./bot";
+import { loadChannelRoles, type ChannelRoles } from "./roles";
 
 const mention = { type: "app_mention", channel: "C1", user: "U1", text: "<@SELF> 요청", ts: "9" };
 const dm = { ...mention, type: "message", channel_type: "im", channel: "D1" };
 const allow = allowedUsers(" U1 , , U2, U1 ");
+const channelRoles: ChannelRoles = new Map([
+  ["C1", { role: "payments", autoReply: true }],
+  ["G2", { role: "payments", autoReply: false }],
+]);
+
+test("역할 파일은 유효한 채널만 읽고 잘못된 키·값·JSON 본문은 로그에 남기지 않는다", async t => {
+  const dir = await mkdtemp(join(process.cwd(), ".slack-roles-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "channel-roles.json");
+  const warnings = t.mock.method(console, "warn", () => {});
+  assert.equal((await loadChannelRoles(path)).size, 0);
+  assert.equal(warnings.mock.callCount(), 0);
+  await writeFile(path, JSON.stringify({
+    C1: { role: "payments", autoReply: true },
+    C2: { role: "fixture-private-value", autoReply: true },
+    C3: { role: "constructor", autoReply: false },
+    C4: { role: "payments", autoReply: "false" },
+    C5: null,
+    C6: { role: "ceo" },
+    "fixture-private-key": { role: "payments", autoReply: true },
+    G7: { role: "ceo", autoReply: false },
+    C8: { role: "clients", autoReply: false },
+  }));
+  assert.deepEqual(Array.from(await loadChannelRoles(path)), [
+    ["C1", { role: "payments", autoReply: true }], ["G7", { role: "ceo", autoReply: false }],
+    ["C8", { role: "clients", autoReply: false }],
+  ]);
+  for (const source of ["[]", "null", '{"fixture-private-json"']) {
+    await writeFile(path, source);
+    assert.equal((await loadChannelRoles(path)).size, 0);
+  }
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments[1]), [
+    { channel: "C2", reason: "unknown_role" }, { channel: "C3", reason: "unknown_role" },
+    { channel: "C4", reason: "invalid_entry" }, { channel: "C5", reason: "invalid_entry" },
+    { channel: "C6", reason: "invalid_entry" }, { reason: "invalid_channel_id" },
+    { reason: "expected_object" }, { reason: "expected_object" }, { reason: "invalid_json" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /fixture-private/);
+});
 
 test("채널 멘션과 일대일 DM만 처리하고 봇·자기 글·subtype·허용 목록 밖 사용자를 거른다", () => {
   assert.deepEqual(Array.from(allow), ["U1", "U2"]);
@@ -38,7 +80,7 @@ test("3,900자 경계의 이모지와 개행을 온전히 보존한다", () => {
 
 type Slack = Parameters<typeof createEventHandler>[0];
 type Event = Parameters<typeof classifyEvent>[0];
-function fixture(answer: Parameters<typeof createEventHandler>[3]) {
+function fixture(answer: Parameters<typeof createEventHandler>[3], config?: ChannelRoles) {
   const calls: string[] = [];
   const posts: { channel: string; text?: string; thread_ts?: string }[] = [];
   const edits: { channel: string; ts: string; text?: string }[] = [];
@@ -64,7 +106,7 @@ function fixture(answer: Parameters<typeof createEventHandler>[3]) {
       return { ok: true, user: { profile: { display_name: "대표" } } };
     } },
   };
-  const handle = createEventHandler(web, "SELF", allow, answer);
+  const handle = createEventHandler(web, "SELF", allow, answer, config);
   const send = (event: Event = mention, id = "E1") => handle({ event, body: { event_id: id }, async ack() { calls.push("ack"); } });
   return { web, calls, posts, edits, send };
 }
@@ -178,9 +220,67 @@ test("첫 조각의 chat.update가 실패하면 전송 오류를 전달하고 �
 test("중복 제거는 최근 이벤트 500개만 기억한다", async t => {
   t.mock.method(console, "info", () => {});
   const f = fixture(async () => "답");
-  for (let i = 0; i <= 500; i++) await f.send(mention, String(i));
-  await f.send(mention, "1");
+  f.web.conversations.history = async () => ({ ok: true, messages: [] });
+  for (let i = 0; i <= 500; i++) await f.send({ ...mention, ts: String(i) }, String(i));
+  await f.send({ ...mention, ts: "1" }, "1");
   assert.equal(f.posts.length, 501);
-  await f.send(mention, "0");
+  await f.send({ ...mention, ts: "0" }, "0");
   assert.equal(f.posts.length, 502);
+});
+
+test("자동 응답은 공개·비공개 채널의 허용된 사람의 최상위 새 글에만 적용한다", () => {
+  const message = { ...mention, type: "message", channel_type: "channel", text: "환불 방법" };
+  const classify = (event: Event) => classifyEvent(event, "SELF", allow, channelRoles);
+  for (const event of [message, { ...message, channel_type: "group" }, { ...message, thread_ts: message.ts }]) {
+    const result = classify(event);
+    assert.equal(result.kind, "answer");
+    assert.equal(result.role, "payments");
+    assert.deepEqual(result.target, { channel: "C1" });
+  }
+  for (const event of [{ ...message, channel: "G2" }, { ...message, channel: "C3" }, { ...message, thread_ts: "1" },
+    { ...message, bot_id: "B" }, { ...message, user: "SELF" }, { ...message, subtype: "file_share" },
+    { ...message, channel_type: "mpim" }]) assert.equal(classify(event).kind, "ignore");
+  assert.equal(classify({ ...message, user: "U3" }).kind, "denied");
+  for (const [event, role] of [[{ ...mention, channel: "G2", thread_ts: "1" }, "payments"],
+    [{ ...mention, channel: "C3" }, "ceo"], [dm, "ceo"]] as const) {
+    const result = classify(event);
+    assert.equal(result.kind, "answer");
+    assert.equal(result.role, role);
+  }
+});
+
+test("자동 응답과 멘션이 같은 글이면 도착 순서와 관계없이 한 번만 답하고 다른 채널의 같은 ts는 처리한다", async () => {
+  const message = { ...mention, type: "message", channel_type: "channel" };
+  for (const events of [[message, mention], [mention, message]]) {
+    const seen: string[] = [];
+    const f = fixture(async (_context, question, role) => { seen.push(role); return question; }, channelRoles);
+    f.web.conversations.history = async () => ({ ok: true, messages: [] });
+    await Promise.all(events.map(event => f.send(event, event.type)));
+    await f.send({ ...mention, channel: "C2" }, "other-channel");
+    assert.deepEqual(seen, ["payments", "ceo"]);
+    assert.deepEqual(f.edits.map(e => [e.channel, e.text]), [["C1", "대표: 요청"], ["C2", "대표: 요청"]]);
+  }
+});
+
+test("채널 ID 멘션은 모델·맥락 조회 없이 원래 위치에 ID와 역할을 한 번 답한다", async () => {
+  const f = fixture(async () => assert.fail("모델 호출"), channelRoles);
+  const text = "  <@SELF>  채널 ID  ";
+  await f.send({ ...mention, text, type: "message", channel_type: "channel" }, "message");
+  await f.send({ ...mention, text }, "mention");
+  await f.send({ ...mention, channel: "C3", thread_ts: "1", text }, "thread");
+  await f.send({ ...mention, text, user: "U3", ts: "10" }, "denied");
+  assert.deepEqual(f.posts, [
+    { channel: "C1", text: "이 채널 ID: C1\n현재 역할: 채널·결제 담당 (payments)" },
+    { channel: "C3", thread_ts: "1", text: "이 채널 ID: C3\n현재 역할: CEO 비서 (ceo)" },
+  ]);
+  assert.deepEqual(f.calls, ["ack", "post", "ack", "ack", "post", "ack"]);
+});
+
+test("멘션 없는 채널 ID나 추가 문구는 일반 질문으로 처리한다", async () => {
+  const f = fixture(async (_context, question) => question, channelRoles);
+  f.web.conversations.replies = async () => ({ ok: true, messages: [] });
+  const message = { ...mention, type: "message", channel_type: "channel", text: "채널 ID" };
+  await f.send(message);
+  await f.send({ ...mention, ts: "10", text: "<@SELF> 채널 ID 알려주세요", thread_ts: "1" }, "longer");
+  assert.deepEqual(f.edits.map(edit => edit.text), ["대표: 채널 ID", "대표: 채널 ID 알려주세요"]);
 });

@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { tools } from "./erp-tools";
 import type { ModelCall, ModelRoute } from "./model";
+import { clientBillingNotice, clientNameRequest, clientReadOnlyNotice, roles, type RoleName } from "./roles";
 
 const system = `당신은 주식회사 에스아이엠지오(브랜드 심다·심고)의 CEO 비서입니다. 대표와 박근수를 돕습니다.
 결론부터 짧게 존댓말로 답하세요. 슬랙 mrkdwn에서 굵게는 *글*, 목록은 • 기호를 쓰고 표 대신 줄바꿈 목록을 쓰세요.
@@ -10,7 +11,7 @@ const system = `당신은 주식회사 에스아이엠지오(브랜드 심다·�
 판매 채널과 결제사·정산 은행·환불 정보는 find_channels로 확인하세요. 계좌번호는 절대 쓰지 마세요.
 세금계산서는 볼타로 발행합니다. 노션 청구의 '발행 요청'을 켜면 매일 오전 9시에 발행합니다.`;
 
-type Execute = (tool: Anthropic.ToolUseBlock) => Promise<Anthropic.ToolResultBlockParam>;
+type Execute = (tool: Pick<Anthropic.ToolUseBlock, "id" | "name" | "input">) => Promise<Anthropic.ToolResultBlockParam>;
 
 // 로그에는 오류 종류만 남기므로 직접 감지한 실패에도 고정된 이름을 붙인다.
 export class AssistantError extends Error {
@@ -20,19 +21,29 @@ export class AssistantError extends Error {
   }
 }
 
-export async function answerQuestion(context: string[], question: string, call: ModelCall, execute: Execute) {
-  const userMessage = [...(context.length ? ["이전 대화", ...context, ""] : []), "현재 요청", question].join("\n");
+export async function answerQuestion(context: string[], question: string, call: ModelCall, execute: Execute, role: RoleName = "ceo") {
+  const { instructions, tools: allowedNames, requiresChannelLookup } = roles[role];
+  const roleSystem = instructions ? system + "\n" + instructions : system;
+  const availableTools = tools.filter(tool => allowedNames.includes(tool.name));
+  const lines = context.length ? ["이전 대화", ...context, ""] : [];
+  if (requiresChannelLookup) {
+    const lookup = await execute({ id: "channel-lookup", name: "find_channels", input: {} });
+    lines.push(lookup.is_error ? "find_channels 조회 실패" : "find_channels 조회 결과", String(lookup.content), "");
+  }
+  const userMessage = [...lines, "현재 요청", question].join("\n");
   const initial: Anthropic.MessageParam = { role: "user", content: userMessage };
   let messages: Anthropic.MessageParam[] = [initial];
   let historyRoute: ModelRoute | undefined;
   let restarts = 0;
+  let hasClientLookup = false;
   for (let round = 1; round <= 6; round++) {
-    const { route, reply } = await call({ system, messages, tools, max_tokens: 8000 }, historyRoute);
+    const { route, reply } = await call({ system: roleSystem, messages, tools: availableTools, max_tokens: 8000 }, historyRoute);
     if (!reply || (historyRoute && route !== historyRoute)) {
       if (restarts >= 2) throw new AssistantError("ModelRouteChangedTooOften");
       restarts++;
       historyRoute = route;
       messages = [initial];
+      hasClientLookup = false;
       round = 0;
       continue;
     }
@@ -46,6 +57,9 @@ export async function answerQuestion(context: string[], question: string, call: 
         if (reply.stop_reason === "max_tokens" && toolUses.length) throw new AssistantError("IncompleteToolInput");
         const text = reply.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();
         if (!text) throw new AssistantError("EmptyModelResponse");
+        if (role === "clients" && !hasClientLookup && ![clientBillingNotice, clientNameRequest, clientReadOnlyNotice].includes(text)) {
+          return "ERP 조회 결과를 확인하지 못했습니다.";
+        }
         return text;
       }
       case "tool_use":
@@ -54,8 +68,14 @@ export async function answerQuestion(context: string[], question: string, call: 
         messages.push({ role: "assistant", content: reply.content });
         if (reply.stop_reason === "pause_turn") continue;
         if (!toolUses.length) throw new AssistantError("MissingToolUse");
-        const results = [];
-        for (const tool of toolUses) results.push(await execute(tool));
+        const results: Anthropic.ToolResultBlockParam[] = [];
+        for (const tool of toolUses) {
+          if (allowedNames.includes(tool.name)) {
+            const result = await execute(tool);
+            results.push(result);
+            if (!result.is_error && (tool.name === "find_customers" || tool.name === "client_summary")) hasClientLookup = true;
+          } else results.push({ type: "tool_result", tool_use_id: tool.id, is_error: true, content: "이 역할에서 사용할 수 없는 도구입니다." });
+        }
         messages.push({ role: "user", content: results });
         break;
       }

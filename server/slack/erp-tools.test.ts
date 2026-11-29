@@ -39,6 +39,7 @@ test("입력 길이, 허용 상태, 실제 달력 날짜·범위와 limit을 검
       { from: "2026-05-02", to: "2026-05-01" }]],
     ["find_customers", [{}, { name: " 가 " }, { name: "🌱" }, { name: 22 }, { name: "가".repeat(101) }, { name: "심다", extra: true }]],
     ["find_channels", [null, { extra: true }]],
+    ["client_summary", [null, [], { name: "정원" }]],
     ["update_bill", [{}]],
   ];
   for (const [name, inputs] of invalid) for (const input of inputs) {
@@ -127,7 +128,11 @@ test("관계 페이지 중복·404를 캐시하고 한 호출에서 최대 20개
 
 test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 칸, 한도 표시, HTTP 상태만 반환한다", async () => {
   const row = { name: "심다 꽃집", legalName: "심다상회", businessNumber: "1234567890", representative: "김대표",
-    businessType: "도매", businessItem: "화훼", invoiceEmail: "billing@example.com", phone: "excluded" };
+    businessType: "도매", businessItem: "화훼", invoiceEmail: "billing@example.com",
+    status: "진행중", categories: ["정기관리", "정원"], billingMethod: "월 정액", monthlyFee: 0,
+    payerNames: "심다", contactPerson: "김담당", phone: "02-123-4567", email: null, address: "꽃길 1",
+    ownerStaffName: "박담당", memo: "가림", login: "excluded", sites: [{ name: "본관", address: "꽃길 2", visitCycle: "월 1회",
+      preContact: "먼저 전화", accessNotes: "후문 주차", careNotes: "가림", contactPerson: "이담당", phone: null, sourceId: "excluded" }] };
   const execute = createToolExecutor("notion-fixture", async (url, init) => {
     const request = new URL(String(url));
     assert.equal(request.origin, "https://erp.example");
@@ -144,9 +149,30 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
   assert.equal(result.거래처.length, 20);
   assert.equal(result.추가결과, true);
   assert.deepEqual(result.거래처[0], { 거래처명: "심다 꽃집", 상호: "심다상회", 사업자번호: "123-45-67890",
-    대표자명: "김대표", 업태: "도매", 종목: "화훼", "계산서 이메일": "billing@example.com" });
+    대표자명: "김대표", 업태: "도매", 종목: "화훼", "계산서 이메일": "billing@example.com",
+    상태: "진행중", 구분: ["정기관리", "정원"], "청구 방식": "월 정액", "월 관리비": 0, 입금자명: "심다",
+    "고객 담당자": "김담당", 연락처: "02-123-4567", 이메일: null, 주소: "꽃길 1", "우리 담당": "박담당", 메모: "가림",
+    현장: [{ "현장 이름": "본관", 주소: "꽃길 2", "방문 주기": "월 1회", "사전 연락": "먼저 전화", "주차·출입 요령": "후문 주차",
+      "관리 유의사항": "가림", "현장 담당자": "이담당", 연락처: null }] });
   assert.deepEqual(await lookup("오류"), { type: "tool_result", tool_use_id: "find", is_error: true,
     content: "ERP 조회 실패 (HTTP 403)" });
+});
+
+test("client_summary는 ERP 인증 GET으로 집계를 조회하고 정해진 수치만 전달한다", async () => {
+  const summary = { total: 21, byStatus: { 진행중: 20, 일시중지: 0, 종료: 1 },
+    byCategory: { 정기관리: 2 }, byVisitCycle: { "월 1회": 0 }, internal: "excluded" };
+  const execute = createToolExecutor("notion", async (url, init) => {
+    assert.equal(String(url), "https://erp.example/api/erp/bot/clients/summary");
+    assert.equal(init?.method, "GET");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture");
+    return Response.json(summary);
+  }, { baseUrl: "https://erp.example", token: "fixture" });
+  const tool = { id: "summary", name: "client_summary", input: {} };
+  assert.deepEqual(JSON.parse(String((await execute(tool)).content)), {
+    "전체 거래처 수": 21, 상태별: summary.byStatus, 구분별: summary.byCategory, "방문 주기별": summary.byVisitCycle,
+  });
+  summary.total = -1;
+  assert.equal((await execute(tool)).is_error, true);
 });
 
 test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 없으면 요청하지 않는다", async () => {

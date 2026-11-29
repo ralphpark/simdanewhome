@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import type { BotChannel, BotClient } from "../../shared/erp-schema";
+import { clientCategories, clientStatuses, visitCycles } from "../../shared/erp-options";
+import type { BotChannel, BotClient, BotSite } from "../../shared/erp-schema";
 import { createNotionRequest } from "../erp/notion-client";
 import { BILL, BILLING_DATA_SOURCE_ID, CUSTOMER, CUSTOMER_DATA_SOURCE_ID, STATUS } from "../erp/notion-schema";
 
@@ -12,7 +13,7 @@ function customerName(min: number) {
   });
 }
 const customersInput = z.object({ name: customerName(2) }).strict();
-const channelsInput = z.object({}).strict();
+const emptyInput = z.object({}).strict();
 const billsInput = z.object({
   status: z.enum(statuses).optional(),
   customer: customerName(1).optional(),
@@ -29,10 +30,12 @@ export const tools: Anthropic.Tool[] = [
       from: { type: "string", format: "date" }, to: { type: "string", format: "date" },
       limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
     } } },
-  { name: "find_customers", description: "거래처명의 일부로 거래처를 최대 20곳 조회한다.",
+  { name: "find_customers", description: "ERP에서 거래처명 일부로 보관되지 않은 거래처를 최대 20곳 검색한다. 상태·구분·청구 방식·월 관리비·입금자명·사업자 정보·담당자·연락처·주소·메모와 현장별 방문 주기·사전 연락·주차·출입·관리 유의사항을 확인한다.",
     input_schema: { type: "object", properties: { name: { type: "string", minLength: 2, maxLength: 100 } },
       required: ["name"], additionalProperties: false } },
   { name: "find_channels", description: "ERP에서 사이트별 용도·결제사·정산·환불 방법을 조회한다.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "client_summary", description: "ERP에서 보관되지 않은 전체 거래처 수와 상태별·구분별·방문 주기별 거래처 수를 조회한다. 한 거래처는 같은 구분이나 주기에서 한 번만 센다.",
     input_schema: { type: "object", properties: {}, additionalProperties: false } },
 ];
 
@@ -44,10 +47,10 @@ export function parseToolInput(name: string, input: unknown) {
     if (parsed.success) return { name, args: parsed.data } as const;
     throw new ToolError("거래처명 name은 2~100자 문자열이어야 합니다.");
   }
-  if (name === "find_channels") {
-    const parsed = channelsInput.safeParse(input);
+  if (name === "find_channels" || name === "client_summary") {
+    const parsed = emptyInput.safeParse(input);
     if (parsed.success) return { name, args: parsed.data } as const;
-    throw new ToolError("채널 조회에는 조건을 입력하지 않습니다.");
+    throw new ToolError(name === "find_channels" ? "채널 조회에는 조건을 입력하지 않습니다." : "거래처 집계에는 조건을 입력하지 않습니다.");
   }
   if (name === "find_bills") {
     const parsed = billsInput.safeParse(input);
@@ -73,7 +76,13 @@ type TextLabels<T> = { [K in keyof T]: string };
 const customerLabels = {
   name: "거래처명", legalName: "상호", businessNumber: "사업자번호", representative: "대표자명",
   businessType: "업태", businessItem: "종목", invoiceEmail: "계산서 이메일",
-} satisfies TextLabels<BotClient>;
+  status: "상태", billingMethod: "청구 방식", payerNames: "입금자명", contactPerson: "고객 담당자",
+  phone: "연락처", email: "이메일", address: "주소", ownerStaffName: "우리 담당", memo: "메모",
+} satisfies TextLabels<Omit<BotClient, "monthlyFee" | "categories" | "sites">>;
+const siteLabels = {
+  name: "현장 이름", address: "주소", visitCycle: "방문 주기", preContact: "사전 연락", accessNotes: "주차·출입 요령",
+  careNotes: "관리 유의사항", contactPerson: "현장 담당자", phone: "연락처",
+} satisfies TextLabels<BotSite>;
 const channelLabels = {
   site: "사이트", url: "주소", purpose: "용도", platform: "운영 플랫폼", pg: "결제사",
   paymentMethods: "결제 수단", fee: "수수료", settlementCycle: "정산 주기", settlementBank: "정산 은행",
@@ -81,20 +90,31 @@ const channelLabels = {
   pgAdminUrl: "결제사 관리자", siteAdminUrl: "사이트 관리자",
 } satisfies TextLabels<BotChannel>;
 
+const erpRow = z.record(z.unknown());
+const erpList = z.object({ items: z.array(erpRow), hasMore: z.boolean() });
+const countValue = z.number().int().nonnegative();
+const clientFields = z.object({
+  monthlyFee: countValue.nullable(), categories: z.array(z.enum(clientCategories)), sites: z.array(erpRow),
+});
+const clientSummary = z.object({
+  total: countValue, byStatus: z.record(z.enum(clientStatuses), countValue),
+  byCategory: z.record(z.enum(clientCategories), countValue), byVisitCycle: z.record(z.enum(visitCycles), countValue),
+});
 // Project only the fields the assistant may see, including when the API adds new fields.
-function toolRows(payload: unknown, labels: Record<string, string>) {
-  const data = z.object({ items: z.array(z.record(z.unknown())), hasMore: z.boolean() }).parse(payload);
-  return {
-    rows: data.items.map(item => Object.fromEntries(Object.entries(labels).map(([key, label]) => {
-      const value = item[key];
-      if (value !== null && typeof value !== "string") throw new ToolError("ERP 응답 형식을 확인해 주세요.");
-      if (key === "businessNumber" && typeof value === "string") {
-        return [label, value.replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3")];
-      }
-      return [label, value];
-    }))),
-    hasMore: data.hasMore,
-  };
+function textFields(item: Record<string, unknown>, labels: Record<string, string>) {
+  return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
+    const value = item[key];
+    if (value !== null && typeof value !== "string") throw new ToolError("ERP 응답 형식을 확인해 주세요.");
+    if (key === "businessNumber" && typeof value === "string") {
+      return [label, value.replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3")];
+    }
+    return [label, value];
+  }));
+}
+function customerRow(item: Record<string, unknown>) {
+  const { monthlyFee, categories, sites } = clientFields.parse(item);
+  return { ...textFields(item, customerLabels), 구분: categories, "월 관리비": monthlyFee,
+    현장: sites.map(site => textFields(site, siteLabels)) };
 }
 
 export function billRow(page: Page, names: ReadonlyMap<string, string | null>) {
@@ -133,7 +153,7 @@ export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetc
   const namedCustomers = (name: string, size: number) =>
     query(CUSTOMER_DATA_SOURCE_ID, { property: CUSTOMER.title, title: { contains: name } }, size);
 
-  async function readErp(entity: "clients" | "channels", name?: string) {
+  async function readErp(entity: "clients" | "channels" | "clients/summary", name?: string) {
     const erpToken = erp ? erp.token : process.env.ERP_BOT_TOKEN;
     if (!erpToken?.trim()) throw new ToolError("ERP_BOT_TOKEN 설정이 필요합니다.");
     const url = new URL(`/api/erp/bot/${entity}`, erp?.baseUrl || process.env.ERP_BASE_URL || "https://simda.kr");
@@ -146,12 +166,14 @@ export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetc
       redirect: "error", signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new ToolError(`ERP 조회 실패 (HTTP ${response.status})`);
-    if (entity === "clients") {
-      const { rows, hasMore } = toolRows(await response.json(), customerLabels);
-      return { 거래처: rows, 추가결과: hasMore };
+    const payload: unknown = await response.json();
+    if (entity === "clients/summary") {
+      const { total, byStatus, byCategory, byVisitCycle } = clientSummary.parse(payload);
+      return { "전체 거래처 수": total, 상태별: byStatus, 구분별: byCategory, "방문 주기별": byVisitCycle };
     }
-    const { rows, hasMore } = toolRows(await response.json(), channelLabels);
-    return { 채널: rows, 추가결과: hasMore };
+    const { items, hasMore } = erpList.parse(payload);
+    if (entity === "clients") return { 거래처: items.map(customerRow), 추가결과: hasMore };
+    return { 채널: items.map(item => textFields(item, channelLabels)), 추가결과: hasMore };
   }
 
   async function findBills(args: z.infer<typeof billsInput>) {
@@ -214,6 +236,7 @@ export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetc
         case "find_bills": rows = await findBills(parsed.args); break;
         case "find_customers": rows = await readErp("clients", parsed.args.name); break;
         case "find_channels": rows = await readErp("channels"); break;
+        case "client_summary": rows = await readErp("clients/summary"); break;
       }
       return { ...result, content: JSON.stringify(rows) };
     } catch (error) {

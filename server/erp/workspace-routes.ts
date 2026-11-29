@@ -115,6 +115,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json(await store.botClients(q));
   }));
   router.get("/bot/channels", handle(async (_req, res) => res.json(await store.botChannels())));
+  router.get("/bot/clients/summary", handle(async (_req, res) => res.json(await store.botClientSummary())));
   router.post("/login", handle(async (req, res) => {
     const { login, password } = loginInput.parse(req.body);
     const ip = loginIp(req.ip);

@@ -4,6 +4,7 @@ import { WebAPIPlatformError, WebClient } from "@slack/web-api";
 import { answerQuestion, AssistantError } from "./assistant";
 import { createToolExecutor } from "./erp-tools";
 import { createModelRouter } from "./model";
+import { loadChannelRoles, roles, type ChannelRoles, type RoleName } from "./roles";
 
 const placeholder = "_확인 중…_";
 const failure = "지금 답을 만들지 못했습니다. 잠시 뒤 다시 불러 주세요.";
@@ -22,13 +23,17 @@ export function allowedUsers(value = "") {
   return new Set(value.split(",").map(id => id.trim()).filter(Boolean));
 }
 
-export function classifyEvent(event: SlackEvent, self: string, allow: ReadonlySet<string>) {
-  if (!(event.type === "app_mention" || (event.type === "message" && event.channel_type === "im"))
-    || event.bot_id !== undefined || event.subtype !== undefined || event.user === self
+export function classifyEvent(event: SlackEvent, self: string, allow: ReadonlySet<string>, channelRoles?: ChannelRoles) {
+  if (event.bot_id !== undefined || event.subtype !== undefined || event.user === self
     || !event.user || !event.channel || !event.ts || !event.text?.trim()) return { kind: "ignore" } as const;
+  const dm = event.channel_type === "im";
+  const config = dm ? undefined : channelRoles?.get(event.channel);
+  const thread = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
+  const autoReply = config?.autoReply && !thread && (event.channel_type === "channel" || event.channel_type === "group");
+  if (event.type !== "app_mention" && !(event.type === "message" && (dm || autoReply))) return { kind: "ignore" } as const;
   if (allow.size && !allow.has(event.user)) return { kind: "denied" } as const;
-  const target = { channel: event.channel, ...(event.thread_ts && event.thread_ts !== event.ts && { thread_ts: event.thread_ts }) };
-  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text } as const;
+  const target = { channel: event.channel, ...(thread && { thread_ts: thread }) };
+  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text, role: config?.role ?? "ceo" } as const;
 }
 type Incoming = Extract<ReturnType<typeof classifyEvent>, { kind: "answer" }>;
 
@@ -52,8 +57,9 @@ function logError(stage: string, error: unknown) {
 }
 
 export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<string>,
-  answer: (context: string[], question: string) => Promise<string>) {
-  const recent = new Set<string>();
+  answer: (context: string[], question: string, role: RoleName) => Promise<string>, channelRoles?: ChannelRoles) {
+  const recent = new Map<string, string>();
+  const eventIds = new Set<string>();
   const names = new Map<string, string>([[self, "심다비서"]]);
   async function userName(user: string) {
     const cached = names.get(user);
@@ -112,14 +118,28 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
 
   return async ({ ack, body, event }: Envelope) => {
     await ack();
-    const incoming = classifyEvent(event, self, allow);
-    if (incoming.kind === "ignore" || !body.event_id || recent.has(body.event_id)) return;
-    recent.add(body.event_id);
-    if (recent.size > 500) recent.delete(recent.values().next().value!);
+    const incoming = classifyEvent(event, self, allow, channelRoles);
+    if (incoming.kind === "ignore" || !body.event_id) return;
+    // Slack은 한 글을 message와 app_mention으로 각각 다른 event_id로 보낼 수 있다.
+    const messageKey = `${event.channel}:${event.ts}`;
+    if (recent.has(messageKey) || eventIds.has(body.event_id)) return;
+    recent.set(messageKey, body.event_id);
+    eventIds.add(body.event_id);
+    if (recent.size > 500) {
+      const [oldMessage, oldEvent] = recent.entries().next().value!;
+      recent.delete(oldMessage);
+      eventIds.delete(oldEvent);
+    }
     console.info("slack_event", { type: event.type, user: event.user, decision: incoming.kind });
     if (incoming.kind === "denied") return;
 
-    const { target } = incoming;
+    const { target, role } = incoming;
+    const botMention = `<@${self}>`;
+    const question = incoming.text.replaceAll(botMention, "").trim();
+    if (question === "채널 ID" && (event.type === "app_mention" || incoming.text.includes(botMention))) {
+      await web.chat.postMessage({ ...target, text: `이 채널 ID: ${target.channel}\n현재 역할: ${roles[role].displayName} (${role})` });
+      return;
+    }
     const posted = await web.chat.postMessage({ ...target, text: placeholder });
     if (!posted.ts) throw new AssistantError("MissingPlaceholderTimestamp");
     const edit = { channel: target.channel, ts: posted.ts };
@@ -127,8 +147,7 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
     try {
       const context = await conversation(incoming);
       const name = await userName(incoming.user);
-      const question = incoming.text.replaceAll(`<@${self}>`, "").trim();
-      chunks = splitReply(await answer(context, `${name}: ${question}`));
+      chunks = splitReply(await answer(context, `${name}: ${question}`, role));
       if (!chunks.length) throw new AssistantError("EmptyReply");
     } catch (error) {
       logError("slack_reply", error);
@@ -162,8 +181,9 @@ async function main(env: NodeJS.ProcessEnv) {
   if (!self) throw new AssistantError("MissingBotUserId");
   const call = createModelRouter(env);
   const execute = createToolExecutor(env.NOTION_TOKEN!);
+  const channelRoles = await loadChannelRoles(env.SLACK_CHANNEL_ROLES_FILE);
   const handle = createEventHandler(web, self, allowedUsers(env.SLACK_ALLOWED_USER_IDS),
-    (context, question) => answerQuestion(context, question, call, execute));
+    (context, question, role) => answerQuestion(context, question, call, execute, role), channelRoles);
   for (const type of ["app_mention", "message"]) {
     socket.on(type, (envelope: Envelope) => { void handle(envelope).catch(error => logError("slack_event_error", error)); });
   }

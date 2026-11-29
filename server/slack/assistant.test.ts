@@ -10,6 +10,65 @@ const tool: ToolUseBlock = { type: "tool_use", id: "call-1", name: "find_custome
 const text = (value: string) => ({ type: "text" as const, text: value, citations: null });
 const neverExecute = () => assert.fail("도구가 실행됨");
 
+test("payments는 먼저 find_channels로 확인하고 두 도구만 모델에 제공·실행한다", async () => {
+  const executions: string[] = [];
+  const requests: ModelRequest[] = [];
+  const answer = await answerQuestion([], "판매 채널의 관리자 링크와 청구를 확인해 주세요.", async request => {
+    requests.push(structuredClone(request));
+    assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["find_bills", "find_channels"]);
+    for (const instruction of ["채널·결제 담당", "simgo.kr", "simda.me", "dalgung.com", "simda.kr",
+      "반드시 이번 요청의 find_channels", "수수료", "환불 방법", "관리자 링크", "1C(입금·은행) 단계에서 연결 예정",
+      "계좌번호는 절대 쓰지"]) assert.ok(String(request.system).includes(instruction));
+    if (requests.length === 1) {
+      assert.deepEqual(executions, ["find_channels"]);
+      assert.match(String(request.messages[0].content), /find_channels 조회 결과[\s\S]*조회한 채널 정보/);
+      return { route: "primary", reply: { stop_reason: "tool_use", content: [tool, { ...tool, id: "bill", name: "find_bills" }] } };
+    }
+    return { route: "primary", reply: { stop_reason: "end_turn", content: [text("확인했습니다.")] } };
+  }, async block => {
+    executions.push(block.name);
+    return { type: "tool_result", tool_use_id: block.id, content: block.name === "find_channels" ? "조회한 채널 정보" : "청구 정보" };
+  }, "payments");
+  assert.equal(answer, "확인했습니다.");
+  assert.deepEqual(executions, ["find_channels", "find_bills"]);
+  assert.deepEqual(requests[1].messages.at(-1)?.content, [
+    { type: "tool_result", tool_use_id: tool.id, is_error: true, content: "이 역할에서 사용할 수 없는 도구입니다." },
+    { type: "tool_result", tool_use_id: "bill", content: "청구 정보" },
+  ]);
+});
+
+test("거래처 담당은 현장·집계를 조회하고 청구는 예정 안내로 답한다", async () => {
+  for (const [question, name, input] of [
+    ["정원 방문 전에 뭘 알아야 하나요?", "find_customers", { name: "정원" }],
+    ["정기관리 거래처 몇 곳?", "client_summary", {}],
+  ] as const) {
+    const calls: string[] = [];
+    const answer = await answerQuestion([], question, async request => {
+      assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["client_summary", "find_channels", "find_customers"]);
+      for (const instruction of ["거래처 담당", "사전 연락", "주차·출입 요령", "관리 유의사항", "ERP에", "1B·1C 단계에서 연결 예정"]) {
+        assert.ok(String(request.system).includes(instruction));
+      }
+      if (!calls.length) return { route: "primary", reply: { stop_reason: "tool_use", content: [
+        { ...tool, name, input }, { ...tool, id: "bill", name: "find_bills" },
+      ] } };
+      const last = request.messages.at(-1)?.content;
+      assert.ok(Array.isArray(last) && last[0].type === "tool_result" && last[0].content === "ERP 조회 내용");
+      assert.ok(Array.isArray(last) && last[1].type === "tool_result" && last[1].is_error);
+      return { route: "primary", reply: { stop_reason: "end_turn", content: [text("조회한 답")] } };
+    }, async block => {
+      calls.push(block.name);
+      return { type: "tool_result", tool_use_id: block.id, content: "ERP 조회 내용" };
+    }, "clients");
+    assert.equal(answer, "조회한 답");
+    assert.deepEqual(calls, [name]);
+  }
+  const direct = (question: string, reply: string) => answerQuestion(["이전 대화에 나온 거래처 수는 999개"], question,
+    async () => ({ route: "primary", reply: { stop_reason: "end_turn", content: [text(reply)] } }), neverExecute, "clients");
+  assert.equal(await direct("몇 곳?", "999곳입니다."), "ERP 조회 결과를 확인하지 못했습니다.");
+  const notice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
+  assert.equal(await direct("미수가 얼마인가요?", notice), notice);
+});
+
 test("맥락·요청을 조립하고 여러 도구 결과를 원래 ID와 순서로 이어 보낸다", async () => {
   const requests: ModelRequest[] = [];
   const replies: Reply[] = [
@@ -32,7 +91,7 @@ test("맥락·요청을 조립하고 여러 도구 결과를 원래 ID와 순서
     assert.equal(request.max_tokens, 8000);
     assert.deepEqual(Object.keys(request).sort(), ["max_tokens", "messages", "system", "tools"]);
     assert.equal(typeof request.system, "string");
-    assert.deepEqual(request.tools?.map(t => "name" in t && t.name), ["find_bills", "find_customers", "find_channels"]);
+    assert.deepEqual(request.tools?.map(t => "name" in t && t.name), ["find_bills", "find_customers", "find_channels", "client_summary"]);
   }
   assert.match(String(requests[0].messages[0].content), /대표: 지난 요청\n심다비서: 이전 답[\s\S]*박근수: 이번 요청/);
   const results = requests[1].messages[2];

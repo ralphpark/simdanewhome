@@ -174,7 +174,10 @@ test("bot routes require the configured bearer even with a session and cannot wr
   const router = createErpRouter(fixtureStore({ async botClients(q) {
     assert.equal(q, "정원"); return { items: [], hasMore: false };
   } }), { ERP_BOT_TOKEN: token });
-  assert.equal((await request(router, { path: "/bot/clients?q=정원", session: signedIn() })).status, 401);
+  for (const path of ["/bot/clients?q=정원", "/bot/clients/summary"]) {
+    assert.equal((await request(router, { path, session: signedIn() })).status, 401);
+    assert.equal((await request(createErpRouter(fixtureStore(), {}), { path, header: "Bearer " + token })).status, 401);
+  }
   assert.deepEqual((await request(router, { path: "/bot/clients?q=정원", header: "Bearer " + token })).body, { items: [], hasMore: false });
   assert.equal((await request(router, { path: "/clients", method: "POST", header: "Bearer " + token, body: { name: "정원" } })).status, 401);
 });
@@ -217,6 +220,57 @@ function recordingStore(answer: (sql: string, params: unknown[]) => unknown[][] 
   const db = drizzle({ client: pg as unknown as import("pg").Pool, schema: appSchema });
   return { store: new DrizzleErpStore(db, checkPassword), calls };
 }
+
+test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용하고 허용한 현장 칸과 직원 이름만 반환한다", async () => {
+  const client = { name: "정원", legalName: "정원상사", businessNumber: "2208162517", representative: "김대표",
+    businessType: "서비스", businessItem: "조경", invoiceEmail: null, status: "진행중", categories: ["정기관리"],
+    billingMethod: "월 정액", monthlyFee: 0, payerNames: "정원상사", contactPerson: "김담당", phone: "01012345678",
+    email: "garden@example.invalid", address: "정원로", ownerStaffName: "박담당", memo: "입금 123456789012" };
+  const site = { name: "본관", address: "정원로 1", visitCycle: "월 1회", preContact: "방문 전 010-1234-5678로 전화",
+    accessNotes: "비번: fixture", careNotes: "입금 123456789012", contactPerson: "이소장", phone: "0212345678" };
+  const row = (id: number, fields: unknown[]) => [String(id), ...Object.values(client), ...fields];
+  const noSite = Object.values(site).map(() => null);
+  const rows = [row(1, Object.values(site)), row(1, Object.values({ ...site, name: "별관", accessNotes: "후문 주차" })),
+    ...Array.from({ length: 19 }, (_, i) => row(i + 2, noSite))];
+  const { store, calls } = recordingStore(() => rows);
+  const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture" });
+  const search = () => request(router, { path: "/bot/clients?q=정원", header: "Bearer fixture" });
+  const first = await search();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.hasMore, false);
+  assert.equal(first.body.items.length, 20);
+  assert.deepEqual(first.body.items[0], { ...client, memo: "가림", sites: [
+    { ...site, accessNotes: "가림", careNotes: "가림" }, { ...site, name: "별관", accessNotes: "후문 주차", careNotes: "가림" },
+  ] });
+  assert.deepEqual(first.body.items[1].sites, []);
+  rows.push(row(21, noSite));
+  const more = await search();
+  assert.deepEqual(more.body, { items: first.body.items, hasMore: true });
+  rows.length = 0;
+  assert.deepEqual((await search()).body, { items: [], hasMore: false });
+  const [{ sql, params }] = calls;
+  assert.match(sql, /left join "erp_sites" on .*"erp_sites"."archived_at" is null/);
+  assert.match(sql, /in \(select "id" from "erp_clients" where \("erp_clients"."archived_at" is null and .* ilike \$1\).*limit \$2\)/);
+  assert.deepEqual(params, ["%정원%", 21]);
+  assert.doesNotMatch(sql, /password_hash|"login"|last_login_at|erp_activity|"ip"/);
+});
+
+test("봇 summary는 검색 한도 없이 거래처별로 상태·복수 구분·서로 다른 현장 주기를 집계한다", async () => {
+  const { store, calls } = recordingStore(() => [
+    ["진행중", ["정기관리", "정원", "정원"], ["주 1회", "월 2회", null]],
+    ["종료", [], [null]],
+    ...Array.from({ length: 20 }, () => ["진행중", ["정기관리"], ["주 1회"]]),
+  ]);
+  const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture" });
+  const result = await request(router, { path: "/bot/clients/summary", header: "Bearer fixture" });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { total: 22, byStatus: { 진행중: 21, 일시중지: 0, 종료: 1 },
+    byCategory: { 정기관리: 21, 정원: 1, "실내 큐레이션": 0, 교육: 0, 납품: 0, 기타: 0 },
+    byVisitCycle: { "주 1회": 21, "월 2회": 1, "월 1회": 0, 비정기: 0 } });
+  assert.match(calls[0].sql, /json_agg\(distinct "erp_sites"."visit_cycle"\)/);
+  assert.match(calls[0].sql, /left join "erp_sites" on .*"erp_sites"."archived_at" is null\) where "erp_clients"."archived_at" is null group by "erp_clients"."id"/);
+  assert.doesNotMatch(calls[0].sql, /limit|erp_staff|erp_activity/);
+});
 
 test("IP 실패 20회에서 429, 추가 계정 조회·해시 계산·감사 쓰기 없이 거절", async () => {
   let failures = 19;

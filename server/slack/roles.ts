@@ -1,0 +1,77 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+
+export const clientBillingNotice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
+export const clientNameRequest = "조회할 거래처 이름을 두 글자 이상 알려 주세요.";
+export const clientReadOnlyNotice = "거래처 담당은 조회만 할 수 있습니다.";
+
+export const roles = {
+  ceo: {
+    displayName: "CEO 비서",
+    instructions: "",
+    tools: ["find_bills", "find_customers", "find_channels", "client_summary"],
+    requiresChannelLookup: false,
+  },
+  payments: {
+    displayName: "채널·결제 담당",
+    instructions: `이 채널에서는 채널·결제 담당으로 답하세요. 판매 채널(simgo.kr, simda.me, dalgung.com, simda.kr)의 결제사, 정산 은행·주기·수수료, 환불 방법, 결제사·사이트 관리자 링크를 안내합니다.
+판매 채널 정보는 반드시 이번 요청의 find_channels 조회 결과로 확인한 내용만 답하세요. 조회가 실패했거나 값이 없으면 확인할 수 없다고 하세요. 청구를 물으면 find_bills로 조회하세요.
+정산 금액이나 매출을 물으면 "1C(입금·은행) 단계에서 연결 예정"이라고 안내하세요. 청구 금액으로 추정하지 마세요. 계좌번호는 절대 쓰지 마세요.`,
+    tools: ["find_channels", "find_bills"],
+    requiresChannelLookup: true,
+  },
+  clients: {
+    displayName: "거래처 담당",
+    instructions: `이 채널에서는 거래처 담당으로 답하세요. 거래처·현장 정보는 반드시 이번 요청의 find_customers 조회 결과로만, 거래처 수는 client_summary 집계 결과로만 답하세요. 이전 대화에서 거래처명을 파악할 수 있지만 그 대화의 수치나 메모를 답의 근거로 쓰지 마세요. 보충할 판매 채널 정보는 find_channels로 확인하세요.
+현장 방문을 준비하는 질문에는 해당 현장의 사전 연락, 주차·출입 요령, 관리 유의사항을 먼저 보여 주세요. 여러 현장이 있으면 이름을 구분하세요.
+검색 결과가 비었거나 물어본 칸이 비었으면 ERP에 해당 거래처 또는 정보가 없다고 하세요. 가림 처리된 값은 그대로 가리고, 조회 실패는 확인하지 못했다고 하세요.
+청구·미수 내역을 추정하지 마세요. 이 내역만 물으면 "${clientBillingNotice}"라고만 답하세요. 거래처명이 더 필요하면 "${clientNameRequest}", 쓰기를 요청하면 "${clientReadOnlyNotice}"라고 답하세요.`,
+    tools: ["find_customers", "client_summary", "find_channels"],
+    requiresChannelLookup: false,
+  },
+};
+
+export type RoleName = keyof typeof roles;
+export type ChannelRoles = ReadonlyMap<string, { role: RoleName; autoReply: boolean }>;
+const entrySchema = z.object({ role: z.string(), autoReply: z.boolean() }).strict();
+function isRole(name: string): name is RoleName {
+  return Object.hasOwn(roles, name);
+}
+
+export async function loadChannelRoles(file = join(homedir(), "simda-slack", "channel-roles.json")): Promise<ChannelRoles> {
+  const channels = new Map<string, { role: RoleName; autoReply: boolean }>();
+  let config: unknown;
+  try {
+    config = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("slack_channel_roles", { reason: error instanceof SyntaxError ? "invalid_json" : "read_error" });
+    }
+    return channels;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    console.warn("slack_channel_roles", { reason: "expected_object" });
+    return channels;
+  }
+  for (const [channel, value] of Object.entries(config)) {
+    if (!/^[CG][A-Z0-9]+$/.test(channel)) {
+      // 잘못된 키에는 채널 ID 대신 본문이나 토큰이 들어 있을 수 있다.
+      console.warn("slack_channel_roles", { reason: "invalid_channel_id" });
+      continue;
+    }
+    const entry = entrySchema.safeParse(value);
+    if (!entry.success) {
+      console.warn("slack_channel_roles", { channel, reason: "invalid_entry" });
+      continue;
+    }
+    const { role, autoReply } = entry.data;
+    if (!isRole(role)) {
+      console.warn("slack_channel_roles", { channel, reason: "unknown_role" });
+      continue;
+    }
+    channels.set(channel, { role, autoReply });
+  }
+  return channels;
+}

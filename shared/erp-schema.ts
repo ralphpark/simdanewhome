@@ -74,7 +74,16 @@ export type StaffOption = Pick<ErpStaff, "id" | "name">;
 export type ClientDetail = ErpClient & { sites: ErpSite[]; siteCount: number };
 export type ActivityEntry = typeof erpActivity.$inferSelect & { staffName: string | null };
 export type TemporaryPasswordResponse = { staff: ErpStaff; temporaryPassword: string };
-export type BotClient = Pick<ErpClient, "name" | "legalName" | "businessNumber" | "representative" | "businessType" | "businessItem" | "invoiceEmail">;
+export type BotSite = Pick<ErpSite, "name" | "address" | "visitCycle" | "preContact" | "accessNotes" | "careNotes" | "contactPerson" | "phone">;
+export type BotClient = Pick<ErpClient, "name" | "legalName" | "businessNumber" | "representative" | "businessType" | "businessItem" | "invoiceEmail"
+  | "status" | "categories" | "billingMethod" | "monthlyFee" | "payerNames" | "contactPerson" | "phone" | "email" | "address" | "memo"
+> & { ownerStaffName: string | null; sites: BotSite[] };
+export type BotClientSummary = {
+  total: number;
+  byStatus: Record<ErpClient["status"], number>;
+  byCategory: Record<ErpClient["categories"][number], number>;
+  byVisitCycle: Record<NonNullable<ErpSite["visitCycle"]>, number>;
+};
 export type BotChannel = Pick<ErpChannel, "site" | "url" | "purpose" | "platform" | "pg" | "paymentMethods" | "fee" | "settlementCycle" | "settlementBank" | "settlementAccountAlias" | "refundMethod" | "pgSupport" | "pgAdminUrl" | "siteAdminUrl">;
 export type BotList<T> = { items: T[]; hasMore: boolean };
 export type ErpErrorResponse = { message: string; fields?: Record<string, string> };

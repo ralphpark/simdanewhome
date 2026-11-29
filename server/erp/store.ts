@@ -1,11 +1,11 @@
-import { and, arrayContains, asc, count, desc, eq, getTableColumns, gt, ilike, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, arrayContains, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sessions } from "../../shared/schema";
 import type { db as appDb } from "../db";
 import { erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
-import type { ActivityChanges, ActivityEntry, BotChannel, BotClient, BotList, ClientDetail, ErpChannel, ErpClient, ErpSite, ErpStaff, StaffOption } from "../../shared/erp-schema";
-import { channelPurposes, clientCategories, clientStatuses, paymentProviders } from "../../shared/erp-options";
-import { containsAccountInField, containsPasswordAssignment } from "../../shared/erp-validation";
+import type { ActivityChanges, ActivityEntry, BotChannel, BotClient, BotClientSummary, BotList, ClientDetail, ErpChannel, ErpClient, ErpSite, ErpStaff, StaffOption } from "../../shared/erp-schema";
+import { channelPurposes, clientCategories, clientStatuses, paymentProviders, visitCycles } from "../../shared/erp-options";
+import { containsAccountInField, containsPasswordAssignment, safeNote } from "../../shared/erp-validation";
 import { failedLoginState, temporarilyLocked, verifyPassword } from "./auth";
 
 const commonQuery = z.object({
@@ -57,6 +57,7 @@ export interface ErpStore {
   activity(entity: Entity, id: string): Promise<ActivityEntry[]>;
   note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: string): Promise<void>;
   botClients(q: string): Promise<BotList<BotClient>>;
+  botClientSummary(): Promise<BotClientSummary>;
   botChannels(): Promise<BotList<BotChannel>>;
 }
 
@@ -69,7 +70,24 @@ function requireRow<T>(row: T | undefined): T {
 }
 const entityTables = { client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
 const publicStaff = { id: erpStaff.id, name: erpStaff.name, role: erpStaff.role, login: erpStaff.login, active: erpStaff.active, lastLoginAt: erpStaff.lastLoginAt };
-const botClient = { name: erpClients.name, legalName: erpClients.legalName, businessNumber: erpClients.businessNumber, representative: erpClients.representative, businessType: erpClients.businessType, businessItem: erpClients.businessItem, invoiceEmail: erpClients.invoiceEmail };
+const botClient = {
+  name: erpClients.name, legalName: erpClients.legalName, businessNumber: erpClients.businessNumber, representative: erpClients.representative,
+  businessType: erpClients.businessType, businessItem: erpClients.businessItem, invoiceEmail: erpClients.invoiceEmail,
+  status: erpClients.status, categories: erpClients.categories, billingMethod: erpClients.billingMethod, monthlyFee: erpClients.monthlyFee,
+  payerNames: erpClients.payerNames, contactPerson: erpClients.contactPerson, phone: erpClients.phone, email: erpClients.email,
+  address: erpClients.address, ownerStaffName: erpStaff.name, memo: erpClients.memo,
+};
+const botSite = {
+  name: erpSites.name, address: erpSites.address, visitCycle: erpSites.visitCycle, preContact: erpSites.preContact,
+  accessNotes: erpSites.accessNotes, careNotes: erpSites.careNotes, contactPerson: erpSites.contactPerson, phone: erpSites.phone,
+};
+const activeClientSite = and(eq(erpSites.clientId, erpClients.id), isNull(erpSites.archivedAt));
+function botNote(value: string | null) {
+  return value === null || safeNote.safeParse(value).success ? value : "가림";
+}
+function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
+  return Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
+}
 const botChannel = {
   site: erpChannels.site, url: erpChannels.url, purpose: erpChannels.purpose, platform: erpChannels.platform,
   pg: erpChannels.pg, paymentMethods: erpChannels.paymentMethods, fee: erpChannels.fee, settlementCycle: erpChannels.settlementCycle,
@@ -304,9 +322,39 @@ export class DrizzleErpStore implements ErpStore {
     });
   }
   async botClients(q: string) {
-    const rows = await this.db.select(botClient).from(erpClients).where(and(isNull(erpClients.archivedAt), ilike(erpClients.name, pattern(q))))
-      .orderBy(asc(erpClients.name), asc(erpClients.id)).limit(21);
-    return { items: rows.slice(0, 20), hasMore: rows.length > 20 };
+    const orderedClients = [asc(erpClients.name), asc(erpClients.id)];
+    const matched = this.db.select({ id: erpClients.id }).from(erpClients)
+      .where(and(isNull(erpClients.archivedAt), ilike(erpClients.name, pattern(q)))).orderBy(...orderedClients).limit(21);
+    const rows = await this.db.select({ id: erpClients.id, ...botClient, site: botSite }).from(erpClients)
+      .leftJoin(erpStaff, eq(erpStaff.id, erpClients.ownerStaffId)).leftJoin(erpSites, activeClientSite)
+      .where(inArray(erpClients.id, matched)).orderBy(...orderedClients, asc(erpSites.name), asc(erpSites.id));
+    const clients = new Map<string, BotClient>();
+    for (const { id, site, ...fields } of rows) {
+      let client = clients.get(id);
+      if (!client) {
+        if (clients.size === 20) return { items: Array.from(clients.values()), hasMore: true };
+        client = { ...fields, memo: botNote(fields.memo), sites: [] };
+        clients.set(id, client);
+      }
+      if (site) client.sites.push({ ...site, preContact: botNote(site.preContact),
+        accessNotes: botNote(site.accessNotes), careNotes: botNote(site.careNotes) });
+    }
+    return { items: Array.from(clients.values()), hasMore: false };
+  }
+  async botClientSummary(): Promise<BotClientSummary> {
+    const rows = await this.db.select({
+      status: erpClients.status, categories: erpClients.categories,
+      cycles: sql<ErpSite["visitCycle"][]>`json_agg(distinct ${erpSites.visitCycle})`,
+    }).from(erpClients).leftJoin(erpSites, activeClientSite)
+      .where(isNull(erpClients.archivedAt)).groupBy(erpClients.id);
+    const summary = { total: rows.length, byStatus: zeroCounts(clientStatuses), byCategory: zeroCounts(clientCategories),
+      byVisitCycle: zeroCounts(visitCycles) };
+    for (const { status, categories, cycles } of rows) {
+      summary.byStatus[status]++;
+      new Set(categories).forEach(category => { summary.byCategory[category]++; });
+      for (const cycle of cycles) if (cycle !== null) summary.byVisitCycle[cycle]++;
+    }
+    return summary;
   }
   async botChannels() {
     const items = await this.db.select(botChannel).from(erpChannels).where(isNull(erpChannels.archivedAt)).orderBy(asc(erpChannels.site), asc(erpChannels.id));
