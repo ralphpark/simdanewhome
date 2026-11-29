@@ -38,8 +38,24 @@ test("노션 거래처의 세금·계약 필드, 현장 안내, 별칭과 결제
       site: { address: "서울", phone: "010-0000-0000", visitCycle: "주 1회", preContact: "필요",
         accessNotes: "지하 주차", careNotes: "수분 확인" } },
     { entity: "channel", sourceId: channelId, channel: { site: "테스트 상점", url: "https://example.com", purpose: "쇼핑몰",
-      pg: "토스페이먼츠", settlementAccountAlias: "주거래", paymentMethods: "카드, 이체" } },
+      pg: ["토스페이먼츠"], settlementAccountAlias: "주거래", paymentMethods: "카드, 이체" } },
   ]);
+});
+
+test("노션 결제사의 빈 선택과 복수 선택을 이관하고 결제 없음 혼합은 거부한다", () => {
+  const convert = (pg: unknown) => convertPages([], [{ ...channel, properties: { ...channel.properties, "결제사(PG)": pg } }]);
+  for (const [input, expected] of [
+    [{ select: null }, []], [rich("페이플"), ["페이플"]], [rich(""), []],
+    [{ multi_select: [{ name: "페이플" }, { name: "Dodo Payments" }] }, ["페이플", "Dodo Payments"]],
+  ] as const) {
+    const result = convert(input);
+    assert.deepEqual(result.issues, []);
+    assert.ok(result.groups[0].entity === "channel");
+    assert.deepEqual(result.groups[0].channel.pg, expected);
+  }
+  const invalid = convert({ multi_select: [{ name: "페이플" }, { name: "결제 없음" }] });
+  assert.deepEqual(invalid.groups, []);
+  assert.equal(invalid.issues[0].field, "결제사(PG)");
 });
 
 test("검증 문제에 원문 값을 남기지 않고, 현장 오류가 있으면 그 거래처도 제외한다", () => {

@@ -20,7 +20,8 @@ test("payments는 먼저 find_channels로 확인하고 허용된 조회·쓰기 
     assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["find_bills", "find_channels", ...channelWriteNames].sort());
     for (const instruction of ["채널·결제 담당", "simgo.kr", "simda.me", "dalgung.com", "simda.kr",
       "반드시 이번 요청의 find_channels", "수수료", "환불 방법", "관리자 링크", "1C(입금·은행) 단계에서 연결 예정",
-      "계좌번호는 절대 쓰지"]) assert.ok(String(request.system).includes(instruction));
+      "계좌번호는 절대 쓰지", "선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요", "메모 등 다른 칸에 넣거나 쓰기 도구를 호출하지",
+      "기존 값을 유지하고 새 값을 더한 배열"]) assert.ok(String(request.system).includes(instruction));
     if (requests.length === 1) {
       assert.deepEqual(executions, ["find_channels"]);
       assert.match(String(request.messages[0].content), /find_channels 조회 결과[\s\S]*조회한 채널 정보/);
@@ -69,6 +70,8 @@ test("거래처 담당은 현장·집계를 조회하고 청구는 예정 안내
   assert.equal(await direct("몇 곳?", "999곳입니다."), "ERP 조회 결과를 확인하지 못했습니다.");
   const notice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
   assert.equal(await direct("미수가 얼마인가요?", notice), notice);
+  const unavailable = "조경설계 선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
+  assert.equal(await direct("거래처 구분에 조경설계도 추가해 주세요", unavailable), unavailable);
 });
 
 test("맥락·요청을 조립하고 여러 도구 결과를 원래 ID와 순서로 이어 보낸다", async () => {

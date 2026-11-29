@@ -38,7 +38,7 @@ export type BusinessEntity = RecordWrite["entity"];
 type Entity = ActivityEntry["entity"];
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
-export type WriteActor = string | { staffId: string; slackUserId: string };
+export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
   linkedStaff(slackUserId: string): Promise<ErpStaff | undefined>;
   getStaff(id: string): Promise<ErpStaff | undefined>;
@@ -77,7 +77,7 @@ const botClient = {
   businessType: erpClients.businessType, businessItem: erpClients.businessItem, invoiceEmail: erpClients.invoiceEmail,
   status: erpClients.status, categories: erpClients.categories, billingMethod: erpClients.billingMethod, monthlyFee: erpClients.monthlyFee,
   payerNames: erpClients.payerNames, contactPerson: erpClients.contactPerson, phone: erpClients.phone, email: erpClients.email,
-  address: erpClients.address, ownerStaffName: erpStaff.name, memo: erpClients.memo,
+  address: erpClients.address, ownerStaffName: erpStaff.name, memo: erpClients.memo, ownerStaffId: erpClients.ownerStaffId,
 };
 const botSite = {
   id: erpSites.id, name: erpSites.name, address: erpSites.address, visitCycle: erpSites.visitCycle, preContact: erpSites.preContact,
@@ -95,6 +95,7 @@ const botChannel = {
   pg: erpChannels.pg, paymentMethods: erpChannels.paymentMethods, fee: erpChannels.fee, settlementCycle: erpChannels.settlementCycle,
   settlementBank: erpChannels.settlementBank, settlementAccountAlias: erpChannels.settlementAccountAlias, refundMethod: erpChannels.refundMethod,
   pgSupport: erpChannels.pgSupport, pgAdminUrl: erpChannels.pgAdminUrl, siteAdminUrl: erpChannels.siteAdminUrl,
+  memo: erpChannels.memo, ownerStaffId: erpChannels.ownerStaffId,
 };
 
 const pattern = (s: string) => "%" + s.replace(/[\\%_]/g, "\\$&") + "%";
@@ -111,9 +112,11 @@ export function clientConditions(query: ClientsQuery) {
 }
 export function channelConditions(query: ChannelsQuery) {
   const t = erpChannels;
+  const search = query.q && pattern(query.q);
   return and(query.archived === "true" ? isNotNull(t.archivedAt) : isNull(t.archivedAt),
-    query.purpose && eq(t.purpose, query.purpose), query.pg && eq(t.pg, query.pg),
-    query.q ? or(...[t.site, t.url, t.purpose, t.pg, t.platform, t.settlementBank].map(col => ilike(col, pattern(query.q!)))) : undefined);
+    query.purpose && eq(t.purpose, query.purpose), query.pg && arrayContains(t.pg, [query.pg]),
+    search ? or(...[t.site, t.url, t.purpose, t.platform, t.settlementBank].map(col => ilike(col, search)),
+      sql`exists (select 1 from unnest(${t.pg}) as provider(name) where provider.name ilike ${search})`) : undefined);
 }
 
 const ignoredDiffFields = new Set(["id", "sourceId", "createdAt", "updatedAt", "archivedAt", "passwordHash", "failedLogins", "lockedUntil", "lastLoginAt"]);
@@ -308,6 +311,20 @@ export class DrizzleErpStore implements ErpStore {
       const [old] = await tx.select().from(table).where(eq(table.id, id)).for("update");
       requireRow(old);
       if (old.archivedAt) throw new ErpStoreError(409, "보관된 항목입니다. 먼저 되살려 주세요");
+      if (typeof actor !== "string") {
+        const previous: Record<string, unknown> = old;
+        for (const [key, value] of Object.entries(input.data)) {
+          if (actor.expected && JSON.stringify(previous[key]) !== JSON.stringify(actor.expected[key])) {
+            throw new ErpStoreError(409, "조회 후 내용이 변경되었습니다. 다시 조회해 주세요.");
+          }
+          if (key === "memo") {
+            const prefix = previous.memo ? previous.memo + "\n" : "";
+            if (!actor.expected || typeof value !== "string" || !value.startsWith(prefix) || !value.slice(prefix.length).trim()) {
+              throw new ErpStoreError(400, "슬랙에서는 기존 메모에 내용을 덧붙일 수만 있습니다.");
+            }
+          }
+        }
+      }
       const changes = activityDiff(old, input.data);
       if (!Object.keys(changes).length) return old;
       const [updated] = await tx.update(table).set({ ...input.data, updatedAt: nowIso() }).where(eq(table.id, id)).returning();
@@ -381,6 +398,6 @@ export class DrizzleErpStore implements ErpStore {
   }
   async botChannels() {
     const items = await this.db.select(botChannel).from(erpChannels).where(isNull(erpChannels.archivedAt)).orderBy(asc(erpChannels.site), asc(erpChannels.id));
-    return { items, hasMore: false };
+    return { items: items.map(item => ({ ...item, memo: botNote(item.memo) })), hasMore: false };
   }
 }

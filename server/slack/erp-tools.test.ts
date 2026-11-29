@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BILL, BILLING_DATA_SOURCE_ID, CUSTOMER, STATUS } from "../erp/notion-schema";
-import { billRow, createToolExecutor, parseToolInput } from "./erp-tools";
+import { billRow, createToolExecutor, parseToolInput, prepareWrite, tools, type TargetRecords } from "./erp-tools";
 
 const parts = (...strings: string[]) => strings.map(plain_text => ({ plain_text }));
 const customerPath = "/v1/data_sources/4220808e-1338-811b-9195-000bc9660c71/query";
@@ -128,7 +128,7 @@ test("관계 페이지 중복·404를 캐시하고 한 호출에서 최대 20개
 
 test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 칸, 한도 표시, HTTP 상태만 반환한다", async () => {
   const clientId = "00000000-0000-4000-8000-000000000001", siteId = "00000000-0000-4000-8000-000000000002";
-  const targets = new Map<string, string>();
+  const targets: TargetRecords = new Map();
   const row = { id: clientId, name: "심다 꽃집", legalName: "심다상회", businessNumber: "1234567890", representative: "김대표",
     businessType: "도매", businessItem: "화훼", invoiceEmail: "billing@example.com",
     status: "진행중", categories: ["정기관리", "정원"], billingMethod: "월 정액", monthlyFee: 0,
@@ -156,7 +156,14 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
     "고객 담당자": "김담당", 연락처: "02-123-4567", 이메일: null, 주소: "꽃길 1", "우리 담당": "박담당", 메모: "가림",
     현장: [{ 번호: siteId, "현장 이름": "본관", 주소: "꽃길 2", "방문 주기": "월 1회", "사전 연락": "먼저 전화", "주차·출입 요령": "후문 주차",
       "관리 유의사항": "가림", "현장 담당자": "이담당", 연락처: null }] });
-  assert.deepEqual(Array.from(targets), [["client/" + clientId, "심다 꽃집"], ["site/" + siteId, "심다 꽃집 / 본관"]]);
+  assert.deepEqual(Array.from(targets.values(), record => record.name), ["심다 꽃집", "심다 꽃집 / 본관"]);
+  const fields = targets.get("client/" + clientId)!.fields;
+  assert.equal(fields.monthlyFee, 0);
+  assert.equal(fields.memo, "가림");
+  assert.ok(!Object.hasOwn(fields, "login"));
+  assert.match(prepareWrite("update_site", { id: siteId, data: { visitCycle: "주 1회" } }, targets).summary, /방문 주기 · 월 1회 → 주 1회/);
+  assert.deepEqual(prepareWrite("update_client", { id: clientId, data: { categories: ["교육"] } }, targets).body.categories, ["정기관리", "정원", "교육"]);
+  assert.throws(() => prepareWrite("update_client", { id: clientId, data: { memo: "추가" } }, targets), /기존 메모/);
   assert.deepEqual(await lookup("오류"), { type: "tool_result", tool_use_id: "find", is_error: true,
     content: "ERP 조회 실패 (HTTP 403)" });
 });
@@ -179,23 +186,47 @@ test("client_summary는 ERP 인증 GET으로 집계를 조회하고 정해진 �
 });
 
 test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 없으면 요청하지 않는다", async () => {
+  const id = "00000000-0000-4000-8000-000000000002";
+  const targets: TargetRecords = new Map();
+  let pg: string | string[] | null = "토스페이먼츠";
   const fetchErp: typeof fetch = async (url, init) => {
     assert.equal(String(url), "https://erp.example/api/erp/bot/channels");
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture");
     return Response.json({ items: [{
-      site: "예시몰", url: null, purpose: "쇼핑몰", platform: null, pg: "토스페이먼츠", paymentMethods: null,
+      id, site: "예시몰", url: null, purpose: "쇼핑몰", platform: null, pg, paymentMethods: null,
       fee: null, settlementCycle: null, settlementBank: "국민은행", settlementAccountAlias: "주거래",
       refundMethod: null, pgSupport: null, pgAdminUrl: null, siteAdminUrl: null, memo: "제외",
     }], hasMore: false });
   };
   const tool = { id: "channel", name: "find_channels", input: {} };
-  const result = await createToolExecutor("notion", fetchErp, { baseUrl: "https://erp.example", token: "fixture" })(tool);
+  const execute = createToolExecutor("notion", fetchErp, { baseUrl: "https://erp.example", token: "fixture" }, targets);
+  const result = await execute(tool);
   const content = JSON.parse(String(result.content));
   assert.equal(content.채널[0]["정산 계좌 별칭"], "주거래");
   assert.equal(content.채널[0]["정산 주기"], null);
   assert.equal(content.추가결과, false);
   assert.doesNotMatch(String(result.content), /제외/);
+  assert.deepEqual(content.채널[0].결제사, ["토스페이먼츠"]);
+  const proposal = prepareWrite("update_channel", { id, data: { pg: ["Dodo Payments"], memo: "새 내용" } }, targets);
+  assert.deepEqual(proposal.body, { pg: ["토스페이먼츠", "Dodo Payments"], memo: "제외\n새 내용" });
+  pg = ["토스페이먼츠", "Dodo Payments"];
+  assert.deepEqual(JSON.parse(String((await execute(tool)).content)).채널[0].결제사, pg);
+  pg = null;
+  assert.deepEqual(JSON.parse(String((await execute(tool)).content)).채널[0].결제사, []);
   const missing = await createToolExecutor("notion", () => { throw new Error("unexpected"); },
     { baseUrl: "https://erp.example", token: undefined })(tool);
   assert.equal(missing.content, "ERP_BOT_TOKEN 설정이 필요합니다.");
+});
+
+test("쓰기 도구는 결제사와 구분을 배열 선택지로 제공하고 수정 메모는 덧붙일 문자열만 받는다", () => {
+  for (const [name, key, value] of [["update_channel", "pg", "Dodo Payments"], ["update_client", "categories", "정원"]]) {
+    const schema = tools.find(tool => tool.name === name)!.input_schema.properties as any;
+    const fields = schema.data.properties;
+    assert.equal(fields[key].type, "array");
+    assert.equal(fields[key].items.type, "string");
+    assert.ok(fields[key].items.enum.includes(value));
+    assert.equal(fields[key].enum, undefined);
+    assert.equal(fields.memo.type, "string");
+    assert.equal(fields.memo.description, "기존 메모에 덧붙일 내용");
+  }
 });

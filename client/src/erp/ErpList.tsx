@@ -3,7 +3,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useSearch } from "wouter";
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Columns3, List, ListFilter, Map as MapIcon, Plus, Search, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { channelPurposes, clientCategories, clientStatuses, paymentProviders } from "@shared/erp-options";
+import { channelPurposes, clientCategories, clientStatuses, paymentProviders, selectionValues } from "@shared/erp-options";
 import type { ClientDetail, ErpChannel, ErpClient, StaffOption } from "@shared/erp-schema";
 import { AppIcon } from "./AppIcon";
 import { useErpQuery, useWorkspaceRequest } from "./api";
@@ -131,7 +131,7 @@ export function groupedRows<T>(rows: T[], group: string | null): [string, T[]][]
   return Array.from(result).sort(([a], [b]) => a.localeCompare(b, "ko"));
 }
 
-export type ListColumn = { label: string; text: string; badge?: boolean; numeric?: boolean };
+export type ListColumn = { label: string; text: string; badge?: boolean | string[]; numeric?: boolean };
 function columns(record: Row, owner: string, visitCycle: string): ListColumn[] {
   return "name" in record ? [
     { label: "거래처명", text: record.name }, { label: "구분", text: formatValue("categories", record.categories) },
@@ -140,7 +140,7 @@ function columns(record: Row, owner: string, visitCycle: string): ListColumn[] {
     { label: "고객 담당자", text: record.contactPerson || "미입력" },
   ] : [
     { label: "사이트", text: record.site }, { label: "용도", text: record.purpose || "미입력" },
-    { label: "결제사", text: record.pg || "미입력", badge: true }, { label: "정산 은행", text: record.settlementBank || "미입력" },
+    { label: "결제사", text: formatValue("pg", record.pg), badge: selectionValues(record.pg) }, { label: "정산 은행", text: record.settlementBank || "미입력" },
     { label: "정산 주기", text: record.settlementCycle || "미입력" }, { label: "우리 담당", text: owner },
   ];
 }
@@ -214,6 +214,8 @@ export function ErpList({ kind }: { kind: ListKind }) {
 const emptyTexts = new Set(["미입력", "지정 안 됨", "이름 확인 불가", "확인 불가", "확인 중…", "—"]);
 function CellValue({ column }: { column: ListColumn }) {
   if (emptyTexts.has(column.text)) return <span className="erp-list-muted">{column.text === "—" ? "미입력" : column.text}</span>;
+  if (Array.isArray(column.badge)) return <span className="erp-row-badges">{column.badge.map(value =>
+    <span key={value} className="erp-row-badge" data-value={value}>{value}</span>)}</span>;
   if (column.badge) return <span className="erp-row-badge" data-value={column.text}>{column.text}</span>;
   return <>{column.text}</>;
 }

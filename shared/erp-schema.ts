@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check } from "drizzle-orm/pg-core";
 import { activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
@@ -45,13 +46,13 @@ export const erpSites = pgTable("erp_sites", {
 export const erpChannels = pgTable("erp_channels", {
   ...recordColumns(), site: text("site").notNull(), url: text("url"),
   purpose: text("purpose", { enum: channelPurposes }), platform: text("platform", { enum: channelPlatforms }),
-  pg: text("pg", { enum: paymentProviders }), paymentMethods: text("payment_methods"),
+  pg: text("pg", { enum: paymentProviders }).array().notNull().default([]), paymentMethods: text("payment_methods"),
   fee: text("fee"), settlementCycle: text("settlement_cycle"), settlementBank: text("settlement_bank", { enum: settlementBanks }),
   settlementAccountAlias: text("settlement_account_alias"), refundMethod: text("refund_method"),
   pgSupport: text("pg_support"), pgAdminUrl: text("pg_admin_url"), siteAdminUrl: text("site_admin_url"),
   ownerStaffId: uuid("owner_staff_id").references(() => erpStaff.id),
   memo: text("memo"), sourceId: text("source_id").unique(),
-}).enableRLS();
+}, t => [check("erp_channels_pg_none_only", sql`not ('결제 없음' = any(${t.pg})) or cardinality(${t.pg}) = 1`)]).enableRLS();
 export type ActivityChanges = Record<string, [unknown, unknown]>;
 export const erpActivity = pgTable("erp_activity", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -77,7 +78,7 @@ export type ActivityEntry = typeof erpActivity.$inferSelect & { staffName: strin
 export type TemporaryPasswordResponse = { staff: ErpStaff; temporaryPassword: string };
 export type BotSite = Pick<ErpSite, "id" | "name" | "address" | "visitCycle" | "preContact" | "accessNotes" | "careNotes" | "contactPerson" | "phone">;
 export type BotClient = Pick<ErpClient, "id" | "name" | "legalName" | "businessNumber" | "representative" | "businessType" | "businessItem" | "invoiceEmail"
-  | "status" | "categories" | "billingMethod" | "monthlyFee" | "payerNames" | "contactPerson" | "phone" | "email" | "address" | "memo"
+  | "status" | "categories" | "billingMethod" | "monthlyFee" | "payerNames" | "contactPerson" | "phone" | "email" | "address" | "memo" | "ownerStaffId"
 > & { ownerStaffName: string | null; sites: BotSite[] };
 export type BotClientSummary = {
   total: number;
@@ -85,6 +86,6 @@ export type BotClientSummary = {
   byCategory: Record<ErpClient["categories"][number], number>;
   byVisitCycle: Record<NonNullable<ErpSite["visitCycle"]>, number>;
 };
-export type BotChannel = Pick<ErpChannel, "id" | "site" | "url" | "purpose" | "platform" | "pg" | "paymentMethods" | "fee" | "settlementCycle" | "settlementBank" | "settlementAccountAlias" | "refundMethod" | "pgSupport" | "pgAdminUrl" | "siteAdminUrl">;
+export type BotChannel = Pick<ErpChannel, "id" | "site" | "url" | "purpose" | "platform" | "pg" | "paymentMethods" | "fee" | "settlementCycle" | "settlementBank" | "settlementAccountAlias" | "refundMethod" | "pgSupport" | "pgAdminUrl" | "siteAdminUrl" | "memo" | "ownerStaffId">;
 export type BotList<T> = { items: T[]; hasMore: boolean };
 export type ErpErrorResponse = { message: string; fields?: Record<string, string> };

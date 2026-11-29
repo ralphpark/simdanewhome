@@ -5,6 +5,10 @@ import { z } from "zod";
 
 export const clientBillingNotice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
 export const clientNameRequest = "조회할 거래처 이름을 두 글자 이상 알려 주세요.";
+export const missingChoiceNotice = "선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
+export const writeInstructions = `요청한 값이 도구의 선택지에 없으면 메모 등 다른 칸에 넣거나 쓰기 도구를 호출하지 마세요. "○○ ${missingChoiceNotice}"라고 답하고 ○○에 요청한 값을 넣으세요.
+여러 값을 고르는 구분·결제사에 추가를 요청하면 이번에 조회한 기존 값을 유지하고 새 값을 더한 배열을 제안하세요. 기존 선택을 제거하거나 교체해 달라는 명시적인 요청에만 replaceSelections를 사용하세요. ‘결제 없음’은 단독으로만 선택합니다.
+수정 도구의 memo에는 요청자가 메모에 덧붙여 달라고 한 새 내용만 넣으세요. 기존 메모는 자동으로 보존됩니다.`;
 export const clientWrites = ["create_client", "update_client", "archive_client", "note_client",
   "create_site", "update_site", "archive_site", "note_site"] as const;
 export const channelWrites = ["update_channel", "note_channel"] as const;

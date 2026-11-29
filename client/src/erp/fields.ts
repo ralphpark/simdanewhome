@@ -45,7 +45,7 @@ const channels: Definition<ErpChannel> = [
   { title: "채널 정보", fields: [{ key: "site", label: "사이트", required: true }, { key: "url", label: "사이트 주소", type: "url" },
     { key: "purpose", label: "용도", type: "select", options: channelPurposes }, { key: "platform", label: "운영 플랫폼", type: "select", options: channelPlatforms },
     { key: "ownerStaffId", label: "우리 담당", type: "staff" }] },
-  { title: "결제·정산", fields: [{ key: "pg", label: "결제사", type: "select", options: paymentProviders }, { key: "paymentMethods", label: "결제 수단" },
+  { title: "결제·정산", fields: [{ key: "pg", label: "결제사", type: "multi", options: paymentProviders, hint: "‘결제 없음’은 단독으로 선택해 주세요." }, { key: "paymentMethods", label: "결제 수단" },
     { key: "fee", label: "수수료" }, { key: "settlementCycle", label: "정산 주기" }, { key: "settlementBank", label: "정산 은행", type: "select", options: settlementBanks },
     { key: "settlementAccountAlias", label: "정산 계좌 별칭", hint: "계좌번호는 적지 않습니다. 별칭만 적어 주세요." }] },
   { title: "환불·관리", fields: [{ key: "refundMethod", label: "환불 방법", type: "memo" }, { key: "pgSupport", label: "결제사 고객센터" },

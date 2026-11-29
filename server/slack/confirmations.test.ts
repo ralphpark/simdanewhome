@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createConfirmations } from "./confirmations";
-import { createBotWriteApi, prepareWrite } from "./erp-tools";
+import { createBotWriteApi, prepareWrite, type TargetRecords } from "./erp-tools";
 
 const user = "U12345678", id = "00000000-0000-4000-8000-000000000001";
 const target = { channel: "C1", thread_ts: "1.01" };
-const targets = new Map([["site/" + id, "정원 / 본관"]]);
+const targets: TargetRecords = new Map([["site/" + id, { name: "정원 / 본관", fields: {} }]]);
 const tool = { name: "note_site", input: { id, note: "후문으로 방문" } };
 function fixture(linked = true, fail = false) {
   let time = 0, button = "", acks = 0;
@@ -35,7 +35,7 @@ function fixture(linked = true, fail = false) {
   };
   const app = () => createConfirmations(chat, api, () => time);
   let running = app();
-  const propose = (input = tool) => running.propose(user, target, input, targets);
+  const propose = (input: { name: string; input: unknown } = tool, records = targets) => running.propose(user, target, input, records);
   const click = (action = "erp_register", who = user) => running.interact({
     ack: async () => { acks++; }, body: { type: "block_actions", user: { id: who }, channel: { id: target.channel },
       message: { ts: "2.03" }, actions: [{ action_id: action, value: button }] },
@@ -87,11 +87,50 @@ test("등록 제안에는 조회한 대상과 웹 검사를 거친 필드만 포
   assert.throws(() => prepareWrite("archive_client", { id }, targets), /거래처를 먼저 조회/);
   assert.throws(() => prepareWrite("update_site", { id, data: { clientId: id } }, targets));
   assert.throws(() => prepareWrite("archive_site", { id, slackUserId: user }, targets));
-  const names = new Map([["client/" + id, "정원"]]);
+  const names: TargetRecords = new Map([["client/" + id, { name: "정원", fields: { monthlyFee: null } }]]);
   const site = prepareWrite("create_site", { data: { clientId: id, name: " 본관 " } }, names);
   assert.equal(site.path, "sites");
   assert.equal(site.body.name, "본관");
   assert.match(site.summary, /정원/);
   assert.equal(prepareWrite("archive_client", { id }, names).path, "clients/" + id + "/archive");
   assert.equal(prepareWrite("update_client", { id, data: { monthlyFee: 0 } }, names).method, "PATCH");
+});
+
+test("채널 수정 확인에는 전후 값과 덧붙일 내용만 보이고 등록하면 기존 결제사와 메모를 보존한다", async () => {
+  const f = fixture();
+  const records: TargetRecords = new Map([["channel/" + id, { name: "운세서비스", fields: {
+    memo: "기존 메모 첫 줄\n둘째 줄", pg: ["페이플"], fee: null,
+  } }]]);
+  const data = { memo: "해외 정산 확인", pg: ["Dodo Payments"], fee: "3%" };
+  await f.propose({ name: "update_channel", input: { id, data } }, records);
+  assert.match(f.messages[0], /결제사 · 페이플 → 페이플, Dodo Payments/);
+  assert.match(f.messages[0], /수수료 · 비움 → 3%/);
+  assert.match(f.messages[0], /메모 덧붙임 · 해외 정산 확인/);
+  assert.doesNotMatch(f.messages[0], /기존 메모|둘째 줄/);
+  assert.equal(f.requests.length, 1);
+  await f.click();
+  assert.deepEqual(f.requests[1].body, { ...data, memo: "기존 메모 첫 줄\n둘째 줄\n해외 정산 확인",
+    pg: ["페이플", "Dodo Payments"], expected: records.get("channel/" + id)!.fields, slackUserId: user });
+});
+
+test("미등록 선택지와 결제 없음 혼합은 확인 제안 전에 거부하고 명시적인 교체는 허용한다", async () => {
+  const f = fixture();
+  const records: TargetRecords = new Map([["channel/" + id, { name: "운세서비스", fields: { pg: ["페이플"] } }]]);
+  const propose = (pg: string[]) => f.propose({ name: "update_channel", input: { id, data: { pg } } }, records);
+  assert.match(await propose(["미등록 결제사"]), /선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요/);
+  assert.match(await propose(["결제 없음"]), /함께 선택할 수 없습니다/);
+  assert.equal(f.messages.length, 0);
+  const change = prepareWrite("update_channel", { id, replaceSelections: true, data: { pg: ["결제 없음"] } }, records);
+  assert.match(change.summary, /결제사 · 페이플 → 결제 없음/);
+  assert.deepEqual(change.body.pg, ["결제 없음"]);
+});
+
+test("빈 메모에는 새 내용만 저장하고 빈 덧붙임·누락된 스냅숏·합산 길이 초과는 거부한다", () => {
+  function append(old: Record<string, unknown>, memo: unknown) {
+    return prepareWrite("update_client", { id, data: { memo } }, new Map([["client/" + id, { name: "정원", fields: old }]]));
+  }
+  for (const memo of [null, ""]) assert.deepEqual(append({ memo }, "새 내용").body, { memo: "새 내용" });
+  for (const value of [null, "", " \n "]) assert.throws(() => append({ memo: "원문" }, value));
+  assert.throws(() => append({}, "새 내용"), /기존 값/);
+  assert.throws(() => append({ memo: "가".repeat(5000) }, "나"), /5,000자/);
 });

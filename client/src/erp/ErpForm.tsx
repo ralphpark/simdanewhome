@@ -38,7 +38,8 @@ export function ErpForm({ sections, values, staff, edit, errors, disabled, onFie
     if (type === "multi") {
       const chosen = Array.isArray(raw) ? raw : [];
       return <div role="group" id={common.id} tabIndex={-1} aria-label={label} aria-describedby={common["aria-describedby"]} className="erp-record-multi">{field.options?.map(value =>
-        <button type="button" key={value} disabled={disabled} aria-pressed={chosen.includes(value)} onClick={() =>
+        <button type="button" key={value} disabled={disabled || (key === "pg" && !chosen.includes(value) && chosen.length > 0
+          && (value === "결제 없음" || chosen.includes("결제 없음")))} aria-pressed={chosen.includes(value)} onClick={() =>
           onField(key, chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value])}>{value}</button>)}</div>;
     }
     if (type === "memo") return <Textarea {...common} value={text} onChange={e => onField(key, e.target.value || null)} />;

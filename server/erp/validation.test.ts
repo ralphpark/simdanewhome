@@ -4,6 +4,18 @@ import { channelInput, clientInput, containsAccountNumber, isBusinessNumber, log
 
 const clientId = "00000000-0000-4000-8000-000000000001";
 
+test("결제사는 중복을 제거한 배열로 저장하고 결제 없음은 단독으로만 허용한다", () => {
+  const patch = channelInput.partial();
+  assert.deepEqual(patch.parse({ pg: ["페이플", "Dodo Payments", "페이플"] }).pg, ["페이플", "Dodo Payments"]);
+  assert.deepEqual(patch.parse({ pg: ["결제 없음"] }).pg, ["결제 없음"]);
+  assert.deepEqual(patch.parse({ pg: [] }).pg, []);
+  assert.deepEqual(patch.parse({}), {});
+  for (const pg of [null, "페이플", ["미등록"], ["결제 없음", "Dodo Payments"]]) {
+    assert.equal(patch.safeParse({ pg }).success, false);
+    assert.equal(channelInput.safeParse({ site: "운세서비스", pg }).success, false);
+  }
+});
+
 test("계좌 별칭·메모는 공백, 붙임표, 전각 숫자를 섞은 계좌번호도 거절한다", () => {
   for (const value of ["주계좌 123 45-67890", "１２３－４５６７－８９０１", "1234\n56–7890원"]) {
     assert.equal(containsAccountNumber(value), true);

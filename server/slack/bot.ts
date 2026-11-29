@@ -3,7 +3,7 @@ import { LogLevel, SocketModeClient, type Logger } from "@slack/socket-mode";
 import { WebAPIPlatformError, WebClient } from "@slack/web-api";
 import { answerQuestion, AssistantError } from "./assistant";
 import { createConfirmations, type Interaction } from "./confirmations";
-import { createBotWriteApi, createToolExecutor, type TargetNames } from "./erp-tools";
+import { createBotWriteApi, createToolExecutor, type TargetRecords } from "./erp-tools";
 import { createModelRouter } from "./model";
 import { loadChannelRoles, roles, type ChannelRoles, type RoleName } from "./roles";
 
@@ -185,7 +185,7 @@ async function main(env: NodeJS.ProcessEnv) {
   const channelRoles = await loadChannelRoles(env.SLACK_CHANNEL_ROLES_FILE);
   const handle = createEventHandler(web, self, allowedUsers(env.SLACK_ALLOWED_USER_IDS),
     (context, question, role, { user, target }) => {
-      const targets: TargetNames = new Map();
+      const targets: TargetRecords = new Map();
       const read = createToolExecutor(env.NOTION_TOKEN!, fetch, undefined, targets);
       return answerQuestion(context, question, call, read, role, tool => confirmations.propose(user, target, tool, targets));
     }, channelRoles);

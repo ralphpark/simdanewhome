@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isMultiSelect, selectionValues } from "../../shared/erp-options";
 import { z } from "zod";
 import { channelInput, clientInput, siteInput, type ChannelInput, type ClientInput, type SiteInput } from "../../shared/erp-validation";
 import type { ActivityChanges, ErpChannel, ErpClient, ErpSite } from "../../shared/erp-schema";
@@ -103,13 +104,15 @@ function readValue(input: unknown, key: string): unknown {
   const p = result.data;
   if (p.multi_select) {
     const names = p.multi_select.map(item => item.name);
-    return key === "categories" ? names : names.join(", ") || null;
+    return isMultiSelect(key) ? names : names.join(", ") || null;
   }
   const choice = p.select ?? p.status;
-  if (key === "categories") {
+  if (isMultiSelect(key)) {
     if (choice) return [choice.name];
     if (p.select === null || p.status === null) return [];
-    throw new Error("unsupported categories");
+    const parts = p.title ?? p.rich_text;
+    if (key === "pg" && parts) return selectionValues(parts.map(part => part.plain_text).join("").trim() || null);
+    throw new Error("unsupported selection");
   }
   if (choice) return choice.name;
   if (p.select === null || p.status === null) return null;

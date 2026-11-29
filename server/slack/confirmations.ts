@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { WebClient } from "@slack/web-api";
 import { ZodError } from "zod";
-import { prepareWrite, ToolError, type TargetNames, type WriteProposal, type createBotWriteApi } from "./erp-tools";
-import { isWriteTool } from "./roles";
+import { prepareWrite, ToolError, type TargetRecords, type WriteProposal, type createBotWriteApi } from "./erp-tools";
+import { isWriteTool, missingChoiceNotice } from "./roles";
 
 type Chat = Pick<WebClient["chat"], "postMessage" | "postEphemeral" | "update">;
 type Target = { channel: string; thread_ts?: string };
@@ -17,6 +17,9 @@ const expired = "만료된 요청입니다. 다시 요청해 주세요.";
 function proposalError(error: unknown) {
   if (error instanceof ToolError) return error.message;
   if (error instanceof ZodError) {
+    if (error.issues.some(issue => issue.code === "invalid_enum_value")) {
+      return "요청한 " + missingChoiceNotice + ".";
+    }
     const issue = error.issues.find(issue => /[가-힣]/.test(issue.message) && issue.code === "custom");
     return issue?.message ?? "입력한 항목과 값을 확인해 주세요.";
   }
@@ -29,7 +32,7 @@ export function createConfirmations(chat: Chat, api: ReturnType<typeof createBot
   // Slack 메시지 갱신만 실패한 경우에도 다음 클릭으로 같은 결과를 다시 표시할 수 있다.
   const outcomes = new Map<string, Promise<string>>();
 
-  async function propose(user: string, target: Target, tool: { name: string; input: unknown }, targets: TargetNames) {
+  async function propose(user: string, target: Target, tool: { name: string; input: unknown }, targets: TargetRecords) {
     if (!isWriteTool(tool.name)) return "지원하지 않는 변경입니다.";
     let proposal: WriteProposal;
     let staff;

@@ -4,6 +4,7 @@ import { Check, ChevronLeft, ChevronRight, MoreHorizontal, Plus } from "lucide-r
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AppIcon } from "./AppIcon";
 import type { ClientDetail, ErpChannel, ErpClient, ErpSite, StaffOption } from "@shared/erp-schema";
+import { selectionValues } from "@shared/erp-options";
 import { ErpError, useWorkspaceRequest, useErpQuery, useRefresh } from "./api";
 import { Busy, Chatter, Failure, Neighbors, SmartButton, StatusBar } from "./components";
 import { ErpForm, ReadGroup } from "./ErpForm";
@@ -17,6 +18,7 @@ function fieldValues(kind: Kind, row?: Detail): Values {
   const source = row as unknown as Values | undefined;
   for (const group of groups[kind]) for (const field of group.fields) values[field.key] = source?.[field.key] ?? null;
   if (!row && kind === "clients") Object.assign(values, { status: "진행중", categories: [] });
+  if (kind === "channels") values.pg = selectionValues(row && "pg" in row ? row.pg : null);
   if (!row && kind === "sites") values.name = "본 현장";
   return values;
 }

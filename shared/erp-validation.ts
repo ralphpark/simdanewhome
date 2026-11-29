@@ -35,11 +35,13 @@ export const slackUserId = z.string().trim().regex(/^U[A-Z0-9]{8,}$/, "U로 시�
 export const passwordInput = z.string().min(10, "비밀번호를 10자 이상 입력해 주세요.").max(256, "비밀번호는 256자까지 입력할 수 있습니다.");
 const accountMessage = "계좌번호는 적지 않습니다. 별칭만 적어 주세요.";
 const withoutAccount = (schema: z.ZodString) => schema.refine(value => !containsAccountNumber(value), accountMessage);
-const memoText = z.string().trim().max(5000, "5,000자까지 입력할 수 있습니다.");
-export const safeNote = withoutAccount(memoText)
+const memoText = z.string().max(5000, "5,000자까지 입력할 수 있습니다.");
+// 이미 저장된 메모의 공백까지 그대로 보존한 채 덧붙인 최종 본문을 검사한다.
+export const storedNote = withoutAccount(memoText)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
+export const safeNote = z.string().trim().pipe(storedNote);
 export const activityNoteInput = safeNote.refine(value => value.length > 0, "메모를 입력해 주세요.");
-const aliasText = memoText.refine(value => !containsAccountNumber(value, "alias"), accountMessage)
+const aliasText = z.string().trim().pipe(memoText).refine(value => !containsAccountNumber(value, "alias"), accountMessage)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
 export const staffNameInput = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(100, "이름은 100자까지 입력할 수 있습니다."));
 
@@ -82,9 +84,12 @@ export function containsAccountInField(key: string, value: string): boolean {
   return freeTextFields.has(key) && containsAccountNumber(value, key === "settlementAccountAlias" ? "alias" : "freeText");
 }
 
+function selectionList<T extends string>(options: readonly [T, ...T[]]) {
+  return z.array(z.enum(options)).max(options.length).transform(values => Array.from(new Set(values)));
+}
 export const clientInput = createInsertSchema(erpClients).omit(systemFields).extend({
   ...clientFreeText, status: z.enum(clientStatuses).optional(),
-  categories: z.array(z.enum(clientCategories)).max(clientCategories.length).transform(values => Array.from(new Set(values))).optional(),
+  categories: selectionList(clientCategories).optional(),
   billingMethod: z.enum(billingMethods).nullish(),
   monthlyFee: z.number().int("원 단위 정수로 입력해 주세요.").min(0, "0원 이상 입력해 주세요.").max(2147483647, "관리비가 허용 범위를 초과합니다.").nullish(),
   businessNumber: optionalText(z.string().trim().refine(value => !value || isBusinessNumber(value), "사업자등록번호 10자리와 검증 숫자를 확인해 주세요.").transform(value => value.replace(/[-\s]/g, ""))),
@@ -97,7 +102,9 @@ export const siteInput = createInsertSchema(erpSites).omit(systemFields).extend(
 
 export const channelInput = createInsertSchema(erpChannels).omit(systemFields).extend({
   ...channelFreeText, url: webAddress, purpose: z.enum(channelPurposes).nullish(), platform: z.enum(channelPlatforms).nullish(),
-  pg: z.enum(paymentProviders).nullish(), settlementBank: z.enum(settlementBanks).nullish(),
+  pg: selectionList(paymentProviders).refine(values => !values.includes("결제 없음") || values.length === 1,
+    "‘결제 없음’은 다른 결제사와 함께 선택할 수 없습니다.").optional(),
+  settlementBank: z.enum(settlementBanks).nullish(),
   pgAdminUrl: webAddress, siteAdminUrl: webAddress, ownerStaffId,
 }).strict();
 

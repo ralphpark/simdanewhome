@@ -5,11 +5,24 @@ import * as React from "react";
 import { WorkspaceSession, ErpError, type ErpRequest } from "../../client/src/erp/session";
 import { focusContent } from "../../client/src/erp/navigation";
 import { StatusBar } from "../../client/src/erp/components";
+import { groupedRows } from "../../client/src/erp/ErpList";
+import { formatValue, groups } from "../../client/src/erp/fields";
 import type { ErpStaff } from "../../shared/erp-schema";
 
 const owner: ErpStaff = { id: "owner-fixture", login: "owner", name: "대표", role: "owner", active: true, lastLoginAt: null };
 const expired = () => new ErpError(401, "세션이 만료되었습니다.");
 const noop = () => {};
+
+test("결제사별 목록은 복수 결제사를 각각의 그룹에 표시하고 상세와 편집도 같은 배열을 쓴다", () => {
+  const providers = ["페이플", "Dodo Payments"];
+  const channel = { id: "운세", pg: providers }, empty = { id: "기타", pg: [] };
+  assert.deepEqual(Object.fromEntries(groupedRows([channel, empty], "pg")), { 페이플: [channel], "Dodo Payments": [channel], 미입력: [empty] });
+  assert.equal(formatValue("pg", providers), "페이플 · Dodo Payments");
+  assert.equal(formatValue("pg", []), "미입력");
+  const field = groups.channels.flatMap(group => group.fields).find(field => field.key === "pg");
+  assert.equal(field?.type, "multi");
+  assert.ok(field.options?.includes("Dodo Payments"));
+});
 
 test("record edits and chatter posts wait behind one dialog and replay the original request once for the same staff", async () => {
   const calls: unknown[][] = [];

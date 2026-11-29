@@ -7,6 +7,8 @@ import express from "express";
 import session from "express-session";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { getTableColumns } from "drizzle-orm";
+import { erpChannels } from "../../shared/erp-schema";
 import * as appSchema from "../../shared/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
@@ -79,7 +81,11 @@ test("list predicates preserve wildcard characters as literals and combine filte
   assert.match(s.sql, /@>/);
   const c = dialect.sqlToQuery(channelConditions(channelsQuery.parse({ archived: "true", purpose: "쇼핑몰", pg: "결제 없음" }))!);
   assert.match(c.sql, /"archived_at" is not null/);
-  assert.deepEqual(c.params, ["쇼핑몰", "결제 없음"]);
+  assert.match(c.sql, /"pg" @>/);
+  assert.deepEqual(c.params, ["쇼핑몰", '{"결제 없음"}']);
+  const search = dialect.sqlToQuery(channelConditions(channelsQuery.parse({ q: "Dodo%_" }))!);
+  assert.match(search.sql, /unnest\("erp_channels"."pg"\).*provider.name ilike/);
+  assert.ok(search.params.includes("%Dodo\\%\\_%"));
   assert.equal(clientsQuery.safeParse({ sort: "danger" }).success, false);
 });
 
@@ -221,11 +227,32 @@ function recordingStore(answer: (sql: string, params: unknown[]) => unknown[][] 
   return { store: new DrizzleErpStore(db, checkPassword), calls };
 }
 
+test("슬랙 수정은 행 잠금 아래에서 현재 값을 대조하고 메모 덮어쓰기와 오래된 결제사 제안을 거부한다", async () => {
+  const old: Record<string, unknown> = { id: member.id, memo: "  원래 메모 ", pg: ["페이플"] };
+  const row = Object.keys(getTableColumns(erpChannels)).map(key => old[key] ?? null);
+  const { store, calls } = recordingStore(sql => {
+    if (sql.endsWith("for share")) return [[member.id]];
+    if (sql.endsWith("for update") || sql.startsWith('update "erp_channels"')) return [row];
+    return [];
+  });
+  const router = createErpRouter(fixtureStore({ linkedStaff: async () => member, updateRecord: store.updateRecord.bind(store) }), { ERP_BOT_TOKEN: "fixture" });
+  const patch = (data: object) => request(router, { path: "/bot/channels/" + member.id, header: "Bearer fixture", method: "PATCH",
+    body: { ...data, slackUserId: "U12345678" } });
+  assert.equal((await patch({ memo: "덮어쓰기" })).status, 400);
+  assert.equal((await patch({ memo: "덮어쓰기", expected: { memo: old.memo } })).status, 400);
+  assert.equal((await patch({ memo: "이전 메모\n추가", expected: { memo: "이전 메모" } })).status, 409);
+  assert.equal((await patch({ pg: ["Dodo Payments"], expected: { pg: [] } })).status, 409);
+  assert.ok(calls.every(call => !/^(update|insert)/.test(call.sql)));
+  const appended = "  원래 메모 \n추가";
+  assert.equal((await patch({ memo: appended, expected: { memo: old.memo } })).status, 200);
+  assert.ok(calls.some(call => call.sql.startsWith('update "erp_channels"') && call.params.includes(appended)));
+});
+
 test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용하고 허용한 현장 칸과 직원 이름만 반환한다", async () => {
   const client = { name: "정원", legalName: "정원상사", businessNumber: "2208162517", representative: "김대표",
     businessType: "서비스", businessItem: "조경", invoiceEmail: null, status: "진행중", categories: ["정기관리"],
     billingMethod: "월 정액", monthlyFee: 0, payerNames: "정원상사", contactPerson: "김담당", phone: "01012345678",
-    email: "garden@example.invalid", address: "정원로", ownerStaffName: "박담당", memo: "입금 123456789012" };
+    email: "garden@example.invalid", address: "정원로", ownerStaffName: "박담당", memo: "입금 123456789012", ownerStaffId: member.id };
   const site = { id: "site-1", name: "본관", address: "정원로 1", visitCycle: "월 1회", preContact: "방문 전 010-1234-5678로 전화",
     accessNotes: "비번: fixture", careNotes: "입금 123456789012", contactPerson: "이소장", phone: "0212345678" };
   const row = (id: number, fields: unknown[]) => [String(id), ...Object.values(client), ...fields];

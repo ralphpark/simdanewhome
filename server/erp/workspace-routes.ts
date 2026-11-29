@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { activityEntities, staffRoles } from "../../shared/erp-options";
-import { activityNoteInput, channelInput, channelPatch, clientInput, clientPatch, loginName, passwordInput, siteInput, sitePatch, slackUserId, staffNameInput } from "../../shared/erp-validation";
+import { activityNoteInput, channelInput, channelPatch, clientInput, clientPatch, loginName, passwordInput, siteInput, sitePatch, slackUserId, staffNameInput, storedNote } from "../../shared/erp-validation";
 import { hashPassword, matchesBotToken, requireErp, requireOwner } from "./auth";
 import { channelsQuery, clientsQuery, ErpStoreError, type BusinessEntity, type ErpStore, type WriteActor } from "./store";
 
@@ -198,6 +198,9 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
 // channel creation, channel archival, restoration and staff notes.
 function recordWrites(store: ErpStore, bot: boolean) {
   const router = Router();
+  const memo = storedNote.optional();
+  const clientUpdate = bot ? clientPatch.extend({ memo }) : clientPatch;
+  const channelUpdate = bot ? channelPatch.extend({ memo }) : channelPatch;
   type Write = (body: unknown, id: string, actor: WriteActor, role: string) => Promise<unknown>;
   function write(fn: Write) {
     return handle(async (req, res) => {
@@ -211,6 +214,10 @@ function recordWrites(store: ErpStore, bot: boolean) {
         staff = linked;
         actor = { staffId: staff.id, slackUserId: link.data };
         const { slackUserId: _user, ...fields } = body;
+        if (req.method === "PATCH" && Object.hasOwn(fields, "expected")) {
+          actor.expected = z.record(z.unknown()).parse(fields.expected);
+          delete fields.expected;
+        }
         body = fields;
       } else {
         actor = staff.id;
@@ -222,9 +229,9 @@ function recordWrites(store: ErpStore, bot: boolean) {
   router.post("/clients", write((body, _id, actor) => store.createRecord({ entity: "client", data: clientInput.parse(body) }, actor)));
   router.post("/sites", write((body, _id, actor) => store.createRecord({ entity: "site", data: siteInput.parse(body) }, actor)));
   if (!bot) router.post("/channels", write((body, _id, actor) => store.createRecord({ entity: "channel", data: channelInput.parse(body) }, actor)));
-  router.patch("/clients/:id", write((body, id, actor) => store.updateRecord(id, { entity: "client", data: nonempty(clientPatch.parse(body)) }, actor)));
+  router.patch("/clients/:id", write((body, id, actor) => store.updateRecord(id, { entity: "client", data: nonempty(clientUpdate.parse(body)) }, actor)));
   router.patch("/sites/:id", write((body, id, actor) => store.updateRecord(id, { entity: "site", data: nonempty(sitePatch.parse(body)) }, actor)));
-  router.patch("/channels/:id", write((body, id, actor) => store.updateRecord(id, { entity: "channel", data: nonempty(channelPatch.parse(body)) }, actor)));
+  router.patch("/channels/:id", write((body, id, actor) => store.updateRecord(id, { entity: "channel", data: nonempty(channelUpdate.parse(body)) }, actor)));
   for (const entity of ["client", "site", "channel"] satisfies BusinessEntity[]) {
     if (bot && entity === "channel") continue;
     for (const action of bot ? ["archive"] : ["archive", "restore"]) {
