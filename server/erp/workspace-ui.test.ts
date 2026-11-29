@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import * as React from "react";
+import { WorkspaceSession, ErpError, type ErpRequest } from "../../client/src/erp/session";
+import { focusContent } from "../../client/src/erp/navigation";
+import { StatusBar } from "../../client/src/erp/components";
+import type { ErpStaff } from "../../shared/erp-schema";
+
+const owner: ErpStaff = { id: "owner-fixture", login: "owner", name: "대표", role: "owner", active: true, lastLoginAt: null };
+const expired = () => new ErpError(401, "세션이 만료되었습니다.");
+const noop = () => {};
+
+test("record edits and chatter posts wait behind one dialog and replay the original request once for the same staff", async () => {
+  const calls: unknown[][] = [];
+  let accepted = false;
+  const send: ErpRequest = async <T>(path: string, method?: string, body?: unknown, _signal?: AbortSignal, id?: string) => {
+    calls.push([path, method, body, id]);
+    if (!accepted) throw expired();
+    return { success: true } as T;
+  };
+  const session = new WorkspaceSession(owner, send);
+  const states: boolean[] = [];
+  session.subscribe(() => states.push(session.needsLogin()));
+  const edit = { monthlyFee: 300000 };
+  const note = { entity: "client", id: "record", note: "방문 일정 확인" };
+  const saved = session.request("clients/record", "PATCH", edit);
+  const posted = session.request("activity/note", "POST", note);
+  await setImmediate();
+  assert.deepEqual(states, [true]);
+  const original = [["clients/record", "PATCH", edit, owner.id], ["activity/note", "POST", note, owner.id]];
+  assert.deepEqual(calls, original);
+  // Even a successful login under another identity cannot resume these requests.
+  assert.throws(() => session.resume({ ...owner, id: "other-staff" }, true, noop), { status: 403 });
+  assert.equal(session.needsLogin(), true);
+  accepted = true;
+  session.resume(owner, true, noop);
+  assert.deepEqual(await Promise.all([saved, posted]), [{ success: true }, { success: true }]);
+  assert.deepEqual(calls, [...original, ...original]);
+  assert.deepEqual(states, [true, false]);
+});
+
+test("role changes warn editors once and require a fresh submit under the new role", async () => {
+  let calls = 0;
+  let warnings = 0;
+  const session = new WorkspaceSession(owner, async () => { calls++; throw expired(); });
+  const save = session.request("staff/employee", "PATCH", { active: false });
+  await setImmediate();
+  const member: ErpStaff = { ...owner, role: "member" };
+  session.resume(member, true, () => warnings++);
+  await assert.rejects(save, { status: 403 });
+  assert.equal(calls, 1);
+  session.updateStaff(member, true, () => warnings++);
+  session.updateStaff(owner, false, () => warnings++);
+  assert.equal(warnings, 1);
+});
+
+test("ambiguous failures and permission denials never replay a mutation; a second 401 requests login without a loop", async () => {
+  for (const error of [new Error("transport"), new ErpError(500, "서버 오류"), new ErpError(403, "권한 없음")]) {
+    let attempted = 0;
+    const session = new WorkspaceSession(owner, async () => { attempted++; throw error; });
+    await assert.rejects(session.request("activity/note", "POST", { note: "한 번만" }), error);
+    assert.equal(attempted, 1);
+    assert.equal(session.needsLogin(), false);
+  }
+  let attempts = 0;
+  const session = new WorkspaceSession(owner, async () => { attempts++; throw expired(); });
+  const save = session.request("clients", "POST", { name: "거래처" });
+  await setImmediate();
+  session.resume(owner, true, noop);
+  await assert.rejects(save, { status: 401 });
+  assert.equal(attempts, 2);
+  assert.equal(session.needsLogin(), true);
+  session.close();
+});
+
+test("closing the workspace or leaving the form prevents replay of its pending edits", async () => {
+  for (const close of [true, false]) {
+    let attempts = 0;
+    const session = new WorkspaceSession(owner, async () => { attempts++; throw expired(); });
+    const lifetime = new AbortController();
+    const save = session.request("clients/record", "PATCH", { name: "초안" }, lifetime.signal);
+    await setImmediate();
+    if (close) session.close();
+    else { lifetime.abort(); session.resume(owner, true, noop); }
+    await assert.rejects(save);
+    assert.equal(attempts, 1);
+  }
+});
+
+test("the status bar asks only before moving to 종료 and lets the user decline", t => {
+  // tsx uses classic JSX for this node:test runtime (Vite uses the automatic JSX runtime).
+  const prevReact = Object.getOwnPropertyDescriptor(globalThis, "React");
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  t.after(() => {
+    if (prevReact) Object.defineProperty(globalThis, "React", prevReact); else Reflect.deleteProperty(globalThis, "React");
+    if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow); else Reflect.deleteProperty(globalThis, "window");
+  });
+  const confirmations: string[] = [];
+  let accept = false;
+  Object.defineProperty(globalThis, "React", { configurable: true, value: React });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    confirm: (prompt: string) => { confirmations.push(prompt); return accept; },
+  } });
+  const changes: string[] = [];
+  const bar = StatusBar({ value: "진행중", disabled: false, onChange: state => changes.push(state) });
+  const choices = bar.props.children as React.ReactElement[];
+  const press = (state: string) => {
+    const group = choices.find(child => child.key === state)!;
+    const button = React.Children.toArray(group.props.children).find(child => React.isValidElement(child) && child.type === "button") as React.ReactElement;
+    button.props.onClick();
+  };
+  press("진행중");
+  press("일시중지");
+  assert.equal(confirmations.length, 0);
+  press("종료");
+  assert.deepEqual(changes, ["일시중지"]);
+  accept = true; press("종료");
+  assert.deepEqual(changes, ["일시중지", "종료"]);
+  assert.equal(confirmations.length, 2);
+});
+
+test("route focus moves to the ERP main landmark without undoing scroll restoration", () => {
+  let focused = false;
+  focusContent({ getElementById(id) {
+    assert.equal(id, "erp-content");
+    return { focus(options: FocusOptions) { assert.deepEqual(options, { preventScroll: true }); focused = true; } } as HTMLElement;
+  } });
+  assert.ok(focused);
+});

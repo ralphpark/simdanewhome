@@ -20,6 +20,7 @@ import Booking from "@/pages/site/Booking";
 import { SiteNotFound } from "@/pages/site/PlaceholderPage";
 import NotFound from "@/pages/not-found";
 
+const ErpApp = lazy(() => import("@/erp/ErpApp"));
 const Admin = lazy(() => import("@/pages/Admin"));
 const AICuration = lazy(() => import("@/pages/AICuration"));
 const PlantCareConsultation = lazy(() => import("@/pages/PlantCareConsultation"));
@@ -34,6 +35,9 @@ function ShopRedirect() {
 
 function Router() {
   const [location] = useLocation();
+  if (/^\/erp(?:\/|$)/.test(location)) {
+    return <Suspense fallback={<p role="status" className="p-12 text-center">업무 공간을 여는 중…</p>}><ErpApp /></Suspense>;
+  }
   const legacy = /^\/admin(?:\/|$)/.test(location) || location === "/ai-curation" || location === "/plant-care-consultation";
   if (legacy) {
     return (

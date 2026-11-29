@@ -3,12 +3,7 @@ import connectPg from "connect-pg-simple";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Express, RequestHandler } from "express";
 import { pool } from "./db";
-
-declare module "express-session" {
-  interface SessionData {
-    isAdmin?: boolean;
-  }
-}
+import { regenerateForAdminLogin } from "./erp/auth";
 
 // 해시로 길이를 맞춰야 timingSafeEqual 이 비밀번호 길이를 흘리지 않는다
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -26,6 +21,7 @@ export function setupAuth(app: Express) {
       store: new PgStore({ pool, tableName: "sessions", createTableIfMissing: false }),
       resave: false,
       saveUninitialized: false,
+      unset: "keep",
       cookie: {
         httpOnly: true,
         sameSite: "lax",
@@ -44,9 +40,8 @@ export function setupAuth(app: Express) {
     if (!ok) {
       return res.status(401).json({ message: "비밀번호가 올바르지 않습니다" });
     }
-    req.session.regenerate((err) => {
+    regenerateForAdminLogin(req, (err) => {
       if (err) return res.status(500).json({ message: "로그인에 실패했습니다" });
-      req.session.isAdmin = true;
       res.json({ id: "admin" });
     });
   });

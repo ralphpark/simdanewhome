@@ -1,0 +1,392 @@
+import test from "node:test";
+import { once } from "node:events";
+import { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
+import { Duplex } from "node:stream";
+import express from "express";
+import session from "express-session";
+import assert from "node:assert/strict";
+import { drizzle } from "drizzle-orm/node-postgres";
+import * as appSchema from "../../shared/schema";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
+import { activityDiff, clientsQuery, clientConditions, channelsQuery, channelConditions, DrizzleErpStore, ErpStoreError, type ErpStore } from "./store";
+import { createErpRouter, workspaceError, loginIp } from "./workspace-routes";
+import type { ErpStaff } from "../../shared/erp-schema";
+import type { NextFunction, Request, Response, Router } from "express";
+
+test("scrypt uses a fresh 16-byte salt, verifies a 64-byte digest, and rejects malformed hashes", async () => {
+  const p = "a-fixture-passphrase";
+  const one = await hashPassword(p);
+  const two = await hashPassword(p);
+  assert.notEqual(one, two);
+  assert.match(one, /^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/);
+  assert.equal(await verifyPassword(p, one), true);
+  assert.equal(await verifyPassword(p + "!", one), false);
+  assert.equal(await verifyPassword(p, "invalid"), false);
+  await assert.rejects(hashPassword("short"));
+});
+
+test("five failures start a single 15 minute lock, then the counter restarts", () => {
+  const start = new Date("2026-01-01T00:00:00Z");
+  let state: { failedLogins: number; lockedUntil: string | null } = { failedLogins: 0, lockedUntil: null };
+  for (let i = 1; i <= 5; i++) {
+    state = failedLoginState(state.failedLogins, state.lockedUntil, start);
+    assert.equal(state.failedLogins, i);
+    assert.equal(temporarilyLocked(state.lockedUntil, start), i === 5);
+  }
+  assert.equal(state.lockedUntil, "2026-01-01T00:15:00.000Z");
+  assert.deepEqual(failedLoginState(5, state.lockedUntil, new Date(start.getTime() + 60_000)), state);
+  assert.deepEqual(failedLoginState(5, state.lockedUntil, new Date(start.getTime() + 15 * 60_000)), { failedLogins: 1, lockedUntil: null });
+});
+
+test("activity diff shows only changed user fields and masks account-like values and credentials", () => {
+  assert.deepEqual(activityDiff({ name: "정원", monthlyFee: 300000, phone: null, categories: ["정원"] }, {
+    name: "정원", monthlyFee: 350000, phone: "000-0000-0000", updatedAt: "now", passwordHash: "private",
+    currentPassword: "private", categories: ["정원"], memo: "비밀번호: private",
+    url: "https://fixture.invalid/?password=private", contactPerson: "password: private",
+  }), { monthlyFee: [300000, 350000], phone: [null, "000-0000-0000"], memo: [null, "가림"],
+    url: [null, "가림"], contactPerson: [null, "가림"] });
+});
+
+test("활동 diff는 자유 입력의 계좌번호만 가리고 사업자번호·연락처·ID·금액·선택지를 그대로 남긴다", () => {
+  const original = {
+    memo: "입금 123456789012", payerNames: "입금 123456789012", fee: "정산 123456789012",
+    settlementAccountAlias: "010-1234-5678", pgSupport: "010-1234-5678",
+    businessNumber: "2208162517", phone: "01012345678", ownerStaffId: "00000000-0000-4000-8000-000000000001",
+    clientId: "00000000-0000-4000-8000-000000000002", monthlyFee: 2000000000,
+    status: "진행중", categories: ["기타"], invoiceEmail: "123456789012@example.invalid",
+    pgAdminUrl: "https://example.invalid/123456789012",
+  };
+  const next = Object.fromEntries(Object.keys(original).map(key => [key, null]));
+  const diff = activityDiff(original, { ...next, memo: "2026-11-29 10시 방문" });
+  for (const key of ["memo", "payerNames", "fee", "settlementAccountAlias"]) assert.equal(diff[key][0], "가림");
+  assert.equal(diff.memo[1], "2026-11-29 10시 방문");
+  for (const key of ["pgSupport", "businessNumber", "phone", "ownerStaffId", "clientId", "monthlyFee",
+    "status", "categories", "invoiceEmail", "pgAdminUrl"] as const) {
+    assert.deepEqual(diff[key], [original[key], null], key);
+  }
+});
+
+test("list predicates preserve wildcard characters as literals and combine filters with the correct archive scope", () => {
+  const dialect = new PgDialect();
+  const s = dialect.sqlToQuery(clientConditions(clientsQuery.parse({ q: "A%_1", status: "진행중", category: "정원" }))!);
+  assert.match(s.sql, /"archived_at" is null/);
+  for (const col of ["legal_name", "payer_names", "contact_person", "business_number"]) assert.ok(s.sql.includes('"' + col + '"'));
+  assert.ok(s.sql.includes('"erp_staff"."name"'));
+  assert.ok(s.params.includes("%A\\%\\_1%"));
+  assert.ok(s.params.includes("진행중"));
+  assert.match(s.sql, /@>/);
+  const c = dialect.sqlToQuery(channelConditions(channelsQuery.parse({ archived: "true", purpose: "쇼핑몰", pg: "결제 없음" }))!);
+  assert.match(c.sql, /"archived_at" is not null/);
+  assert.deepEqual(c.params, ["쇼핑몰", "결제 없음"]);
+  assert.equal(clientsQuery.safeParse({ sort: "danger" }).success, false);
+});
+
+const member: ErpStaff = { id: "00000000-0000-4000-8000-000000000001", name: "직원", login: "member", role: "member", active: true, lastLoginAt: null };
+const owner = { ...member, role: "owner" as const };
+function fixtureStore(partial: Partial<ErpStore> = {}) {
+  // Unexpected method calls fail the request instead of silently answering.
+  return { async getStaff(id) { assert.equal(id, member.id); return member; }, ...partial } as ErpStore;
+}
+type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string };
+type Result = { status: number; body: any; headers: Record<string, string> };
+function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff }: Input): Promise<Result> {
+  const url = new URL(path, "http://fixture.invalid");
+  const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, ip: "127.0.0.1",
+    get: (key: string) => key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : undefined, is: (mime: string) => type === mime } as unknown as Request;
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {};
+    const res = { statusCode: 200, locals: {}, set(key: string, value: string) { headers[key] = value; return this; },
+      status(n: number) { this.statusCode = n; return this; },
+      json(value: unknown) { resolve({ status: this.statusCode, body: value, headers }); return this; } };
+    (router as unknown as (req: Request, res: Response, next: NextFunction) => void)(req, res as unknown as Response,
+      err => reject(err ?? Error("route did not answer")));
+  });
+}
+const signedIn = () => ({ erpStaffId: member.id, erpAt: Date.now() });
+
+test("ERP routes recheck staff activity, reject admin-only sessions and restrict staff and auth activity to owners", async () => {
+  const router = createErpRouter(fixtureStore());
+  assert.equal((await request(router, { path: "/clients", session: { isAdmin: true } })).status, 401);
+  const inactive = createErpRouter(fixtureStore({ async getStaff() { return { ...member, active: false }; } }));
+  const session = signedIn();
+  assert.equal((await request(inactive, { path: "/me", session })).status, 401);
+  assert.equal(session.erpStaffId, undefined);
+  for (const path of ["/staff", "/activity?entity=staff&id=" + member.id, "/activity?entity=auth&id=" + member.id]) {
+    assert.equal((await request(router, { path, session: signedIn() })).status, 403);
+  }
+  assert.deepEqual((await request(router, { path: "/me", session: signedIn() })).body, member);
+  const directory = createErpRouter(fixtureStore({ async staffOptions() { return [{ id: member.id, name: member.name }]; } }));
+  assert.deepEqual((await request(directory, { path: "/staff/options", session: signedIn() })).body, [{ id: member.id, name: member.name }]);
+});
+
+test("ERP writes require JSON, validate writable fields and pass only the authenticated actor to the store", async () => {
+  let writes = 0;
+  const router = createErpRouter(fixtureStore({ async createRecord(input, actor) {
+    writes++;
+    assert.deepEqual(input, { entity: "client", data: { name: "조경" } });
+    assert.equal(actor, member.id);
+    return { id: member.id, ...input.data } as any;
+  } }));
+  const send = (path: string, body: unknown, type?: string) => request(router, { path, body, type, method: "POST", session: signedIn() });
+  assert.equal((await send("/clients", { name: "조경" }, "text/plain")).status, 415);
+  assert.equal((await send("/clients", { name: "조경", staffId: member.id })).status, 400);
+  const bad = await send("/channels", { site: "상점", settlementAccountAlias: "0000 0000 0000" });
+  assert.equal(bad.status, 400);
+  assert.ok(bad.body.fields.settlementAccountAlias);
+  assert.doesNotMatch(JSON.stringify(bad.body), /0000/);
+  const badNote = await send("/activity/note", { entity: "client", id: member.id, note: "00000000000" });
+  assert.equal(badNote.status, 400);
+  const ok = await send("/clients", { name: " 조경 " });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers["Cache-Control"], "no-store");
+  assert.equal(writes, 1);
+});
+
+test("login rotates the session without removing homepage administrator status and logout removes only ERP access", async () => {
+  const calls: string[] = [];
+  const session = { isAdmin: true, erpStaffId: undefined as string | undefined, erpAt: undefined as number | undefined,
+    regenerate(cb: () => void) { this.isAdmin = false; this.erpStaffId = undefined; this.erpAt = undefined; calls.push("rotate"); cb(); },
+    save(cb: () => void) { calls.push("save"); cb(); } };
+  const router = createErpRouter(fixtureStore({ async authenticate(login, password, ip) {
+    assert.equal(login, "member"); assert.ok(password); assert.equal(ip, "127.0.0.1");
+    return member;
+  } }));
+  const login = await request(router, { path: "/login", session, method: "POST", body: { login: "member", password: "pretend-test-input" } });
+  assert.equal(login.status, 200);
+  assert.deepEqual(calls, ["rotate", "save"]);
+  assert.equal(session.erpStaffId, member.id);
+  assert.ok(session.erpAt && Math.abs(session.erpAt - Date.now()) < 10000);
+  assert.equal(session.isAdmin, true);
+  const logout = await request(router, { path: "/logout", method: "POST", session });
+  assert.equal(logout.status, 200);
+  assert.equal(session.erpStaffId, undefined);
+  assert.equal(session.isAdmin, true);
+});
+
+test("bot routes require the configured bearer even with a session and cannot write with a bot token", async () => {
+  const token = "fixture-token";
+  assert.equal(matchesBotToken("Bearer fixture-token", undefined), false);
+  assert.equal(matchesBotToken("Basic fixture-token", token), false);
+  assert.equal(matchesBotToken("Bearer different", token), false);
+  assert.equal(matchesBotToken("bearer fixture-token", token), true);
+  const router = createErpRouter(fixtureStore({ async botClients(q) {
+    assert.equal(q, "정원"); return { items: [], hasMore: false };
+  } }), { ERP_BOT_TOKEN: token });
+  assert.equal((await request(router, { path: "/bot/clients?q=정원", session: signedIn() })).status, 401);
+  assert.deepEqual((await request(router, { path: "/bot/clients?q=정원", header: "Bearer " + token })).body, { items: [], hasMore: false });
+  assert.equal((await request(router, { path: "/clients", method: "POST", header: "Bearer " + token, body: { name: "정원" } })).status, 401);
+});
+
+test("owner receives a reset password once; only the hash reaches the store", async () => {
+  let hash: string | undefined;
+  const router = createErpRouter(fixtureStore({ async getStaff() { return owner; },
+    async resetPassword(id, value, actor) { assert.equal(id, member.id); assert.equal(actor, owner.id); hash = value; return member; },
+    async listStaff() { return [member]; },
+  }));
+  const result = await request(router, { method: "POST", path: "/staff/" + member.id + "/reset-password", session: signedIn() });
+  assert.equal(result.status, 200);
+  assert.equal(await verifyPassword(result.body.temporaryPassword, hash!), true);
+  assert.deepEqual((await request(router, { path: "/staff", session: signedIn() })).body, [member]);
+});
+
+test("unexpected database and parser errors do not echo the body", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const router = createErpRouter(fixtureStore({ async listClients() { throw Object.assign(new Error("password=fixture"), { code: "08006" }); } }));
+  const res = await request(router, { path: "/clients", session: signedIn() });
+  assert.equal(res.status, 500);
+  assert.doesNotMatch(JSON.stringify(res.body), /fixture/);
+  const reply = { statusCode: 0, body: null as unknown, status(code: number) { this.statusCode = code; return this; },
+    json(value: unknown) { this.body = value; return this; } };
+  workspaceError(Object.assign(Error("fixture"), { status: 400, body: "password=fixture" }), {} as Request,
+    reply as unknown as Response, assert.fail);
+  assert.equal(reply.statusCode, 400);
+  assert.doesNotMatch(JSON.stringify(reply.body), /fixture/);
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments), [["[erp]", "Error", "08006"]]);
+});
+
+type QueryLog = { sql: string; params: unknown[] };
+function recordingStore(answer: (sql: string, params: unknown[]) => unknown[][] | Promise<unknown[][]>, checkPassword?: typeof verifyPassword) {
+  const calls: QueryLog[] = [];
+  // Drizzle executes its ordinary transaction and generates SQL against a recording PG client.
+  const pg = { async query(config: { text: string }, params: unknown[]) {
+    calls.push({ sql: config.text, params });
+    return { rows: await answer(config.text, params) };
+  } };
+  const db = drizzle({ client: pg as unknown as import("pg").Pool, schema: appSchema });
+  return { store: new DrizzleErpStore(db, checkPassword), calls };
+}
+
+test("IP 실패 20회에서 429, 추가 계정 조회·해시 계산·감사 쓰기 없이 거절", async () => {
+  let failures = 19;
+  let passwordChecks = 0;
+  const attempts = recordingStore((sql, params) => {
+    if (sql.startsWith("select count(")) return [[failures]];
+    if (sql.startsWith('insert into "erp_activity"')) {
+      failures++;
+      assert.ok(params.includes("127.0.0.1"));
+      assert.ok(params.includes("login_failed"));
+      assert.ok(!params.includes("unknown-staff"));
+    }
+    return [];
+  }, async () => { passwordChecks++; return false; });
+  const router = createErpRouter(attempts.store);
+  const send = () => request(router, { method: "POST", path: "/login", body: { login: "unknown-staff", password: "fixture" } });
+  assert.equal((await send()).status, 401);
+  assert.equal(failures, 20);
+  assert.equal(passwordChecks, 1);
+  const before = attempts.calls.length;
+  const response = await send();
+  assert.equal(response.status, 429);
+  assert.equal(response.body.message, "잠시 뒤 다시 시도해 주세요");
+  const [begin, lock, count, rollback] = attempts.calls.slice(before);
+  assert.equal(begin.sql, "begin isolation level read committed");
+  assert.equal(passwordChecks, 1);
+  assert.match(lock.sql, /pg_advisory_xact_lock/);
+  assert.deepEqual(lock.params, ["127.0.0.1"]);
+  assert.match(count.sql, /"ip" = \$1.*"action" = \$2.*"created_at" > statement_timestamp\(\) - interval '15 minutes'/);
+  assert.deepEqual(count.params, ["127.0.0.1", "login_failed"]);
+  assert.equal(rollback.sql, "rollback");
+  assert.equal(attempts.calls.length - before, 4);
+  assert.equal(loginIp("::ffff:127.0.0.1"), loginIp("127.0.0.1"));
+  assert.equal(loginIp("2001:0db8:0000:0000:0000:0000:0000:0001"), loginIp("2001:db8::1"));
+  assert.equal(loginIp("invalid"), null);
+});
+
+test("계정 잠금 해제와 시스템 감사는 같은 트랜잭션으로 실행", async () => {
+  const attempts = recordingStore(sql => sql.startsWith('update "erp_staff"') ? [[member.id]] : []);
+  assert.equal(await attempts.store.unlockStaff("member"), true);
+  const [begin, update, audit, commit] = attempts.calls;
+  assert.equal(begin.sql, "begin");
+  assert.match(update.sql, /"failed_logins" = \$\d+, "locked_until" = \$\d+/);
+  assert.ok(update.params.includes(0));
+  assert.ok(update.params.includes(null));
+  assert.ok(update.params.includes("member"));
+  assert.ok(audit.params.includes("unlock") && audit.params.includes(member.id));
+  assert.equal(commit.sql, "commit");
+  const missing = recordingStore(() => []);
+  assert.equal(await missing.store.unlockStaff("missing"), false);
+  assert.ok(missing.calls.every(q => !q.sql.includes('insert into "erp_activity"')));
+});
+
+test("ERP 세션은 로그인 12시간 뒤 절대 만료하며 관리자 권한을 유지한다", async () => {
+  let reads = 0;
+  const router = createErpRouter(fixtureStore({ async getStaff() { reads++; return member; } }));
+  for (const erpAt of [undefined, Date.now() - 12 * 60 * 60_000, NaN]) {
+    const session = { erpStaffId: member.id, erpAt, isAdmin: true };
+    assert.equal((await request(router, { path: "/me", session })).status, 401);
+    assert.equal(session.erpStaffId, undefined);
+    assert.equal(session.erpAt, undefined);
+    assert.equal(session.isAdmin, true);
+  }
+  assert.equal(reads, 0);
+  const valid = { erpStaffId: member.id, erpAt: Date.now() - 11 * 60 * 60_000 };
+  const originalAt = valid.erpAt;
+  assert.equal((await request(router, { path: "/me", session: valid })).status, 200);
+  assert.equal(valid.erpAt, originalAt);
+});
+
+test("홈 관리자 로그인은 세션 ID만 교체하고 기존 ERP 로그인 시각은 유지한다", async () => {
+  const original = { erpStaffId: member.id, erpAt: Date.now() - 40000 };
+  const req = { session: { ...original, regenerate(done: () => void) { Object.assign(req, { session: {} }); done(); } } };
+  await new Promise<void>((resolve, reject) => regenerateForAdminLogin(req as unknown as Request, err => err ? reject(err) : resolve()));
+  assert.deepEqual(req.session, { ...original, isAdmin: true });
+});
+
+test("복구 요청 직원이 바뀌면 저장소 수정 전에 409", async () => {
+  let writes = 0;
+  const router = createErpRouter(fixtureStore({ async updateRecord() { writes++; return {} as any; } }));
+  function patch(expectedStaff?: string) {
+    return request(router, { method: "PATCH", path: "/clients/" + member.id, body: { name: "새 이름" }, session: signedIn(), expectedStaff });
+  }
+  assert.equal((await patch("other")).status, 409);
+  assert.equal(writes, 0);
+  assert.equal((await patch(member.id)).status, 200);
+  assert.equal((await patch()).status, 200);
+  assert.equal(writes, 2);
+});
+
+test("현장 PATCH에서 상위 거래처를 지정할 수 없고 보관 항목은 잠금 후 409", async () => {
+  const row = [member.id, "2026-11-01", "2026-11-01", "2026-11-02", ...Array(30).fill(null)];
+  const records = recordingStore(sql => sql.endsWith("for update") ? [row] : []);
+  const router = createErpRouter(fixtureStore({ updateRecord: records.store.updateRecord.bind(records.store) }));
+  const patch = (path: string, body: unknown) => request(router, { path, body, method: "PATCH", session: signedIn() });
+  assert.equal((await patch("/sites/" + member.id, { clientId: member.id })).status, 400);
+  assert.equal(records.calls.length, 0);
+  for (const [path, data] of [["clients", { name: "거래처" }], ["sites", { name: "현장" }], ["channels", { site: "채널" }]] as const) {
+    const result = await patch("/" + path + "/" + member.id, data);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.message, "보관된 항목입니다. 먼저 되살려 주세요");
+  }
+  assert.ok(records.calls.every(call => !/^(update|insert)/.test(call.sql)));
+});
+
+test("19회 누적한 IP의 두 동시 요청 중 하나만 추가 실패를 기록한다", async () => {
+  let failures = 19;
+  let pending = Promise.resolve();
+  let checks = 0;
+  function attempt() {
+    let release: (() => void) | undefined;
+    const { store } = recordingStore(async sql => {
+      if (sql.includes("pg_advisory_xact_lock")) {
+        const previous = pending;
+        pending = new Promise<void>(resolve => { release = resolve; });
+        await previous;
+      }
+      if (sql.startsWith("select count(")) return [[failures]];
+      if (sql.startsWith('insert into "erp_activity"')) failures++;
+      if (sql === "commit" || sql === "rollback") release?.();
+      return [];
+    }, async () => { checks++; return false; });
+    return request(createErpRouter(store), { method: "POST", path: "/login", body: { login: "member", password: "fixture" } });
+  }
+  const responses = await Promise.all([attempt(), attempt()]);
+  assert.deepEqual(responses.map(res => res.status).sort(), [401, 429]);
+  assert.equal(checks, 1);
+  assert.equal(failures, 20);
+});
+
+test("기존 쿠키가 있는 429는 express-session의 touch·set·destroy를 호출하지 않는다", async t => {
+  const memory = new session.MemoryStore();
+  const touch = t.mock.method(memory, "touch");
+  const set = t.mock.method(memory, "set");
+  const destroy = t.mock.method(memory, "destroy");
+  const app = express();
+  app.use(express.json());
+  app.use(session({ store: memory, secret: "test-session-signing-value", resave: false, saveUninitialized: false, unset: "keep" }));
+  app.get("/seed", (req, res) => { req.session.isAdmin = true; res.end(); });
+  app.get("/still-admin", (req, res) => res.status(req.session.isAdmin ? 200 : 401).end());
+  app.use("/api/erp", createErpRouter(fixtureStore({ async authenticate() { throw new ErpStoreError(429, "잠시 뒤 다시 시도해 주세요"); } })));
+
+  async function inMemoryRequest(path: string, cookie?: string) {
+    const socket = new Duplex({ read() {}, write(_chunk, _enc, done) { done(); } }) as Socket;
+    const req = new IncomingMessage(socket);
+    req.url = path;
+    req.method = path === "/api/erp/login" ? "POST" : "GET";
+    const body = req.method === "POST" ? JSON.stringify({ login: "member", password: "fixture" }) : "";
+    req.headers = { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), ...(cookie && { cookie }) };
+    req.complete = true;
+    req.push(Buffer.from(body));
+    req.push(null);
+    const res = new ServerResponse(req);
+    res.assignSocket(socket);
+    const done = once(res, "finish");
+    app(req, res);
+    await done;
+    socket.destroy();
+    return res;
+  }
+  const seed = await inMemoryRequest("/seed");
+  const cookie = String(seed.getHeader("Set-Cookie")).split(";")[0];
+  assert.ok(cookie.startsWith("connect.sid="));
+  assert.equal(set.mock.callCount(), 1);
+  const limit = await inMemoryRequest("/api/erp/login", cookie);
+  assert.equal(limit.statusCode, 429);
+  assert.equal(limit.getHeader("Set-Cookie"), undefined);
+  assert.equal(touch.mock.callCount(), 0);
+  assert.equal(set.mock.callCount(), 1);
+  assert.equal(destroy.mock.callCount(), 0);
+  assert.equal((await inMemoryRequest("/still-admin", cookie)).statusCode, 200);
+  assert.equal(touch.mock.callCount(), 1);
+});

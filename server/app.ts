@@ -18,6 +18,11 @@ import express, {
 
 import { registerRoutes } from "./routes";
 import { registerTaxInvoiceRoutes } from "./erp/routes";
+import { db } from "./db";
+import { DrizzleErpStore } from "./erp/store";
+import { createErpRouter, workspaceError } from "./erp/workspace-routes";
+
+const isErpPath = (path: string) => /^\/api\/erp(?:\/|$)/i.test(path);
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -41,12 +46,14 @@ declare module 'http' {
 app.use(express.json({
   limit: "50mb",
   verify: (req, _res, buf) => {
-    req.rawBody = buf;
+    if (!isErpPath(req.url ?? "")) req.rawBody = buf;
   }
 }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
 app.use((req, res, next) => {
+  // ERP responses can carry one-time passwords and financial/contact data.
+  if (isErpPath(req.path)) return next();
   const start = Date.now();
   const path = req.path;
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
@@ -79,6 +86,9 @@ app.use((req, res, next) => {
 // 라우트와 에러 처리까지 붙인 앱. Vercel 함수(server/vercel.ts)와 로컬 서버가 같이 쓴다
 export async function setupApp(): Promise<Server> {
   const server = await registerRoutes(app);
+  app.use("/api/erp", createErpRouter(new DrizzleErpStore(db)));
+  // Also handles malformed JSON rejected before the workspace router.
+  app.use("/api/erp", workspaceError);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;

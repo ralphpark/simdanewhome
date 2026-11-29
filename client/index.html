@@ -23,6 +23,7 @@
     <script>
       (function() {
         var w = window;
+        if (/^\/erp(?:\/|$)/.test(w.location.pathname)) return;
         if (w.ChannelIO) {
           return w.console.error("ChannelIO script included twice.");
         }
@@ -54,14 +55,13 @@
           w.addEventListener("DOMContentLoaded", l);
           w.addEventListener("load", l);
         }
+        ChannelIO('boot', {
+          "pluginKey": "65f19b46-f43c-443d-9caa-2d54021fdcc1",
+          "customLauncherSelector": ".channeltalk-launcher",
+          "hideChannelButtonOnBoot": false,
+          "language": "ko"
+        });
       })();
-      
-      ChannelIO('boot', {
-        "pluginKey": "65f19b46-f43c-443d-9caa-2d54021fdcc1",
-        "customLauncherSelector": ".channeltalk-launcher",
-        "hideChannelButtonOnBoot": false,
-        "language": "ko"
-      });
     </script>
   </body>
 </html>

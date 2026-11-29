@@ -1,0 +1,104 @@
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod";
+import { erpChannels, erpClients, erpSites } from "./erp-schema";
+import { billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, visitCycles } from "./erp-options";
+
+// A complete, grouped phone number or date separates the numbers on either side.
+// Digit boundaries keep a substring of a longer account from qualifying as a phone/date.
+const groupedPhone = /(?<!\d)(?<!\d-)0\d{1,2}[-. \t]+\d{3,4}[-. \t]+\d{4}(?!\d|-\d)/g;
+const calendarDate = /(?<!\d)(?<!\d ?- ?)\d{4}([./-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?!\d| ?- ?\d)/g;
+
+export function containsAccountNumber(value: string, mode: "freeText" | "alias" = "freeText"): boolean {
+  const text = value.normalize("NFKC").replace(/[\u2010-\u2015\u2212]/g, "-").replace(/\s+/g, " ");
+  const withoutDates = mode === "alias" ? text : text.replace(calendarDate, "|");
+  const grouped = withoutDates.replace(/(?: ?-)+ ?/g, "-");
+  if (mode === "alias" && grouped.search(groupedPhone) >= 0) return true;
+  const candidate = mode === "alias" ? grouped : grouped.replace(groupedPhone, "|");
+  return /\d{10}/.test(candidate.replace(/[ -]/g, ""));
+}
+
+export function containsPasswordAssignment(value: string): boolean {
+  return /(?:비밀번호|비번|패스워드|password|passwd|pwd)\s*[:=]\s*\S/i.test(value.normalize("NFKC"));
+}
+
+export function isBusinessNumber(value: string): boolean {
+  const digits = value.replace(/[-\s]/g, "");
+  if (!/^\d{10}$/.test(digits) || /^0{10}$/.test(digits)) return false;
+  const weights = [1, 3, 7, 1, 3, 7, 1, 3, 5];
+  const sum = weights.reduce((total, weight, i) => total + Number(digits[i]) * weight, 0)
+    + Math.floor(Number(digits[8]) * 5 / 10);
+  return (10 - sum % 10) % 10 === Number(digits[9]);
+}
+
+export const loginName = z.string().trim().regex(/^[a-z0-9._-]{3,30}$/, "영문 소문자·숫자·점·밑줄·붙임표로 3~30자를 입력해 주세요.");
+export const passwordInput = z.string().min(10, "비밀번호를 10자 이상 입력해 주세요.").max(256, "비밀번호는 256자까지 입력할 수 있습니다.");
+const accountMessage = "계좌번호는 적지 않습니다. 별칭만 적어 주세요.";
+const withoutAccount = (schema: z.ZodString) => schema.refine(value => !containsAccountNumber(value), accountMessage);
+const memoText = z.string().trim().max(5000, "5,000자까지 입력할 수 있습니다.");
+export const safeNote = withoutAccount(memoText)
+  .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
+const aliasText = memoText.refine(value => !containsAccountNumber(value, "alias"), accountMessage)
+  .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
+export const staffNameInput = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(100, "이름은 100자까지 입력할 수 있습니다."));
+
+const systemFields = { id: true, createdAt: true, updatedAt: true, archivedAt: true, sourceId: true } as const;
+const title = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(200, "200자까지 입력할 수 있습니다."));
+function optionalText(schema: z.ZodType<string, z.ZodTypeDef, string>) {
+  return schema.nullish().transform(value => value || null).optional();
+}
+const short = z.string().trim().max(1000, "1,000자까지 입력할 수 있습니다.");
+const shortText = optionalText(withoutAccount(short));
+const phone = optionalText(short);
+const note = optionalText(safeNote);
+const email = optionalText(z.string().trim().refine(s => !s || z.string().email().max(254).safeParse(s).success, "이메일 주소를 확인해 주세요."));
+const webAddress = optionalText(z.string().trim().max(2048).refine(value => {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return /^https?:\/\//i.test(value) && !url.username && !url.password
+      && !Array.from(url.searchParams).some(([key, item]) => containsPasswordAssignment(key + "=" + item))
+      && !containsPasswordAssignment(decodeURIComponent(url.hash));
+  } catch { return false; }
+}, "아이디·비밀번호가 포함되지 않은 http(s) 주소를 입력해 주세요."));
+const ownerStaffId = z.string().uuid("담당 직원을 선택해 주세요.").nullish();
+
+const clientFreeText = {
+  name: title, payerNames: shortText, legalName: shortText, representative: shortText,
+  businessType: shortText, businessItem: shortText, contactPerson: shortText, address: shortText, memo: note,
+};
+const siteFreeText = {
+  name: title.optional(), address: shortText, contactPerson: shortText,
+  preContact: note, accessNotes: note, careNotes: note,
+};
+const channelFreeText = {
+  site: title, paymentMethods: shortText, fee: shortText, settlementCycle: shortText,
+  settlementAccountAlias: optionalText(aliasText), refundMethod: note, pgSupport: shortText, memo: note,
+};
+const freeTextFields = new Set(Object.keys({ ...clientFreeText, ...siteFreeText, ...channelFreeText }));
+
+export function containsAccountInField(key: string, value: string): boolean {
+  return freeTextFields.has(key) && containsAccountNumber(value, key === "settlementAccountAlias" ? "alias" : "freeText");
+}
+
+export const clientInput = createInsertSchema(erpClients).omit(systemFields).extend({
+  ...clientFreeText, status: z.enum(clientStatuses).optional(),
+  categories: z.array(z.enum(clientCategories)).max(clientCategories.length).transform(values => Array.from(new Set(values))).optional(),
+  billingMethod: z.enum(billingMethods).nullish(),
+  monthlyFee: z.number().int("원 단위 정수로 입력해 주세요.").min(0, "0원 이상 입력해 주세요.").max(2147483647, "관리비가 허용 범위를 초과합니다.").nullish(),
+  businessNumber: optionalText(z.string().trim().refine(value => !value || isBusinessNumber(value), "사업자등록번호 10자리와 검증 숫자를 확인해 주세요.").transform(value => value.replace(/[-\s]/g, ""))),
+  invoiceEmail: email, email, phone, ownerStaffId,
+}).strict();
+
+export const siteInput = createInsertSchema(erpSites).omit(systemFields).extend({
+  ...siteFreeText, clientId: z.string().uuid("거래처를 선택해 주세요."), visitCycle: z.enum(visitCycles).nullish(), phone,
+}).strict();
+
+export const channelInput = createInsertSchema(erpChannels).omit(systemFields).extend({
+  ...channelFreeText, url: webAddress, purpose: z.enum(channelPurposes).nullish(), platform: z.enum(channelPlatforms).nullish(),
+  pg: z.enum(paymentProviders).nullish(), settlementBank: z.enum(settlementBanks).nullish(),
+  pgAdminUrl: webAddress, siteAdminUrl: webAddress, ownerStaffId,
+}).strict();
+
+export type ClientInput = z.infer<typeof clientInput>;
+export type SiteInput = z.infer<typeof siteInput>;
+export type ChannelInput = z.infer<typeof channelInput>;
