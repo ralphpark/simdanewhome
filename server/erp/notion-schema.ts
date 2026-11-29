@@ -1,3 +1,5 @@
+import type { ErpBill } from "../../shared/erp-schema";
+
 export const CUSTOMER_DATA_SOURCE_ID = "4220808e-1338-811b-9195-000bc9660c71";
 export const BILLING_DATA_SOURCE_ID = "4220808e-1338-810a-85ea-000b1f4d7d4b";
 
@@ -35,3 +37,20 @@ export const STATUS = {
   complete: "발행 완료",
   failed: "실패",
 } as const;
+
+export function legacyBillReference(pageId: string) {
+  return "erp-" + pageId.replace(/-/g, "").toLowerCase();
+}
+
+export function hasOriginalIssueEvidence(bill: Pick<ErpBill,
+  "notionInvoiced" | "notionStatus" | "notionReference" | "boltaReference" | "boltaKey" | "ntsTransactionId">) {
+  return Boolean(
+    bill.notionInvoiced ||
+    bill.notionStatus === STATUS.complete ||
+    bill.notionStatus === STATUS.pending ||
+    bill.notionReference ||
+    bill.boltaReference ||
+    bill.boltaKey ||
+    bill.ntsTransactionId,
+  );
+}

@@ -3,7 +3,7 @@ import { ArrowUp, ChevronLeft, ChevronRight, CircleAlert, RotateCw } from "lucid
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { actionLabels, clientStatuses } from "@shared/erp-options";
+import { actionLabels, billStatusLabels, clientStatuses, type BillStatus } from "@shared/erp-options";
 import type { ActivityEntry, StaffOption } from "@shared/erp-schema";
 import { ErpError, errorText, useWorkspaceRequest, useErpQuery, useRefresh } from "./api";
 import { clockLabel, dateLabel, fieldLabel, formatValue, timeValue } from "./fields";
@@ -70,6 +70,8 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
     else dates.set(key, [entry]);
   }
   function activityValue(key: string, v: unknown) {
+    if (entity === "bill" && key === "status" && typeof v === "string" && Object.hasOwn(billStatusLabels,v)) return billStatusLabels[v as BillStatus];
+    if (entity === "bill" && ["supplyAmount","taxAmount","totalAmount"].includes(key) && typeof v === "number") return v.toLocaleString("ko-KR")+"원";
     if (key === "ownerStaffId" && v) return staff.find(person => person.id === v)?.name ?? "직원";
     return formatValue(key, v);
   }
@@ -106,7 +108,7 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
           <div className="erp-history-body"><div className="erp-history-byline"><strong>{entry.staffName ?? "시스템"}</strong> · {actionLabels[entry.action]} · <time dateTime={entry.createdAt}>{clockLabel(entry.createdAt)}</time></div>
             {entry.note && <p>{entry.note}</p>}
             {entry.changes && <ul>{Object.entries(entry.changes).map(([key, [before, after]]) =>
-              <li key={key}><span>{fieldLabel(entity, key)}</span> <del>{activityValue(key, before)}</del> → <strong className={after == null || after === "" || (Array.isArray(after) && !after.length) ? "erp-value-empty" : undefined}>{activityValue(key, after)}</strong></li>)}</ul>}
+              <li key={key}><span>{fieldLabel(entity, key)}</span> {(key === "businessNumber" || key === "invoiceEmail") && after === "변경됨" ? <strong>변경됨</strong> : <><del>{activityValue(key, before)}</del> → <strong className={after == null || after === "" || (Array.isArray(after) && !after.length) ? "erp-value-empty" : undefined}>{activityValue(key, after)}</strong></>}</li>)}</ul>}
           </div>
         </li>)}</ol>
       </section>) : <p className="erp-chatter-empty">아직 기록된 활동이 없습니다.</p>}

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isSupplierIndustry } from "./supplier";
-import { BILL, STATUS } from "./notion-schema";
+import { BILL, STATUS, legacyBillReference } from "./notion-schema";
 import { ImportProblem, type SourcePage } from "./notion-import";
 import { safeNote } from "../../shared/erp-validation";
 import { redactBoltaSensitiveText, type TaxInvoiceEnvironment } from "../bolta-client";
@@ -65,7 +65,7 @@ export function convertBill(page: SourcePage) {
   }
   const sourceId = page.id.toLowerCase();
   const originalRef = p[BILL.reference];
-  const boltaReference = originalRef ?? (p[BILL.status] === STATUS.pending ? "erp-" + sourceId.replace(/-/g, "") : null);
+  const boltaReference = originalRef ?? (p[BILL.status] === STATUS.pending ? legacyBillReference(sourceId) : null);
   return {
     sourceId, notionEditedAt: page.last_edited_time ? new Date(page.last_edited_time).toISOString() : null,
     title: p[BILL.title], billNo: p[BILL.number], notionCustomerIds: p[BILL.customer], itemName: p[BILL.item],

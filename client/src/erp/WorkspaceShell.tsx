@@ -14,7 +14,7 @@ const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }
   { key: "clients", path: "/erp/clients" },
   { key: "crm", stage: "2A" },
   { key: "quote", stage: "2A", mobileLabel: "견적·서명" },
-  { key: "billing", stage: "1B", mobileLabel: "청구" },
+  { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
   { key: "bank", stage: "1C" },
   { key: "receivables", stage: "1C" },
   { key: "visits", stage: "2B" },
@@ -82,6 +82,10 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : undefined, hint: owner ? undefined : "대표 전용" };
+  if (location.startsWith("/erp/bills") || location.startsWith("/erp/approvals")) return {
+    app:"billing",name:"청구",items:[{label:"청구 목록",path:"/erp/bills",selected:location.startsWith("/erp/bills")},
+      ...(owner?[{label:"승인함",path:"/erp/approvals",selected:location.startsWith("/erp/approvals")}]:[])]
+  };
   if (location.startsWith("/erp/channels")) {
     return { app: "channels", name: "채널·결제", items: [{ label: "채널·결제", path: "/erp/channels", selected: true }, settings] };
   }

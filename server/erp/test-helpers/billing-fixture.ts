@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto";
+import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { billAmounts } from "../../../shared/erp-billing";
+import {
+  erpActivity,
+  erpApprovals,
+  erpBillIssueAttempts,
+  erpBills,
+  erpClients,
+  erpSites,
+  erpStaff,
+} from "../../../shared/erp-schema";
+import type { BillingDb } from "../billing-records";
+
+// Transactional fixture for the small Drizzle query subset used by the workflow.
+// Unknown predicates fail the test. No driver, connection or external service is used.
+type Row = Record<string, any>;
+type Tables = Record<string, Row[]>;
+const tables = [erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
+const dialect = new PgDialect();
+const names = new Map(
+  tables.flatMap((t) =>
+    Object.entries(getTableColumns(t)).map(([key, c]) => [getTableName(t) + "." + c.name, key] as const),
+  ),
+);
+const name = (t: Table) => getTableName(t);
+const qualified = /"([^"]+)"\."([^"]+)"/g;
+
+function predicate(condition: SQL | undefined, ctx: Row): boolean {
+  if (!condition) return true;
+  const { sql, params } = dialect.sqlToQuery(condition);
+  const expression = sql.replace(qualified, (_, t, c) => t + "." + names.get(t + "." + c));
+  function value(token: string) {
+    if (token === "now()") return "2026-11-30T00:00:00Z";
+    if (token.startsWith("$")) return params[Number(token.slice(1)) - 1];
+    const [table, field] = token.split(".");
+    return ctx[table]?.[field];
+  }
+  function check(text: string): boolean {
+    for (const op of [" or ", " and "]) {
+      let level = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (!level && text.startsWith(op, i))
+          return op === " and "
+            ? check(text.slice(0, i)) && check(text.slice(i + op.length))
+            : check(text.slice(0, i)) || check(text.slice(i + op.length));
+        if (text[i] === "(") level++;
+        if (text[i] === ")") level--;
+      }
+    }
+    if (text.startsWith("(") && text.endsWith(")")) return check(text.slice(1, -1));
+    if (text === "false") return false;
+    let m = text.match(/^(\S+) is null$/);
+    if (m) return value(m[1]) == null;
+    m = text.match(/^(\S+) in \((.+)\)$/);
+    if (m) return m[2].split(", ").some((p) => value(p) === value(m![1]));
+    m = text.match(/^(\S+) (=|<>|<=) (\S+)$/);
+    if (m)
+      return m[2] === "="
+        ? value(m[1]) === value(m[3])
+        : m[2] === "<>"
+          ? value(m[1]) !== value(m[3])
+          : value(m[1]) <= value(m[3]);
+    throw Error("지원하지 않는 테스트 조건 " + text);
+  }
+  return check(expression);
+}
+
+export function fixtureDatabase() {
+  let rows: Tables = Object.fromEntries(tables.map((t) => [name(t), []]));
+  let tail = Promise.resolve();
+  let rejectCommit: ((s: Tables) => boolean) | undefined;
+  function client(data: () => Tables) {
+    function operation(kind: "select" | "insert" | "update", base?: Table, fields?: Row) {
+      let table = base!,
+        condition: SQL | undefined,
+        changes: Row = {},
+        returns = fields,
+        max = Infinity;
+      const joins: { table: Table; on: SQL }[] = [];
+      const query = {
+        from(t: Table) {
+          table = t;
+          return query;
+        },
+        where(w: SQL) {
+          condition = w;
+          return query;
+        },
+        innerJoin(table: Table, on: SQL) {
+          joins.push({ table, on });
+          return query;
+        },
+        set(r: Row) {
+          changes = r;
+          return query;
+        },
+        values(r: Row) {
+          changes = r;
+          return query;
+        },
+        for() {
+          return query;
+        },
+        orderBy() {
+          return query;
+        },
+        limit(n: number) {
+          max = n;
+          return query;
+        },
+        onConflictDoNothing() {
+          return query;
+        },
+        returning(f?: Row) {
+          returns = f;
+          return query;
+        },
+        then(resolve: (r: Row[]) => unknown, reject: (e: unknown) => unknown) {
+          try {
+            const all = data(),
+              tab = name(table),
+              stored = all[tab];
+            let contexts: Row[] = stored.map((r) => ({ [tab]: r }));
+            for (const join of joins) {
+              const jt = name(join.table);
+              contexts = contexts.flatMap((c) =>
+                all[jt].map((r) => ({ ...c, [jt]: r })).filter((c) => predicate(join.on, c)),
+              );
+            }
+            contexts = contexts.filter((c) => predicate(condition, c)).slice(0, max);
+            if (kind === "insert") {
+              const defaults = Object.fromEntries(Object.keys(getTableColumns(table)).map((k) => [k, null]));
+              const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...changes };
+              if (table === erpBills)
+                Object.assign(r, { status: "draft", contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
+              if (table === erpApprovals) r.requestedAt = "2026-11-30T00:00:00Z";
+              if (table === erpBillIssueAttempts && stored.some((s) => s.reference === r.reference)) contexts = [];
+              else {
+                stored.push(r);
+                contexts = [{ [tab]: r }];
+              }
+            }
+            for (const ctx of contexts) {
+              const r = ctx[tab];
+              if (kind !== "select") {
+                for (const [k, v] of Object.entries(changes)) {
+                  if (v instanceof SQL) {
+                    const sql = dialect.sqlToQuery(v).sql;
+                    if (/content_version\s*\+\s*1/.test(sql)) r[k]++;
+                    else if (/^(now|clock_timestamp)\(\)$/.test(sql)) r[k] = "2026-11-30T00:00:00Z";
+                    else throw Error("지원하지 않는 테스트 갱신 " + sql);
+                  } else if (v !== undefined) r[k] = structuredClone(v);
+                }
+                if (table === erpBills) {
+                  const { tax, total } = billAmounts(r.supplyAmount, r.taxType);
+                  Object.assign(r, { taxAmount: tax, totalAmount: total });
+                }
+              }
+            }
+            const output = contexts.map((ctx) => {
+              if (!returns) return ctx[tab];
+              return Object.fromEntries(
+                Object.entries(returns).map(([k, c]) => {
+                  if (tables.includes(c)) return [k, ctx[name(c)]];
+                  if (c instanceof SQL) throw Error("지원하지 않는 테스트 조회");
+                  const t = name(c.table);
+                  return [k, ctx[t][names.get(t + "." + c.name)!]];
+                }),
+              );
+            });
+            return resolve(structuredClone(output));
+          } catch (e) {
+            return reject(e);
+          }
+        },
+      };
+      return query;
+    }
+    return {
+      select: (f?: Row) => operation("select", undefined, f),
+      insert: (t: Table) => operation("insert", t),
+      update: (t: Table) => operation("update", t),
+      execute: async () => ({ rows: [] }),
+    };
+  }
+  const db = {
+    ...client(() => rows),
+    transaction<T>(fn: (tx: unknown) => Promise<T>) {
+      const result = tail.then(async () => {
+        const copy = structuredClone(rows),
+          value = await fn(client(() => copy));
+        if (rejectCommit?.(copy)) {
+          rejectCommit = undefined;
+          throw Error("모의 커밋 실패");
+        }
+        rows = copy;
+        return value;
+      });
+      tail = result.then(
+        () => {},
+        () => {},
+      );
+      return result;
+    },
+  };
+  return {
+    db: db as unknown as BillingDb,
+    rows: (t: Table) => rows[name(t)],
+    failCommitWhen: (f: (s: Tables) => boolean) => {
+      rejectCommit = f;
+    },
+  };
+}

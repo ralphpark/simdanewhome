@@ -165,6 +165,8 @@ export const erpBillIssueAttempts = pgTable("erp_bill_issue_attempts", {
   approvalId: uuid("approval_id").unique(), origin: text("origin", { enum: ["erp", "notion"] }).notNull(),
   environment: text("environment", { enum: ["test", "live"] }), startedAt: time("started_at").notNull(),
   lastCheckedAt: time("last_checked_at"), state: text("state", { enum: ["pending", "completed", "failed", "review", "withdrawn"] }).notNull(),
+  nonReceiptConfirmedAt: time("non_receipt_confirmed_at"), postAcknowledged: boolean("post_acknowledged").notNull().default(false),
+  acceptedAt: time("accepted_at"), pointsShortage: boolean("points_shortage").notNull().default(false),
   issuanceKey: text("issuance_key").unique(), ntsTransactionId: text("nts_transaction_id").unique(),
   failureReason: text("failure_reason"), endedAt: time("ended_at"),
 }, (t): PgTableExtraConfigValue[] => [
@@ -172,6 +174,8 @@ export const erpBillIssueAttempts = pgTable("erp_bill_issue_attempts", {
   foreignKey({ columns: [t.billId, t.approvalId], foreignColumns: [erpApprovals.billId, erpApprovals.id], name: "erp_attempt_approval_fk" }),
   uniqueIndex("erp_bill_attempt_one_open").on(t.billId).where(sql`state IN ('pending','review')`),
   check("erp_attempt_reference", sql`btrim(reference) <> ''`),
+  check("erp_attempt_absence_proof", sql`non_receipt_confirmed_at IS NULL OR
+    (state IN ('failed','withdrawn') AND NOT post_acknowledged AND accepted_at IS NULL AND issuance_key IS NULL AND nts_transaction_id IS NULL)`),
   check("erp_attempt_origin", sql`origin IN ('erp','notion') AND ((origin = 'erp') = (approval_id IS NOT NULL))
     AND (origin <> 'erp' OR environment IS NOT NULL)`),
   check("erp_attempt_env", sql`environment IN ('test','live')`),

@@ -1,0 +1,633 @@
+import { isDeepStrictEqual } from "node:util";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  erpBills as b,
+  erpApprovals as a,
+  erpBillIssueAttempts as t,
+  erpStaff as s,
+  type ErpBill,
+} from "../../shared/erp-schema";
+import { billAmounts } from "../../shared/erp-billing";
+import { getBoltaClient } from "../bolta-client";
+import {
+  actor,
+  checkVersion,
+  closeApproval,
+  duplicates,
+  hasOpenAttempt,
+  lockBill,
+  lockParties,
+  logBill,
+  validParties,
+  type BillingDb,
+  type BillingTx,
+} from "./billing-records";
+import {
+  actionInput,
+  createBillInput,
+  patchBillInput,
+  defaults,
+  snapshot,
+  snapshotMatches,
+  approvalView,
+  denied,
+  conflict,
+  missing,
+  unavailable,
+  deadline,
+  expired,
+  seoulDay,
+  type Submission,
+  type RequestInput,
+  type DecisionInput,
+  type ReviewInput,
+} from "./billing-domain";
+import {
+  confirmedAbsent,
+  hasReceipt,
+  type Evidence,
+  DbIssueLedger,
+  inspectAttempt,
+  processBill,
+  syncErpBills,
+  type Runtime,
+} from "./bill-issue";
+import { hasOriginalIssueEvidence, legacyBillReference } from "./notion-schema";
+import { ErpStoreError } from "./error";
+
+const nextVersion = sql`content_version + 1`;
+const now = sql`now()`;
+const noteReason = (reason?: string) => (reason ? " · " + reason : "");
+export const systemRuntime: Runtime = {
+  mode: () => process.env.ERP_TAX_ISSUE_MODE ?? "notion",
+  bolta: getBoltaClient,
+  now: () => new Date(),
+};
+async function reviewSource(tx: BillingTx, id: string, staffId: string, input: ReviewInput) {
+  await actor(tx, staffId, true);
+  const { bill } = await lockBill(tx, id);
+  if (bill.status !== "review" || !bill.sourceId) throw conflict();
+  checkVersion(bill, input.expectedVersion);
+  const [attempt] = await tx
+    .select()
+    .from(t)
+    .where(and(eq(t.billId, id), inArray(t.state, ["pending", "review"])))
+    .for("update");
+  if (
+    attempt &&
+    (attempt.origin !== "notion" ||
+      attempt.state !== "review" ||
+      (attempt.environment && attempt.environment !== input.environment))
+  )
+    throw conflict("원본 발행 환경과 시도를 확인해 주세요.");
+
+  const references = new Set([bill.notionReference, bill.boltaReference, attempt?.reference].filter(Boolean));
+  const keys = new Set([bill.boltaKey, attempt?.issuanceKey].filter(Boolean));
+  if (references.size > 1 || keys.size > 1) throw conflict("원본과 시도 이력의 발행 식별자가 다릅니다.");
+  const original = bill.notionReference ?? bill.boltaReference ?? attempt?.reference;
+  const key = bill.boltaKey ?? attempt?.issuanceKey ?? null;
+  const evidence = hasOriginalIssueEvidence(bill) || !!attempt;
+  // Only the Notion page UUID can produce a legacy reference. User input is an assertion, never a lookup target.
+  const needLegacy =
+    input.reference !== undefined || input.target === "issuing" || (!key && (evidence || input.target === "issued"));
+  const reference =
+    original ??
+    (needLegacy && (z.string().uuid().safeParse(bill.sourceId).success || /^[0-9a-f]{32}$/i.test(bill.sourceId))
+      ? legacyBillReference(bill.sourceId)
+      : null);
+  if (
+    (input.reference !== undefined && input.reference !== reference) ||
+    (input.issuanceKey !== undefined && input.issuanceKey !== key)
+  )
+    throw conflict("이 청구의 원본 또는 시도 이력에 있는 식별자만 사용할 수 있습니다.");
+  if (reference && !attempt) {
+    const [other] = await tx.select({ id: t.billId }).from(t).where(eq(t.reference, reference)).for("update");
+    if (other) throw conflict("이미 다른 시도에 기록된 참조번호입니다.");
+  }
+  const importTime = Math.max(
+    Date.parse(bill.createdAt),
+    Date.parse(bill.updatedAt ?? bill.createdAt),
+    Date.parse(bill.notionEditedAt ?? bill.createdAt),
+  );
+  const startedAt = attempt?.startedAt ?? (Number.isFinite(importTime) ? new Date(importTime).toISOString() : null);
+  return {
+    reference,
+    key,
+    attempt: attempt ?? null,
+    evidence,
+    startedAt,
+    nts: bill.ntsTransactionId,
+    sourceId: bill.sourceId,
+  };
+}
+export class BillingService {
+  private ledger: DbIssueLedger;
+  constructor(
+    private db: BillingDb,
+    private rt: Runtime = systemRuntime,
+  ) {
+    this.ledger = new DbIssueLedger(db, rt);
+  }
+  private bolta() {
+    const client = this.rt.bolta();
+    if (!client) throw unavailable();
+    return client;
+  }
+  private async bill(id: string) {
+    const [bill] = await this.db.select().from(b).where(eq(b.id, id));
+    if (!bill) throw missing();
+    return bill;
+  }
+  async due(id: string) {
+    return deadline(this.rt.bolta(), (await this.bill(id)).writtenOn, this.rt.now);
+  }
+  async create(staffId: string, input: z.infer<typeof createBillInput>) {
+    return this.db.transaction(async (tx) => {
+      await actor(tx, staffId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
+      const [existing] = await tx
+        .select()
+        .from(b)
+        .where(and(eq(b.createdBy, staffId), eq(b.creationKey, input.requestKey)));
+      if (existing) {
+        if (!isDeepStrictEqual(existing.creationInput, input)) throw conflict("같은 요청 키에 다른 청구 내용이 있습니다.");
+        return { id: existing.id };
+      }
+      const data = defaults(input);
+      validParties(data.clientId, data.siteId, await lockParties(tx, [data.clientId], [data.siteId]));
+      validateAmount(data);
+      const [row] = await tx
+        .insert(b)
+        .values({ ...data, createdBy: staffId, creationKey: input.requestKey, creationInput: input })
+        .returning({ id: b.id });
+      await logBill(tx, row.id, staffId, "청구 초안 등록", "create");
+      return row;
+    });
+  }
+  async patch(id: string, staffId: string, input: z.infer<typeof patchBillInput>) {
+    const { expectedVersion, expectedStatus, ...fields } = input;
+    return this.db.transaction(async (tx) => {
+      await actor(tx, staffId);
+      const ctx = await lockBill(tx, id, fields),
+        bill = ctx.bill;
+      checkVersion(bill, expectedVersion);
+      if (!["draft", "requested", "approved"].includes(bill.status) || bill.status !== expectedStatus) throw conflict();
+      const updated = { ...bill, ...fields };
+      validParties(updated.clientId, updated.siteId, ctx);
+      validateAmount(updated);
+      if (!Object.entries(fields).some(([k, v]) => bill[k as keyof ErpBill] !== v)) return { id };
+      await closeApproval(tx, id, staffId, "청구 내용 변경");
+      await tx
+        .update(b)
+        .set({ ...fields, status: "draft", contentVersion: nextVersion, updatedAt: now })
+        .where(eq(b.id, id));
+      const oldAmounts = billAmounts(bill.supplyAmount, bill.taxType);
+      const newAmounts = billAmounts(updated.supplyAmount, updated.taxType);
+      await logBill(tx, id, staffId, "청구 내용 변경", "update", "bill", {
+        ...(bill.supplyAmount !== updated.supplyAmount && { supplyAmount: [bill.supplyAmount, updated.supplyAmount] }),
+        ...(oldAmounts.tax !== newAmounts.tax && { taxAmount: [oldAmounts.tax, newAmounts.tax] }),
+        ...(oldAmounts.total !== newAmounts.total && { totalAmount: [oldAmounts.total, newAmounts.total] }),
+        ...(bill.status !== "draft" && { status: [bill.status, "draft"] }),
+      });
+      return { id };
+    });
+  }
+  async preview(id: string, staffId: string) {
+    const bolta = this.bolta();
+    return this.db.transaction(async (tx) => {
+      await actor(tx, staffId);
+      const ctx = await lockBill(tx, id);
+      return { snapshot: approvalView(snapshot(ctx, bolta.environment)), duplicates: await duplicates(tx, ctx.bill) };
+    });
+  }
+  async request(id: string, staffId: string, input: RequestInput) {
+    return this.db.transaction(async (tx) => {
+      await actor(tx, staffId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
+      const [prior] = await tx
+        .select()
+        .from(a)
+        .where(and(eq(a.requestedBy, staffId), eq(a.requestKey, input.requestKey)));
+      if (prior) {
+        if (prior.billId !== id || !isDeepStrictEqual((prior.snapshot as Submission).request, input))
+          throw conflict("같은 요청 키에 다른 결재 내용이 있습니다.");
+        return { id: prior.id };
+      }
+      const [owner] = await tx
+        .select({ id: s.id })
+        .from(s)
+        .where(
+          and(
+            eq(s.role, "owner"),
+            eq(s.active, true),
+            isNull(s.archivedAt),
+            or(isNull(s.lockedUntil), sql`${s.lockedUntil} <= now()`),
+            input.assignedTo ? eq(s.id, input.assignedTo) : undefined,
+          ),
+        )
+        .orderBy(asc(s.id))
+        .limit(1)
+        .for("share");
+      if (!owner) throw conflict("승인할 수 있는 대표가 없습니다.");
+      const ctx = await lockBill(tx, id),
+        bill = ctx.bill;
+      checkVersion(bill, input.expectedVersion);
+      if (
+        bill.status !== "draft" ||
+        bill.ntsTransactionId ||
+        bill.boltaKey ||
+        bill.boltaReference ||
+        (await hasOpenAttempt(tx, id))
+      )
+        throw conflict();
+      const submission = snapshot(ctx, this.bolta().environment);
+      const matches = await duplicates(tx, bill);
+      if (!isDeepStrictEqual(matches.map((r) => r.id).sort(), [...input.duplicateIds].sort()))
+        throw conflict("같은 거래처·공급월·금액의 완료 건을 다시 확인해 주세요.");
+      const [approval] = await tx
+        .insert(a)
+        .values({
+          billId: id,
+          kind: "tax_invoice_issue",
+          requestedBy: staffId,
+          assignedTo: owner.id,
+          requestKey: input.requestKey,
+          targetVersion: bill.contentVersion,
+          snapshot: { ...submission, request: input },
+          snapshotTotal: submission.totalAmount,
+          state: "pending",
+        })
+        .returning({ id: a.id });
+      await tx.update(b).set({ status: "requested", updatedAt: now }).where(eq(b.id, id));
+      const message = "계산서 발행 승인 요청" + (matches.length ? ` · 유사 완료 건 ${matches.length}건 확인` : "");
+      await logBill(tx, id, staffId, message, "request_approval", "bill", {
+        approvalId: [null, approval.id],
+        status: ["draft", "requested"],
+      });
+      await logBill(tx, approval.id, staffId, message, "request_approval", "approval");
+      return approval;
+    });
+  }
+  async approvals(staffId: string) {
+    return this.db.transaction(async (tx) => {
+      await actor(tx, staffId, true);
+      const items = await tx
+        .select({
+          id: a.id,
+          billId: a.billId,
+          billNo: b.billNo,
+          state: a.state,
+          requestedAt: a.requestedAt,
+          requester: s.name,
+          total: a.snapshotTotal,
+          title: sql<string>`${a.snapshot}->>'title'`,
+          clientName: sql<string>`${a.snapshot}->>'clientName'`,
+          writtenOn: sql<string>`${a.snapshot}->'invoice'->>'date'`,
+        })
+        .from(a)
+        .innerJoin(b, eq(b.id, a.billId))
+        .innerJoin(s, eq(s.id, a.requestedBy))
+        .where(eq(a.assignedTo, staffId))
+        .orderBy(sql`case when ${a.state}='pending' then 0 else 1 end`, asc(a.requestedAt), asc(a.id));
+      const [recovery] = await tx
+        .select({
+          ready: sql<number>`count(*) filter (where ${b.status}='approved')::integer`,
+          tracking: sql<number>`count(*) filter (where ${b.status}='issuing')::integer`,
+          older: sql<number>`count(*) filter (where ${b.status}='issuing' and ${t.startedAt} <= now() - interval '30 minutes')::integer`,
+        })
+        .from(b)
+        .leftJoin(t, and(eq(t.billId, b.id), eq(t.reference, b.boltaReference)))
+        .where(inArray(b.status, ["approved", "issuing"]));
+      return { items, pending: items.filter((x) => x.state === "pending").length, recovery };
+    });
+  }
+  async approval(id: string, staffId: string) {
+    return this.db.transaction(
+      async (tx) => {
+        await actor(tx, staffId, true);
+        const [row] = await tx.select().from(a).where(eq(a.id, id));
+        if (!row) throw missing();
+        if (row.assignedTo !== staffId) throw denied();
+        const ctx = await lockBill(tx, row.billId);
+        const { request: _request, ...original } = row.snapshot as Submission;
+        let current = null;
+        try {
+          current = snapshot(ctx, this.rt.bolta()?.environment ?? original.environment);
+        } catch {
+          /* Show saved request even when current information is incomplete. */
+        }
+        const [requester] = await tx.select({ name: s.name }).from(s).where(eq(s.id, row.requestedBy));
+        const [decider] = row.decidedBy ? await tx.select({ name: s.name }).from(s).where(eq(s.id, row.decidedBy)) : [];
+        return {
+          id,
+          billId: row.billId,
+          state: row.state,
+          decider: decider?.name,
+          requestedBy: row.requestedBy,
+          requester: requester?.name,
+          requestedAt: row.requestedAt,
+          version: row.targetVersion,
+          snapshot: approvalView(original),
+          current: current && approvalView(current),
+          matchesRequest: !!current && isDeepStrictEqual(original, current),
+          billStatus: ctx.bill.status,
+          decidedAt: row.decidedAt,
+          reason: row.closedReason ?? row.decisionReason,
+        };
+      },
+      { isolationLevel: "repeatable read" },
+    );
+  }
+  async decide(id: string, staffId: string, decision: "approve" | "reject", input: DecisionInput) {
+    const [initial] = await this.db.select().from(a).where(eq(a.id, id));
+    if (!initial) throw missing();
+    if (initial.assignedTo !== staffId) throw denied();
+    const pre = initial.snapshot as Submission;
+    const due =
+      decision === "approve" && initial.state === "pending"
+        ? await deadline(this.rt.bolta(), pre.invoice.date, this.rt.now)
+        : null;
+    const result = await this.db.transaction(async (tx) => {
+      await actor(tx, staffId, true);
+      const ctx = await lockBill(tx, initial.billId),
+        bill = ctx.bill;
+      const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
+      if (row.assignedTo !== staffId) throw denied();
+      const self = row.requestedBy === staffId;
+      if (((decision === "reject" || self) && !input.reason) || (decision === "approve" && self && !input.reconfirmed))
+        throw new ErpStoreError(400, "내용을 재확인하고 사유를 입력해 주세요.");
+      if (row.targetVersion !== input.expectedVersion) throw conflict();
+      if (row.state !== "pending") {
+        const same = decision === "reject" ? row.state === "rejected" : ["approved", "consumed"].includes(row.state);
+        if (same && row.decidedBy === staffId && row.decisionReason === (input.reason ?? null)) return { send: false };
+        throw conflict();
+      }
+      checkVersion(bill, input.expectedVersion);
+      if (bill.status !== "requested") throw conflict();
+      const bolta = decision === "approve" ? this.bolta() : null;
+      if (due && due.today !== seoulDay(this.rt.now())) throw conflict("날짜가 바뀌었습니다. 마감일을 다시 확인해 주세요.");
+      if (
+        decision === "approve" &&
+        (!due || due.days < 0 || !snapshotMatches(row.snapshot as Submission, ctx, bolta!.environment))
+      ) {
+        const message = due && due.days < 0 ? expired : "요청 내용이 변경되어 새 승인이 필요합니다.";
+        await closeApproval(tx, bill.id, staffId, message);
+        await tx.update(b).set({ status: "draft", contentVersion: nextVersion, updatedAt: now }).where(eq(b.id, bill.id));
+        await logBill(tx, bill.id, staffId, message, "close_approval");
+        return { error: message, send: false };
+      }
+      const approved = decision === "approve",
+        message = (approved ? (self ? "자기승인" : "발행 승인") : "반려") + noteReason(input.reason);
+      await tx
+        .update(a)
+        .set({
+          state: approved ? "approved" : "rejected",
+          decidedBy: staffId,
+          decidedAt: now,
+          decisionReason: input.reason ?? null,
+        })
+        .where(eq(a.id, id));
+      await tx
+        .update(b)
+        .set({ status: approved ? "approved" : "draft", updatedAt: now, ...(!approved && { contentVersion: nextVersion }) })
+        .where(eq(b.id, bill.id));
+      await logBill(tx, bill.id, staffId, message, decision, "bill", {
+        approvalId: [null, id],
+        status: ["requested", approved ? "approved" : "draft"],
+      });
+      await logBill(tx, id, staffId, message, decision, "approval");
+      return { send: approved };
+    });
+    if (result.error) throw conflict(result.error);
+    let issueNotice: string | undefined;
+    if (result.send) {
+      try {
+        await processBill(initial.billId, this.ledger, this.rt);
+      } catch {
+        issueNotice = "승인을 기록했습니다. 발행 상태를 다시 확인해 주세요.";
+      }
+    }
+    return { id, billId: initial.billId, decision, status: (await this.bill(initial.billId)).status, issueNotice };
+  }
+  async transition(
+    id: string,
+    staffId: string,
+    action: "withdraw" | "reopen" | "cancel",
+    input: z.infer<typeof actionInput>,
+  ) {
+    const before = await this.bill(id);
+    checkVersion(before, input.expectedVersion);
+    const previous =
+      before.status === "failed" && before.boltaReference
+        ? (
+            await this.db
+              .select()
+              .from(t)
+              .where(and(eq(t.billId, id), eq(t.reference, before.boltaReference)))
+          )[0]
+        : null;
+    let recheck: Evidence | null = null;
+    if (before.status === "failed" && hasOriginalIssueEvidence(before)) {
+      if (
+        !previous ||
+        previous.state !== "failed" ||
+        previous.issuanceKey ||
+        previous.acceptedAt ||
+        previous.postAcknowledged ||
+        previous.ntsTransactionId ||
+        before.boltaKey ||
+        before.ntsTransactionId
+      )
+        throw conflict("기존 발행 증거를 확인하기 전에는 청구를 닫거나 다시 발행할 수 없습니다.");
+      const bolta = this.bolta();
+      if (bolta.environment !== previous.environment) throw conflict("원래 발행 환경을 확인해 주세요.");
+      recheck = await inspectAttempt(bolta, previous.reference, null);
+      if (!hasReceipt(recheck) && !confirmedAbsent(recheck, previous.startedAt, false, this.rt.now()))
+        throw conflict("기존 참조의 미접수를 재확인할 수 없습니다.");
+    }
+    const result = await this.db.transaction(async (tx) => {
+      const staff = await actor(tx, staffId);
+      const { bill } = await lockBill(tx, id);
+      checkVersion(bill, input.expectedVersion);
+      if (
+        bill.status !== before.status ||
+        bill.boltaReference !== before.boltaReference ||
+        bill.boltaKey !== before.boltaKey ||
+        hasOriginalIssueEvidence(bill) !== hasOriginalIssueEvidence(before) ||
+        bill.ntsTransactionId ||
+        (await hasOpenAttempt(tx, id))
+      )
+        throw conflict();
+      if (previous) {
+        const [locked] = await tx
+          .select()
+          .from(t)
+          .where(and(eq(t.billId, id), eq(t.reference, previous.reference)))
+          .for("update");
+        if (!isDeepStrictEqual(locked, previous)) throw conflict();
+        if (hasReceipt(recheck)) {
+          // The original reference was received after all: lift the failure and let the issue ledger
+          // apply this evidence (and later cron lookups) under the same rules as any issuing bill.
+          await tx
+            .update(t)
+            .set({ state: "pending", endedAt: null, failureReason: null, nonReceiptConfirmedAt: null })
+            .where(eq(t.reference, locked.reference));
+          await tx
+            .update(b)
+            .set({ status: "issuing", issueError: null, contentVersion: nextVersion, updatedAt: now })
+            .where(eq(b.id, id));
+          await logBill(tx, id, staffId, "재조회로 접수 확인" + noteReason(input.reason), "reconcile", "bill", {
+            status: ["failed", "issuing"],
+          });
+          return { id, resumed: previous };
+        }
+        // Persist proof together with the transition, including older failed attempts without a structured timestamp.
+        await tx
+          .update(t)
+          .set({ nonReceiptConfirmedAt: this.rt.now().toISOString() })
+          .where(eq(t.reference, previous.reference));
+      }
+      if (action === "withdraw") {
+        const [approval] = await tx
+          .select()
+          .from(a)
+          .where(and(eq(a.billId, id), inArray(a.state, ["approved", "pending"])))
+          .for("update");
+        if (!approval || !["approved", "requested"].includes(bill.status)) throw conflict();
+        if (staff.role !== "owner" && (bill.status === "approved" || approval.requestedBy !== staffId)) throw denied();
+        await closeApproval(tx, id, staffId, "승인 철회" + noteReason(input.reason));
+      } else {
+        if (action === "reopen" ? bill.status !== "failed" : !["draft", "failed"].includes(bill.status)) throw conflict();
+        if (!input.reason) throw new ErpStoreError(400, "사유를 입력해 주세요.");
+      }
+      await tx
+        .update(b)
+        .set({
+          status: action === "cancel" ? "cancelled" : "draft",
+          contentVersion: nextVersion,
+          updatedAt: now,
+          ...(action === "reopen" && { boltaReference: null, boltaKey: null, issueError: null }),
+        })
+        .where(eq(b.id, id));
+      await logBill(
+        tx,
+        id,
+        staffId,
+        { withdraw: "승인 철회", reopen: "실패 원인 확인 · 초안 복귀", cancel: "청구 취소" }[action] +
+          noteReason(input.reason),
+        action,
+      );
+      return { id };
+    });
+    if (result.resumed && recheck) {
+      try {
+        await this.ledger.record(result.resumed, recheck);
+      } catch {
+        /* The bill stays issuing on its original reference; the next reconcile records the evidence. */
+      }
+    }
+    return { id };
+  }
+  async retry(id: string, staffId: string, only: boolean, input: z.infer<typeof actionInput>) {
+    await this.db.transaction(async (tx) => {
+      await actor(tx, staffId, true);
+      const { bill } = await lockBill(tx, id);
+      checkVersion(bill, input.expectedVersion);
+      if (!(only ? ["issuing"] : ["approved", "issuing"]).includes(bill.status)) throw conflict();
+      await logBill(tx, id, staffId, only ? "기존 참조 대조 요청" : "지금 다시 시도", only ? "reconcile" : "issue");
+    });
+    const outcome = await processBill(id, this.ledger, this.rt, only);
+    return { id, outcome, status: (await this.bill(id)).status };
+  }
+  sync() {
+    return syncErpBills(this.ledger, this.rt);
+  }
+  async resolve(id: string, staffId: string, input: ReviewInput) {
+    const source = await this.db.transaction((tx) => reviewSource(tx, id, staffId, input));
+    const { reference, key } = source;
+    const bolta = this.bolta();
+    if (input.environment !== bolta.environment) throw conflict("볼타 환경과 원본 발행 환경을 확인해 주세요.");
+    const proof = reference || key ? await inspectAttempt(bolta, reference, key) : null;
+    const result = await this.db.transaction(async (tx) => {
+      const checked = await reviewSource(tx, id, staffId, input);
+      if (!isDeepStrictEqual(checked, source)) throw conflict("대조 중 원본 또는 시도 이력이 변경되었습니다.");
+      const { attempt } = checked;
+      const received = Boolean(
+        checked.nts || key || attempt?.acceptedAt || attempt?.postAcknowledged || attempt?.ntsTransactionId,
+      );
+      const definitiveAbsence = !!checked.startedAt && confirmedAbsent(proof, checked.startedAt, received, this.rt.now());
+      const release = definitiveAbsence || (!checked.evidence && !proof);
+      const accepted =
+        input.target === "issued"
+          ? proof?.kind === "issued" && (!checked.nts || checked.nts === proof.nts)
+          : input.target === "issuing"
+            ? !!reference && proof?.kind === "accepted" && !checked.nts
+            : release;
+      const insufficient = "선택한 결과를 뒷받침하는 원본 증거가 부족합니다.";
+      if (!accepted && !(reference && hasReceipt(proof))) throw conflict(insufficient);
+      // A rejected release must retain a receipt already observed, even if a later lookup returns 404.
+      const terminal = accepted && input.target !== "issuing",
+        at = this.rt.now().toISOString();
+      const state = !accepted
+        ? "review"
+        : input.target === "draft"
+          ? "withdrawn"
+          : input.target === "issuing"
+            ? "pending"
+            : input.target === "issued"
+              ? "completed"
+              : "failed";
+      const fields = {
+        state,
+        acceptedAt: attempt?.acceptedAt ?? (hasReceipt(proof) ? at : null),
+        issuanceKey: proof?.key ?? key,
+        ntsTransactionId: state === "completed" ? (proof?.nts ?? null) : null,
+        environment: input.environment,
+        nonReceiptConfirmedAt: definitiveAbsence ? at : null,
+        endedAt: terminal ? at : null,
+        lastCheckedAt: at,
+        failureReason:
+          accepted && input.target === "failed" ? (definitiveAbsence ? "미접수 확인 · " : "") + input.reason : null,
+      } as const;
+      if (reference) {
+        if (attempt) await tx.update(t).set(fields).where(eq(t.reference, reference));
+        else
+          await tx
+            .insert(t)
+            .values({ ...fields, billId: id, reference, origin: "notion", startedAt: checked.startedAt ?? at });
+      }
+      if (!accepted) {
+        await logBill(tx, id, staffId, "원본 참조에서 접수 확인 · 이관 상태 변경 차단", "reconcile");
+        return null;
+      }
+      await tx
+        .update(b)
+        .set({
+          status: input.target,
+          reviewedBy: staffId,
+          reviewedAt: at,
+          reviewReason: input.reason,
+          updatedAt: at,
+          contentVersion: nextVersion,
+          boltaReference: input.target === "draft" ? null : reference,
+          boltaKey: input.target === "draft" ? null : fields.issuanceKey,
+          issuedAt: proof?.issuedAt ?? null,
+          ntsTransactionId: proof?.nts ?? null,
+          issueError: fields.failureReason,
+          lastCheckedAt: at,
+        })
+        .where(eq(b.id, id));
+      await logBill(tx, id, staffId, "이관 자료 확인 · " + input.reason, "resolve_review", "bill", {
+        status: ["review", input.target],
+      });
+      return { id, status: input.target };
+    });
+    if (!result) throw conflict("기존 참조에서 접수가 확인되었습니다. 원본 발행 결과를 대조해 주세요.");
+    return result;
+  }
+}
+function validateAmount(fields: { supplyAmount?: number | null; taxType?: ErpBill["taxType"] }) {
+  if (fields.supplyAmount && fields.taxType && billAmounts(fields.supplyAmount, fields.taxType).total === null)
+    throw new ErpStoreError(400, "합계가 입력 가능한 금액 범위를 벗어났습니다.");
+}

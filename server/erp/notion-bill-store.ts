@@ -5,7 +5,7 @@ import type { db as appDb } from "../db";
 import type { TaxInvoiceEnvironment } from "../bolta-client";
 import { importDecision, ImportProblem } from "./notion-import";
 import { lockImport } from "./notion-import-store";
-import { STATUS } from "./notion-schema";
+import { hasOriginalIssueEvidence } from "./notion-schema";
 import { importedBillStatus, type ImportedBill } from "./notion-bills";
 
 const uniqueFields = { billNo: "청구 번호", ntsTransactionId: "승인번호", boltaKey: "볼타 발행키", boltaReference: "발행 참조번호" } as const;
@@ -115,9 +115,7 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
       const status = importedBillStatus(row, knownEnvironment);
       const data = { ...row, clientId, status };
       const before = old && { ...old, notionEditedAt: old.notionEditedAt && new Date(old.notionEditedAt).toISOString() };
-      const hasSourceEvidence = row.notionInvoiced || row.notionStatus === STATUS.complete || row.notionStatus === STATUS.pending
-        || !!row.ntsTransactionId || !!row.boltaKey || !!row.boltaReference;
-      const correctedReview = old?.status === "review" && !hasSourceEvidence && (status === "draft" || status === "failed");
+      const correctedReview = old?.status === "review" && !hasOriginalIssueEvidence(row) && (status === "draft" || status === "failed");
       const evidenceLost = old && (old.boltaReference && old.boltaReference !== row.boltaReference
         || old.boltaKey && old.boltaKey !== row.boltaKey || old.ntsTransactionId && old.ntsTransactionId !== row.ntsTransactionId);
       const result = importDecision(before, data, !!old && (protectedIds.has(old.id) || !!old.reviewedAt || !!old.reviewedBy || (!!evidenceLost && !correctedReview)

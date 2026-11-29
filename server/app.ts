@@ -36,7 +36,8 @@ export function log(message: string, source = "express") {
 }
 
 export const app = express();
-registerTaxInvoiceRoutes(app);
+const erpStore = new DrizzleErpStore(db);
+registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync());
 
 declare module 'http' {
   interface IncomingMessage {
@@ -86,7 +87,7 @@ app.use((req, res, next) => {
 // 라우트와 에러 처리까지 붙인 앱. Vercel 함수(server/vercel.ts)와 로컬 서버가 같이 쓴다
 export async function setupApp(): Promise<Server> {
   const server = await registerRoutes(app);
-  app.use("/api/erp", createErpRouter(new DrizzleErpStore(db)));
+  app.use("/api/erp", createErpRouter(erpStore));
   // Also handles malformed JSON rejected before the workspace router.
   app.use("/api/erp", workspaceError);
 

@@ -1,3 +1,4 @@
+import { BillsPage, NewBill, BillPage, ApprovalInbox, ApprovalPage } from "./Billing";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Route, Switch, useLocation } from "wouter";
@@ -64,7 +65,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
   useLayoutEffect(() => {
     session.updateStaff(current, isEditing(), warnRoleChange);
     if (current.role !== me.role && current.role === "member") {
-      cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
+      cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
     }
     setMe(current);
   }, [current, me.role, cache, session]);
@@ -75,6 +76,11 @@ function Workspace({ current, logout, error, expired, onVerified }: {
     {error != null && <Failure error={error} />}
     <Switch>
       <Route path="/erp"><Launcher me={me} /></Route>
+      <Route path="/erp/bills"><BillsPage me={me}/></Route>
+      <Route path="/erp/bills/new"><NewBill/></Route>
+      <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>
+      <Route path="/erp/approvals">{me.role==="owner"?<ApprovalInbox/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
+      <Route path="/erp/approvals/:id">{p=>me.role==="owner"?<ApprovalPage key={p.id} id={p.id} me={me}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>
       <Route path="/erp/channels"><ErpList key="channels" kind="channels" /></Route>
       {(["clients", "channels", "sites"] as const).map(kind => <Route key={kind} path={`/erp/${kind}/:id` as const}>{params => <RecordPage key={location} id={params.id} kind={kind} />}</Route>)}

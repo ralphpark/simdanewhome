@@ -8,7 +8,7 @@ import session from "express-session";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableColumns } from "drizzle-orm";
-import { erpChannels } from "../../shared/erp-schema";
+import { erpActivity, erpChannels } from "../../shared/erp-schema";
 import * as appSchema from "../../shared/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
@@ -51,7 +51,7 @@ test("activity diff shows only changed user fields and masks account-like values
     url: [null, "가림"], contactPerson: [null, "가림"] });
 });
 
-test("활동 diff는 자유 입력의 계좌번호만 가리고 사업자번호·연락처·ID·금액·선택지를 그대로 남긴다", () => {
+test("활동 diff는 자유 입력의 계좌번호를 가리고 연락처·ID·금액·선택지를 유지한다", () => {
   const original = {
     memo: "입금 123456789012", payerNames: "입금 123456789012", fee: "정산 123456789012",
     settlementAccountAlias: "010-1234-5678", pgSupport: "010-1234-5678",
@@ -64,8 +64,8 @@ test("활동 diff는 자유 입력의 계좌번호만 가리고 사업자번호�
   const diff = activityDiff(original, { ...next, memo: "2026-11-29 10시 방문" });
   for (const key of ["memo", "payerNames", "fee", "settlementAccountAlias"]) assert.equal(diff[key][0], "가림");
   assert.equal(diff.memo[1], "2026-11-29 10시 방문");
-  for (const key of ["pgSupport", "businessNumber", "phone", "ownerStaffId", "clientId", "monthlyFee",
-    "status", "categories", "invoiceEmail", "pgAdminUrl"] as const) {
+  for (const key of ["pgSupport", "phone", "ownerStaffId", "clientId", "monthlyFee",
+    "status", "categories", "pgAdminUrl"] as const) {
     assert.deepEqual(diff[key], [original[key], null], key);
   }
 });
@@ -565,7 +565,7 @@ test("청구 웹·봇 경계는 세션 401, 봇 토큰 401, 미연결 403을 구
   for (const query of ["limit=51", "from=2026-11-30&to=2026-11-01", "customer=", "snapshot=true"]) {
     assert.equal((await request(router, { path: path + "?" + query, header, slackUser: "U12345678" })).status, 400);
   }
-  assert.equal((await request(router, { path: "/bills", method: "POST", session: signedIn() })).status, 404);
+  assert.equal((await request(router, { path: "/bills", method: "POST", session: signedIn() })).status, 400);
 });
 
 test("청구 목록은 월·거래처·상태·검색을 SQL에서 적용하고 페이지와 묶음을 반환한다", async () => {
@@ -617,4 +617,64 @@ test("청구 상세는 같은 읽기 트랜잭션에서 현장·세 금액·최�
   assert.match(calls.find(c => c.sql.includes('from "erp_approvals"'))!.sql, /order by .*desc.*limit/i);
   assert.match(calls.find(c => c.sql.includes('from "erp_bill_issue_attempts"'))!.sql, /"bolta_reference" = "erp_bill_issue_attempts"."reference"/);
   assert.equal(calls.at(-1)?.sql, "commit");
+});
+
+test("웹 청구의 인증·지정 대표 경로와 서버 생성 필드 보호", async () => {
+  const api=createErpRouter(fixtureStore({billing: { patch() { assert.fail("잘못된 요청이 저장소에 도달했습니다"); } } as unknown as ErpStore["billing"]}));
+  for (const suffix of ["approve","reject"]) {
+    const input={path:"/approvals/"+member.id+"/"+suffix,method:"POST",body:{expectedVersion:1}};
+    assert.equal((await request(api,input)).status,401);
+    assert.equal((await request(api,{...input,session:signedIn()})).status,403);
+  }
+  for (const suffix of ["resolve-review","reconcile","retry-now"]) {
+    assert.equal((await request(api,{path:"/bills/"+member.id+"/"+suffix,method:"POST",session:signedIn()})).status,403);
+  }
+  assert.equal((await request(api,{path:"/approvals",session:signedIn()})).status,403);
+  for (const data of [{status:"approved"},{snapshot:{}},{taxAmount:0},{boltaReference:"지정"},{title:"송금 123456789012"}]) {
+    assert.equal((await request(api,{path:"/bills/"+member.id,method:"PATCH",session:signedIn(),
+      body:{...data,expectedVersion:1,expectedStatus:"draft"}})).status,400);
+  }
+});
+
+test("대표 승인함은 지정 건·대기 우선 요청순 및 미결 대조 건수를 조회한다", async () => {
+  const {store,calls}=recordingStore(sql=>{
+    if (sql.endsWith("for share")) return [[owner.id,"owner"]];
+    if (sql.includes('from "erp_approvals"')) return [["결재","청구","ERP-9","pending","2026-11-30","직원",100,"월 청구","거래처","2026-11-30"]];
+    if (sql.includes("count(*) filter")) return [[2,3,1]];
+    return [];
+  });
+  const result=await store.billing.approvals(owner.id);
+  assert.equal(result.pending,1);
+  assert.deepEqual(result.recovery,{ready:2,tracking:3,older:1});
+  const inbox=calls.find(c=>c.sql.includes('from "erp_approvals"'))!;
+  assert.match(inbox.sql,/"assigned_to" = .*order by case when .*pending.*"requested_at" asc/);
+  assert.deepEqual(inbox.params,[owner.id]);
+});
+
+test("거래처 사업자번호·계산서 이메일은 추가·변경·삭제와 과거 활동 조회 모두 변경 표시만 남긴다",async()=>{
+  const before={businessNumber:"2208162517",invoiceEmail:"old@example.invalid"};
+  const after={businessNumber:"5748802211",invoiceEmail:"new@example.invalid"};
+  const masked={businessNumber:[null,"변경됨"],invoiceEmail:[null,"변경됨"]};
+  for(const [old,next] of [[{},before],[before,after],[after,{businessNumber:null,invoiceEmail:null}]])
+    assert.deepEqual(activityDiff(old,next),masked);
+  assert.deepEqual(activityDiff(before,before),{});
+  const record:Record<string,unknown>={id:member.id,entity:"client",entityId:member.id,action:"update",
+    changes:{businessNumber:[before.businessNumber,after.businessNumber],invoiceEmail:[before.invoiceEmail,after.invoiceEmail]},createdAt:new Date().toISOString()};
+  const {store}=recordingStore(sql=>sql.includes('from "erp_activity"')
+    ? [[...Object.keys(getTableColumns(erpActivity)).map(k=>record[k]??null),null]]:[[member.id]]);
+  const [row]=await store.activity("client",member.id);
+  assert.deepEqual(row.changes,masked);
+});
+
+test("대조·재시도 웹 경로는 대표 요청에도 임의 참조번호나 키를 받지 않는다",async()=>{
+  const api=createErpRouter(fixtureStore({async getStaff(){return owner;},billing:{
+    retry(){assert.fail("요청 본문의 식별자가 대조 함수로 전달됐습니다.");},
+  } as unknown as ErpStore["billing"]}));
+  for(const suffix of ["reconcile","retry-now"]) {
+    for(const fields of [{reference:"다른-청구"},{issuanceKey:"다른-키"}]){
+      const result=await request(api,{path:"/bills/"+member.id+"/"+suffix,method:"POST",session:signedIn(),
+        body:{expectedVersion:1,...fields}});
+      assert.equal(result.status,400);
+    }
+  }
 });

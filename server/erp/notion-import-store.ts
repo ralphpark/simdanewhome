@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { erpActivity, erpChannels, erpClients, erpSites } from "../../shared/erp-schema";
 import type { db as appDb } from "../db";
+import { invalidateMasterBills } from "./billing-records";
 import { planImport, type ImportGroup } from "./notion-import";
 
 type ImportTx = Parameters<Parameters<typeof appDb.transaction>[0]>[0];
@@ -55,6 +56,7 @@ export async function importGroups(db: Pick<typeof appDb, "transaction">, groups
               .onConflictDoUpdate({ target: erpChannels.sourceId, set: { ...step.data, updatedAt } });
             break;
         }
+        if (step.action === "update") await invalidateMasterBills(tx, step.entity, step.id, step.changes, null);
         await tx.insert(erpActivity).values({ entity: step.entity, entityId: step.id, action: "import",
           changes: step.changes, createdAt: sql`clock_timestamp()` });
       }

@@ -70,6 +70,7 @@ export type IssueStatus = {
 export type BoltaClient = {
   environment: TaxInvoiceEnvironment;
   issueTaxInvoice(body: unknown, clientReferenceId: string): Promise<IssueResponse>;
+  getIssueDueDate(date: string): Promise<{ date: string; issueDueDate: string }>;
   getTaxInvoice(issuanceKey: string): Promise<TaxInvoiceDetail>;
   getIssueStatus(clientReferenceId: string): Promise<IssueStatus>;
 };
@@ -177,6 +178,10 @@ export function createBoltaClient(options: BoltaClientOptions): BoltaClient {
         body,
         clientReferenceId,
       });
+    },
+
+    getIssueDueDate(date) {
+      return request("GET", "/v1/taxInvoiceIssueDueDates", { query: { date } });
     },
 
     getTaxInvoice(issuanceKey) {

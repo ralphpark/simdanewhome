@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Express, RequestHandler } from "express";
+import { ErpStoreError } from "./error";
 import { syncTaxInvoices, SyncConfigurationError } from "./tax-invoice-sync";
 
 function matches(actual?: string, expected?: string) {
@@ -8,7 +9,7 @@ function matches(actual?: string, expected?: string) {
   return timingSafeEqual(digest(actual), digest(expected));
 }
 
-export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, env = process.env) {
+export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, env = process.env, erpSync?: () => ReturnType<typeof syncTaxInvoices>) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
   const handle: RequestHandler = async (req, res) => {
@@ -25,16 +26,15 @@ export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, e
     }
     // Keep the legacy cron active until the explicit cutover. Unknown settings fail closed.
     const mode = env.ERP_TAX_ISSUE_MODE ?? "notion";
-    if (mode !== "notion") {
-      if (mode === "off") return res.json({ mode, message: "계산서 발행이 꺼져 있습니다." });
-      return res.status(503).json({ message: mode === "erp" ? "ERP 발행 전환 전입니다." : "계산서 발행 설정을 확인해 주세요." });
-    }
+    if (mode === "off") return res.json({ mode, message: "계산서 발행이 꺼져 있습니다." });
+    const selected = mode === "notion" ? sync : mode === "erp" ? erpSync : undefined;
+    if (!selected) return res.status(503).json({ message: "계산서 발행 설정을 확인해 주세요." });
     try {
-      running ??= sync().finally(() => { running = undefined; });
+      running ??= selected().finally(() => { running = undefined; });
       return res.json(await running);
     } catch (error) {
-      if (error instanceof SyncConfigurationError) return res.status(503).json({ message: error.message });
-      console.error("[erp-sync]", error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+      if (error instanceof SyncConfigurationError || error instanceof ErpStoreError && error.status === 503) return res.status(503).json({ message: error.message });
+      console.error("[erp-sync]", error instanceof Error ? error.name : "동기화 오류");
       return res.status(502).json({ message: "노션 또는 볼타와 동기화하지 못했습니다. 다시 시도하세요." });
     }
   };

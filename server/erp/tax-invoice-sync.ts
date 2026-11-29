@@ -9,7 +9,7 @@ import { supplierForIndustry } from "./supplier";
 
 export interface SyncDependencies {
   notion: InvoiceStore;
-  bolta: BoltaClient;
+  bolta: Omit<BoltaClient, "getIssueDueDate">;
   now?: () => Date;
 }
 export class SyncConfigurationError extends Error {}
@@ -28,7 +28,7 @@ const invoiceEmail = z.string().email();
 const seoulDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" });
 type Outcome = "issued" | "completed" | "failed" | "skipped";
 
-function newReference(bill: Bill, now: Date): string {
+export function newReference(bill: Pick<Bill, "id" | "reference">, now: Date): string {
   const prefix = "erp-" + bill.id.replace(/-/g, "").slice(0, 12) + "-";
   const previous = bill.reference.startsWith(prefix) ? parseInt(bill.reference.slice(prefix.length), 36) : NaN;
   // 같은 밀리초에 재시도하거나 시계가 뒤로 가더라도 직전 시도의 번호를 재사용하지 않는다.
@@ -90,7 +90,7 @@ async function fail(notion: InvoiceStore, bill: BillState, message: string, date
   return "failed";
 }
 
-function notReceived(error: unknown) {
+export function notReceived(error: unknown) {
   return error instanceof BoltaApiError && (error.status === 404 ||
     (error.status === 400 && ["NOT_FOUND", "INVALID_REQUEST", "HTTP_400"].includes(error.code)));
 }
@@ -100,14 +100,14 @@ function uncertain(error: unknown) {
     (error.status >= 500 || error.status === 429 || error.status === 408));
 }
 
-const terminalFailure = /^(?:(?:TAX_INVOICE_)?ISSUANCE_)?(?:FAILED|FAILURE|REJECTED)$/i;
+export const terminalFailure = /^(?:(?:TAX_INVOICE_)?ISSUANCE_)?(?:FAILED|FAILURE|REJECTED)$/i;
 
 function lookupFailure(error: unknown) {
   if (isBoltaPointsShortage(error)) return POINTS_MESSAGE;
   if (error instanceof BoltaApiError && terminalFailure.test(error.code)) return error.message || error.code;
 }
 
-function failureMessage(status: IssueStatus) {
+export function failureMessage(status: IssueStatus) {
   const failed = status.status
     ? terminalFailure.test(status.status)
     : /^(FAILED\b|FAILURE\b|REJECTED\b|(?:(?:세금계산서\s*)?발행(?:\s*요청)?[에이]?\s*)?(?:실패|거절))/i.test(status.message ?? "");

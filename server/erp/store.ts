@@ -1,9 +1,13 @@
+import { BillingService } from "./billing-service";
+import { invalidateMasterBills, invalidateOwnerBills } from "./billing-records";
+import { ErpStoreError } from "./error";
+export { ErpStoreError } from "./error";
 import { and, arrayContains, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { listBills, billDetail, botBills } from "./bill-reads";
 import { sessions } from "../../shared/schema";
 import type { db as appDb } from "../db";
-import { erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
+import { erpBills, erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
 import type { ActivityChanges, ActivityEntry, BotChannel, BotClient, BotClientSummary, BotList, ClientDetail, ErpChannel, ErpClient, ErpSite, ErpStaff, StaffOption } from "../../shared/erp-schema";
 import { channelPurposes, clientCategories, clientStatuses, paymentProviders, visitCycles } from "../../shared/erp-options";
 import { containsAccountInField, containsPasswordAssignment, safeNote } from "../../shared/erp-validation";
@@ -36,11 +40,12 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "bill" | "approval">;
+type Entity = Exclude<ActivityEntry["entity"], "approval">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
+  billing: BillingService;
   listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
   billDetail(id: string): Promise<NonNullable<Awaited<ReturnType<typeof billDetail>>>>;
   botBills(query: Parameters<typeof botBills>[1]): ReturnType<typeof botBills>;
@@ -67,14 +72,11 @@ export interface ErpStore {
   botChannels(): Promise<BotList<BotChannel>>;
 }
 
-export class ErpStoreError extends Error {
-  constructor(readonly status: number, message: string, readonly fields?: Record<string, string>) { super(message); }
-}
 function requireRow<T>(row: T | undefined): T {
   if (!row) throw new ErpStoreError(404, "항목을 찾을 수 없습니다.");
   return row;
 }
-const entityTables = { client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
+const entityTables = { bill: erpBills, client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
 const publicStaff = { id: erpStaff.id, name: erpStaff.name, role: erpStaff.role, login: erpStaff.login, active: erpStaff.active, lastLoginAt: erpStaff.lastLoginAt, slackUserId: erpStaff.slackUserId };
 const botClient = {
   name: erpClients.name, legalName: erpClients.legalName, businessNumber: erpClients.businessNumber, representative: erpClients.representative,
@@ -128,6 +130,13 @@ function auditValue(key: string, value: unknown): unknown {
   if (typeof value === "string" && (containsAccountInField(key, value) || containsPasswordAssignment(value))) return "가림";
   return value ?? null;
 }
+// Historical activity rows may still contain values written before redaction.
+function redactClientIdentifiers(changes: ActivityChanges): ActivityChanges {
+  for (const field of ["businessNumber", "invoiceEmail"]) {
+    if (Object.hasOwn(changes, field)) changes[field] = [null, "변경됨"];
+  }
+  return changes;
+}
 export function activityDiff(before: object, after: object): ActivityChanges {
   const oldValues: Record<string, unknown> = { ...before };
   const changes: ActivityChanges = {};
@@ -137,7 +146,7 @@ export function activityDiff(before: object, after: object): ActivityChanges {
       changes[key] = [auditValue(key, oldValues[key]), auditValue(key, value)];
     }
   }
-  return changes;
+  return redactClientIdentifiers(changes);
 }
 
 type Database = typeof appDb;
@@ -176,7 +185,8 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
-  constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {}
+  readonly billing: BillingService;
+  constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) { this.billing = new BillingService(db); }
   listBills(query: Parameters<typeof listBills>[1]) { return listBills(this.db,query); }
   async billDetail(id: string) { return requireRow(await billDetail(this.db,id)); }
   botBills(query: Parameters<typeof botBills>[1]) { return botBills(this.db,query); }
@@ -260,6 +270,7 @@ export class DrizzleErpStore implements ErpStore {
       const changes = activityDiff(staff, patch);
       if (!Object.keys(changes).length) return staff;
       const [updated] = await tx.update(erpStaff).set({ ...patch, updatedAt: nowIso() }).where(eq(erpStaff.id, id)).returning(publicStaff);
+      if (staff.role === "owner" && (updated.role !== "owner" || !updated.active)) await invalidateOwnerBills(tx, id, actor);
       if (patch.active === false) await revokeSessions(tx, id);
       await audit(tx, "staff", id, "update", actor, { changes });
       return updated;
@@ -335,6 +346,7 @@ export class DrizzleErpStore implements ErpStore {
       const changes = activityDiff(old, input.data);
       if (!Object.keys(changes).length) return old;
       const [updated] = await tx.update(table).set({ ...input.data, updatedAt: nowIso() }).where(eq(table.id, id)).returning();
+      await invalidateMasterBills(tx, input.entity, id, changes, typeof actor === "string" ? actor : actor.staffId);
       await audit(tx, input.entity, id, "update", actor, { changes });
       return updated;
     });
@@ -348,6 +360,7 @@ export class DrizzleErpStore implements ErpStore {
       if (Boolean(old.archivedAt) === archived) return old;
       const now = nowIso();
       const [updated] = await tx.update(table).set({ archivedAt: archived ? now : null, updatedAt: now }).where(eq(table.id, id)).returning();
+      await invalidateMasterBills(tx, entity, id, { archivedAt: archived }, typeof actor === "string" ? actor : actor.staffId);
       await audit(tx, entity, id, archived ? "archive" : "restore", actor);
       return updated;
     });
@@ -355,9 +368,11 @@ export class DrizzleErpStore implements ErpStore {
   async activity(entity: Entity, id: string) {
     const table = entityTables[entity];
     requireRow((await this.db.select({ id: table.id }).from(table).where(eq(table.id, id)))[0]);
-    return this.db.select({ ...getTableColumns(erpActivity), staffName: erpStaff.name }).from(erpActivity)
+    const rows = await this.db.select({ ...getTableColumns(erpActivity), staffName: erpStaff.name }).from(erpActivity)
       .leftJoin(erpStaff, eq(erpActivity.staffId, erpStaff.id)).where(and(eq(erpActivity.entity, entity), eq(erpActivity.entityId, id)))
       .orderBy(desc(erpActivity.createdAt), desc(erpActivity.id));
+    if (entity === "client") for (const row of rows) if (row.changes) redactClientIdentifiers(row.changes);
+    return rows;
   }
   note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: WriteActor) {
     return this.db.transaction(async tx => {

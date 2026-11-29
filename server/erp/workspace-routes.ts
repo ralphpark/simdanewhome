@@ -1,3 +1,4 @@
+import { createBillInput, patchBillInput, requestInput, decisionInput, actionInput, reviewInput } from "./billing-domain";
 import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler } from "express";
@@ -16,9 +17,9 @@ const staffInput = z.object({
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
-const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth"]), id: uuid }).strict();
+const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill"]), id: uuid }).strict();
 const noteInput = activityQuery.extend({
-  entity: z.enum(["client", "site", "channel", "staff"]),
+  entity: z.enum(["client", "site", "channel", "staff", "bill"]),
   note: activityNoteInput,
 });
 const loginInput = z.object({ login: loginName, password: z.string().min(1).max(256) }).strict();
@@ -54,7 +55,7 @@ export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
     res.status(400).json({ message: "입력한 내용을 확인해 주세요.", fields });
     return;
   }
-  if (err instanceof ErpStoreError && err.status < 500) {
+  if (err instanceof ErpStoreError && (err.status < 500 || err.status === 503)) {
     if (err.status === 429 && req.method === "POST" && req.route?.path === "/login") {
       // With express-session's unset:keep, an omitted request session skips both touch and save.
       // The original DB session and browser cookie remain available for subsequent requests.
@@ -184,6 +185,37 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json({ staff, temporaryPassword });
   }));
 
+  router.post("/bills", handle(async (req,res) => {
+    const input = createBillInput.parse(req.body);
+    res.status(201).json(await store.billing.create(res.locals.erpStaff.id,input));
+  }));
+  router.patch("/bills/:id", handle(async (req,res) =>
+    res.json(await store.billing.patch(uuid.parse(req.params.id),res.locals.erpStaff.id,patchBillInput.parse(req.body)))));
+  router.get("/bills/:id/approval-preview", handle(async (req,res) => res.json(await store.billing.preview(uuid.parse(req.params.id),res.locals.erpStaff.id))));
+  router.get("/bills/:id/issue-deadline", handle(async (req,res) => res.json(await store.billing.due(uuid.parse(req.params.id)))));
+  router.get("/bills/:id/issue-status", handle(async (req,res) => {
+    const {status,issuedAt,lastCheckedAt,issueError,hasIssuanceKey,ntsTransactionId}=await store.billDetail(uuid.parse(req.params.id));
+    res.json({status,issuedAt,lastCheckedAt,issueError,hasIssuanceKey,hasApprovalNumber:!!ntsTransactionId});
+  }));
+  router.post("/bills/:id/request-approval", handle(async (req,res) =>
+    res.json(await store.billing.request(uuid.parse(req.params.id),res.locals.erpStaff.id,requestInput.parse(req.body)))));
+  for (const action of ["withdraw","reopen","cancel"] as const) {
+    router.post("/bills/:id/"+action,handle(async (req,res) =>
+      res.json(await store.billing.transition(uuid.parse(req.params.id),res.locals.erpStaff.id,action,actionInput.parse(req.body)))));
+  }
+  for (const action of ["retry-now","reconcile"]) {
+    router.post("/bills/:id/"+action,requireOwner,handle(async (req,res) =>
+      res.json(await store.billing.retry(uuid.parse(req.params.id),res.locals.erpStaff.id,action==="reconcile",actionInput.parse(req.body)))));
+  }
+  router.post("/bills/:id/resolve-review",requireOwner,handle(async(req,res) =>
+    res.json(await store.billing.resolve(uuid.parse(req.params.id),res.locals.erpStaff.id,reviewInput.parse(req.body)))));
+  router.use("/approvals",requireOwner);
+  router.get("/approvals",handle(async(_req,res)=>res.json(await store.billing.approvals(res.locals.erpStaff.id))));
+  router.get("/approvals/:id",handle(async(req,res)=>res.json(await store.billing.approval(uuid.parse(req.params.id),res.locals.erpStaff.id))));
+  for (const decision of ["approve","reject"] as const) {
+    router.post("/approvals/:id/"+decision,handle(async(req,res)=>
+      res.json(await store.billing.decide(uuid.parse(req.params.id),res.locals.erpStaff.id,decision,decisionInput.parse(req.body)))));
+  }
   router.get("/bills", handle(async (req, res) => res.json(await store.listBills(billsQuery.parse(req.query)))));
   router.get("/bills/:id", handle(async (req, res) => res.json(await store.billDetail(uuid.parse(req.params.id)))));
   router.get("/clients", handle(async (req, res) => res.json(await store.listClients(clientsQuery.parse(req.query)))));
@@ -251,7 +283,7 @@ function recordWrites(store: ErpStore, bot: boolean) {
   }
   router.post("/activity/note", write(async (body, _id, actor, role) => {
     const { entity, id, note } = noteInput.parse(body);
-    if (bot && entity === "staff") throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
+    if (bot && (entity === "staff" || entity === "bill")) throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
     assertActivityAccess(entity, role);
     await store.note(entity, id, note, actor);
     return { success: true };
