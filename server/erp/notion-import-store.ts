@@ -3,11 +3,16 @@ import { erpActivity, erpChannels, erpClients, erpSites } from "../../shared/erp
 import type { db as appDb } from "../db";
 import { planImport, type ImportGroup } from "./notion-import";
 
+type ImportTx = Parameters<Parameters<typeof appDb.transaction>[0]>[0];
+export async function lockImport(tx: ImportTx, dryRun: boolean) {
+  if (dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
+  else await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('simda.erp.notion-import'))`);
+}
+
 // Only the explicit CLI invocation imports the database adapter.
 export async function importGroups(db: Pick<typeof appDb, "transaction">, groups: ImportGroup[], dryRun: boolean) {
   return db.transaction(async tx => {
-    if (dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
-    else await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('simda.erp.notion-import'))`);
+    await lockImport(tx, dryRun);
 
     const clientIds = groups.filter(g => g.entity === "client").map(g => g.sourceId);
     const channelIds = groups.filter(g => g.entity === "channel").map(g => g.sourceId);

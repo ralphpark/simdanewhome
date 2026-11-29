@@ -415,6 +415,12 @@ test("GET·POST 인증, HEAD 차단, 설정 누락 503, 동시 웹훅·크론 �
   assert.equal(await call("GET", { Authorization: "Bearer hook-fixture" }), 401);
   assert.equal(await call("HEAD", { Authorization: "Bearer cron-fixture" }), 405);
   assert.equal(calls, 0);
+  for (const [mode, expected] of [["off",200],["erp",503],["invalid",503]] as const) {
+    env.ERP_TAX_ISSUE_MODE = mode;
+    assert.equal(await call("GET", { Authorization: "Bearer cron-fixture" }), expected);
+    assert.equal(calls,0);
+  }
+  delete env.ERP_TAX_ISSUE_MODE;
   const cron = call("GET", { Authorization: "Bearer cron-fixture" });
   const webhook = call("POST", { "x-erp-secret": "hook-fixture" });
   assert.equal(calls, 1);

@@ -1,5 +1,6 @@
 import { and, arrayContains, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { listBills, billDetail, botBills } from "./bill-reads";
 import { sessions } from "../../shared/schema";
 import type { db as appDb } from "../db";
 import { erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
@@ -35,11 +36,14 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = ActivityEntry["entity"];
+type Entity = Exclude<ActivityEntry["entity"], "bill" | "approval">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
+  listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
+  billDetail(id: string): Promise<NonNullable<Awaited<ReturnType<typeof billDetail>>>>;
+  botBills(query: Parameters<typeof botBills>[1]): ReturnType<typeof botBills>;
   linkedStaff(slackUserId: string): Promise<ErpStaff | undefined>;
   getStaff(id: string): Promise<ErpStaff | undefined>;
   authenticate(login: string, password: string, ip: string | null): Promise<ErpStaff | undefined>;
@@ -173,6 +177,9 @@ const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {}
+  listBills(query: Parameters<typeof listBills>[1]) { return listBills(this.db,query); }
+  async billDetail(id: string) { return requireRow(await billDetail(this.db,id)); }
+  botBills(query: Parameters<typeof botBills>[1]) { return botBills(this.db,query); }
   async getStaff(id: string) { return (await this.db.select(publicStaff).from(erpStaff).where(eq(erpStaff.id, id)))[0]; }
   async linkedStaff(user: string) {
     return (await this.db.select(publicStaff).from(erpStaff).where(linkedStaffCondition(user)))[0];

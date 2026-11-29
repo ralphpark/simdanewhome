@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check } from "drizzle-orm/pg-core";
-import { activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
+import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
+import { billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
 const recordColumns = () => ({
@@ -42,7 +42,7 @@ export const erpSites = pgTable("erp_sites", {
   visitCycle: text("visit_cycle", { enum: visitCycles }), preContact: text("pre_contact"),
   accessNotes: text("access_notes"), careNotes: text("care_notes"),
   contactPerson: text("contact_person"), phone: text("phone"), sourceId: text("source_id").unique(),
-}, t => [index("erp_sites_client_idx").on(t.clientId)]).enableRLS();
+}, t => [index("erp_sites_client_idx").on(t.clientId), unique("erp_sites_id_client_unique").on(t.id, t.clientId)]).enableRLS();
 export const erpChannels = pgTable("erp_channels", {
   ...recordColumns(), site: text("site").notNull(), url: text("url"),
   purpose: text("purpose", { enum: channelPurposes }), platform: text("platform", { enum: channelPlatforms }),
@@ -89,3 +89,94 @@ export type BotClientSummary = {
 export type BotChannel = Pick<ErpChannel, "id" | "site" | "url" | "purpose" | "platform" | "pg" | "paymentMethods" | "fee" | "settlementCycle" | "settlementBank" | "settlementAccountAlias" | "refundMethod" | "pgSupport" | "pgAdminUrl" | "siteAdminUrl" | "memo" | "ownerStaffId">;
 export type BotList<T> = { items: T[]; hasMore: boolean };
 export type ErpErrorResponse = { message: string; fields?: Record<string, string> };
+
+const whole = (name: string) => bigint(name, { mode: "number" });
+export const erpBillNumberSeq = pgSequence("erp_bill_number_seq");
+export const erpBills = pgTable("erp_bills", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  sourceId: text("source_id").unique(), notionEditedAt: time("notion_edited_at"),
+  notionCustomerIds: uuid("notion_customer_ids").array(), notionStatus: text("notion_status"),
+  notionRequested: boolean("notion_requested"), notionInvoiced: boolean("notion_invoiced"), notionReference: text("notion_reference"),
+  title: text("title"), billNo: text("bill_no").unique().default(sql`'ERP-' || nextval('public.erp_bill_number_seq')`),
+  clientId: uuid("client_id").references(() => erpClients.id), siteId: uuid("site_id"),
+  itemName: text("item_name"), industry: text("industry"), supplyMonth: date("supply_month"), writtenOn: date("written_on"),
+  taxType: text("tax_type", { enum: taxTypes }), supplyAmount: whole("supply_amount"),
+  taxAmount: whole("tax_amount").generatedAlwaysAs(sql`CASE WHEN tax_type = 'TAXABLE' THEN (supply_amount + 5) / 10 END`),
+  totalAmount: whole("total_amount").generatedAlwaysAs(sql`CASE tax_type WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount + (supply_amount + 5) / 10 END`),
+  status: text("status", { enum: billStatuses }).notNull().default("draft"),
+  contentVersion: whole("content_version").notNull().default(1),
+  boltaReference: text("bolta_reference").unique(), boltaKey: text("bolta_key").unique(), ntsTransactionId: text("nts_transaction_id").unique(),
+  issueError: text("issue_error"), issuedAt: time("issued_at"), lastCheckedAt: time("last_checked_at"),
+  reviewedBy: uuid("reviewed_by").references(() => erpStaff.id), reviewedAt: time("reviewed_at"), reviewReason: text("review_reason"),
+  createdBy: uuid("created_by").references(() => erpStaff.id), creationKey: uuid("creation_key"), creationInput: jsonb("creation_input"),
+  createdAt: time("created_at").notNull().defaultNow(), updatedAt: time("updated_at").notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [
+  unique("erp_bill_creation_unique").on(t.createdBy, t.creationKey),
+  foreignKey({ columns: [t.siteId, t.clientId], foreignColumns: [erpSites.id, erpSites.clientId], name: "erp_bill_site_client_fk" }),
+  foreignKey({ columns: [t.id, t.boltaReference], foreignColumns: [erpBillIssueAttempts.billId, erpBillIssueAttempts.reference], name: "erp_bill_current_attempt_fk" }),
+  check("erp_bill_site_client", sql`site_id IS NULL OR client_id IS NOT NULL`),
+  check("erp_bill_amount", sql`supply_amount BETWEEN 1 AND 9007199254740991 AND total_amount <= 9007199254740991`),
+  check("erp_bill_month", sql`extract(day FROM supply_month) = 1`),
+  check("erp_bill_type", sql`tax_type IN ('TAXABLE','TAX_FREE') AND (tax_type <> 'TAX_FREE' OR tax_amount IS NULL)`),
+  check("erp_bill_status", sql`status IN ('draft','requested','approved','issuing','issued','failed','cancelled','review')`),
+  check("erp_bill_version", sql`content_version > 0`),
+  check("erp_bill_proof", sql`(status = 'issued') = (nts_transaction_id IS NOT NULL) AND (issued_at IS NULL OR status = 'issued')
+    AND (bolta_key IS NULL OR btrim(bolta_key) <> '') AND (nts_transaction_id IS NULL OR btrim(nts_transaction_id) <> '')`),
+  check("erp_bill_import_review", sql`status <> 'review' OR source_id IS NOT NULL`),
+  check("erp_bill_issue_ref", sql`status <> 'issuing' OR bolta_reference IS NOT NULL`),
+  check("erp_bill_request_fields", sql`status NOT IN ('requested','approved') OR (client_id IS NOT NULL AND supply_month IS NOT NULL
+    AND written_on IS NOT NULL AND tax_type IS NOT NULL AND supply_amount IS NOT NULL AND nullif(btrim(item_name),'') IS NOT NULL)`),
+  check("erp_bill_creation", sql`source_id IS NOT NULL OR (created_by IS NOT NULL AND creation_key IS NOT NULL
+    AND creation_input IS NOT NULL AND bill_no IS NOT NULL AND nullif(btrim(title),'') IS NOT NULL)`),
+  check("erp_bill_input_object", sql`jsonb_typeof(creation_input) = 'object'`),
+  check("erp_bill_error", sql`length(issue_error) <= 2000`),
+  index("erp_bills_queue_idx").on(t.status, t.lastCheckedAt.asc().nullsFirst(), t.updatedAt, t.id).where(sql`status IN ('approved','issuing')`),
+  index("erp_bills_date_idx").on(t.writtenOn.desc().nullsLast(), t.id),
+  index("erp_bills_client_date_idx").on(t.clientId, t.writtenOn.desc()),
+  index("erp_bills_issued_month_idx").on(t.clientId, t.supplyMonth).where(sql`status = 'issued'`),
+]).enableRLS();
+
+export const erpApprovals = pgTable("erp_approvals", {
+  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue"] }).notNull(),
+  billId: uuid("bill_id").notNull().references(() => erpBills.id),
+  requestedBy: uuid("requested_by").notNull().references(() => erpStaff.id), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
+  requestedAt: time("requested_at").notNull().defaultNow(), requestKey: uuid("request_key").notNull(),
+  targetVersion: whole("target_version").notNull(), snapshot: jsonb("snapshot").notNull(), snapshotTotal: whole("snapshot_total").notNull(),
+  state: text("state", { enum: approvalStates }).notNull(), decidedBy: uuid("decided_by").references(() => erpStaff.id),
+  decidedAt: time("decided_at"), decisionReason: text("decision_reason"), closedAt: time("closed_at"), closedReason: text("closed_reason"),
+  slackTeamId: text("slack_team_id"), slackDmChannel: text("slack_dm_channel"), slackDmTs: text("slack_dm_ts"),
+  slackRenderedState: text("slack_rendered_state"), slackReceiptTs: text("slack_receipt_ts"),
+}, t => [
+  unique("erp_approval_request_unique").on(t.requestedBy, t.requestKey), unique("erp_approval_target_unique").on(t.billId, t.id),
+  unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
+  uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
+  index("erp_approval_inbox_idx").on(t.assignedTo, t.state, t.requestedAt, t.id),
+  check("erp_approval_dm", sql`num_nonnulls(slack_team_id,slack_dm_channel,slack_dm_ts) IN (0,3)`),
+  check("erp_approval_request", sql`kind = 'tax_invoice_issue' AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
+  check("erp_approval_state", sql`state IN ('pending','approved','rejected','closed','consumed')`),
+  check("erp_approval_decision", sql`(decided_by IS NULL) = (decided_at IS NULL) AND (decided_by IS NULL OR decided_by = assigned_to)
+    AND (state NOT IN ('approved','rejected','consumed') OR decided_by IS NOT NULL) AND (state <> 'pending' OR decided_by IS NULL)`),
+  check("erp_approval_reason", sql`(state <> 'rejected' AND decided_by IS DISTINCT FROM requested_by) OR nullif(btrim(decision_reason),'') IS NOT NULL`),
+  check("erp_approval_close", sql`state <> 'closed' OR (closed_at IS NOT NULL AND nullif(btrim(closed_reason),'') IS NOT NULL)`),
+]).enableRLS();
+
+export const erpBillIssueAttempts = pgTable("erp_bill_issue_attempts", {
+  reference: text("reference").primaryKey(), billId: uuid("bill_id").notNull().references(() => erpBills.id),
+  approvalId: uuid("approval_id").unique(), origin: text("origin", { enum: ["erp", "notion"] }).notNull(),
+  environment: text("environment", { enum: ["test", "live"] }), startedAt: time("started_at").notNull(),
+  lastCheckedAt: time("last_checked_at"), state: text("state", { enum: ["pending", "completed", "failed", "review", "withdrawn"] }).notNull(),
+  issuanceKey: text("issuance_key").unique(), ntsTransactionId: text("nts_transaction_id").unique(),
+  failureReason: text("failure_reason"), endedAt: time("ended_at"),
+}, (t): PgTableExtraConfigValue[] => [
+  unique("erp_attempt_bill_ref_unique").on(t.billId, t.reference),
+  foreignKey({ columns: [t.billId, t.approvalId], foreignColumns: [erpApprovals.billId, erpApprovals.id], name: "erp_attempt_approval_fk" }),
+  uniqueIndex("erp_bill_attempt_one_open").on(t.billId).where(sql`state IN ('pending','review')`),
+  check("erp_attempt_reference", sql`btrim(reference) <> ''`),
+  check("erp_attempt_origin", sql`origin IN ('erp','notion') AND ((origin = 'erp') = (approval_id IS NOT NULL))
+    AND (origin <> 'erp' OR environment IS NOT NULL)`),
+  check("erp_attempt_env", sql`environment IN ('test','live')`),
+  check("erp_attempt_state", sql`state IN ('pending','completed','failed','review','withdrawn') AND (state <> 'withdrawn' OR origin = 'notion')
+    AND (state IN ('completed','failed','withdrawn')) = (ended_at IS NOT NULL) AND (state = 'completed') = (nts_transaction_id IS NOT NULL)`),
+  check("erp_attempt_error", sql`length(failure_reason) <= 2000`),
+]).enableRLS();
+export type ErpBill = typeof erpBills.$inferSelect;

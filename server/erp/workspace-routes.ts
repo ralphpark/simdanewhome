@@ -2,7 +2,8 @@ import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler } from "express";
 import { z } from "zod";
-import { activityEntities, staffRoles } from "../../shared/erp-options";
+import { billsQuery, botBillsQuery } from "./bill-reads";
+import { staffRoles } from "../../shared/erp-options";
 import { activityNoteInput, channelInput, channelPatch, clientInput, clientPatch, loginName, passwordInput, siteInput, sitePatch, slackUserId, staffNameInput, storedNote } from "../../shared/erp-validation";
 import { hashPassword, matchesBotToken, requireErp, requireOwner } from "./auth";
 import { channelsQuery, clientsQuery, ErpStoreError, type BusinessEntity, type ErpStore, type WriteActor } from "./store";
@@ -15,7 +16,7 @@ const staffInput = z.object({
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
-const activityQuery = z.object({ entity: z.enum(activityEntities), id: uuid }).strict();
+const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth"]), id: uuid }).strict();
 const noteInput = activityQuery.extend({
   entity: z.enum(["client", "site", "channel", "staff"]),
   note: activityNoteInput,
@@ -116,6 +117,11 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     }
     next();
   });
+  router.get("/bot/bills", handle(async (req, res) => {
+    const user = slackUserId.safeParse(req.get("X-ERP-Slack-User-Id"));
+    if (!user.success || !await store.linkedStaff(user.data)) throw new ErpStoreError(403, "연결된 활성 ERP 직원만 조회할 수 있습니다.");
+    res.json(await store.botBills(botBillsQuery.parse(req.query)));
+  }));
   router.get("/bot/clients", handle(async (req, res) => {
     const { q } = z.object({ q: z.string().trim().min(2).max(100) }).strict().parse(req.query);
     res.json(await store.botClients(q));
@@ -178,6 +184,8 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json({ staff, temporaryPassword });
   }));
 
+  router.get("/bills", handle(async (req, res) => res.json(await store.listBills(billsQuery.parse(req.query)))));
+  router.get("/bills/:id", handle(async (req, res) => res.json(await store.billDetail(uuid.parse(req.params.id)))));
   router.get("/clients", handle(async (req, res) => res.json(await store.listClients(clientsQuery.parse(req.query)))));
   router.get("/channels", handle(async (req, res) => res.json(await store.listChannels(channelsQuery.parse(req.query)))));
   router.get("/clients/:id", handle(async (req, res) => res.json(await store.clientDetail(uuid.parse(req.params.id)))));

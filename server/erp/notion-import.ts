@@ -4,13 +4,13 @@ import { z } from "zod";
 import { channelInput, clientInput, siteInput, type ChannelInput, type ClientInput, type SiteInput } from "../../shared/erp-validation";
 import type { ActivityChanges, ErpChannel, ErpClient, ErpSite } from "../../shared/erp-schema";
 import type { createNotionRequest } from "./notion-client";
-import { CUSTOMER, CUSTOMER_DATA_SOURCE_ID } from "./notion-schema";
+import { BILL, CUSTOMER, CUSTOMER_DATA_SOURCE_ID } from "./notion-schema";
 import { activityDiff } from "./store";
 
 const sourceUuid = z.string().uuid();
 const textParts = z.array(z.object({ plain_text: z.string() }));
 type Request = ReturnType<typeof createNotionRequest>;
-export type SourcePage = { id: string; properties: Record<string, unknown> };
+export type SourcePage = { id: string; last_edited_time?: string; properties: Record<string, unknown> };
 type Source = "client" | "channel";
 type Entity = Source | "site";
 
@@ -52,7 +52,7 @@ export async function discoverChannels(request: Request) {
   return Array.from(ids)[0];
 }
 
-export async function readSource(request: Request, sourceId: string, entity: Source) {
+export async function readSource(request: Request, sourceId: string, entity: Source | "bill") {
   if (!sourceUuid.safeParse(sourceId).success) throw new ImportProblem("데이터 소스 ID는 UUID여야 합니다.");
   // Property names come from the data source itself, even when it contains no pages.
   const sourcePath = `/data_sources/${sourceId}`;
@@ -60,13 +60,17 @@ export async function readSource(request: Request, sourceId: string, entity: Sou
   if (!response.ok) throw new ImportProblem(`노션 데이터 소스 속성 조회 실패 (HTTP ${response.status})`);
   const meta = z.object({ properties: z.record(z.unknown()) }).safeParse(await response.json());
   if (!meta.success) throw new ImportProblem("노션 데이터 소스 속성 목록을 읽을 수 없습니다.");
-  const issues = missingMappings(entity, sourceId, Object.keys(meta.data.properties));
+  const fieldNames = Object.keys(meta.data.properties);
+  const issues = entity === "bill" ? billMappingIssues(sourceId, meta.data.properties) : missingMappings(entity, sourceId, fieldNames);
   const pages = new Map<string, SourcePage>();
-  const schema = notionObject.extend({ properties: z.record(z.unknown()) });
+  const schema = notionObject.extend({ last_edited_time: z.string().datetime({ offset: true }).optional(), properties: z.record(z.unknown()) });
   for await (const item of notionList(request, `${sourcePath}/query`, {})) {
     const page = schema.safeParse(item);
     if (!page.success) throw new ImportProblem("노션 페이지 ID 또는 속성을 읽을 수 없습니다.");
-    if (!page.data.archived && !page.data.in_trash) pages.set(page.data.id, page.data);
+    if (page.data.archived || page.data.in_trash) continue;
+    const key = entity === "bill" ? page.data.id.toLowerCase() : page.data.id;
+    if (entity === "bill" && pages.has(key)) throw new ImportProblem(`청구 ${key} · 원본이 조회 중 중복되었습니다. 동결 상태에서 다시 조회해 주세요.`);
+    pages.set(key, page.data);
   }
   return { pages: Array.from(pages.values()), issues };
 }
@@ -124,7 +128,27 @@ function readValue(input: unknown, key: string): unknown {
   throw new Error("unsupported property");
 }
 
-export type ImportIssue = { entity: Entity; sourceId: string; field: string; reason: string };
+export type ImportIssue = { entity: Entity | "bill"; sourceId: string; field: string; reason: string };
+function billMappingIssues(sourceId: string, properties: Record<string, unknown>): ImportIssue[] {
+  const fields = Object.keys(properties);
+  const known: readonly string[] = Object.values(BILL);
+  const missing = known.filter(field => !fields.includes(field));
+  const extra = fields.filter(field => !known.includes(field));
+  const issues: ImportIssue[] = [...missing, ...extra].map(field => ({ entity: "bill", sourceId, field,
+    reason: missing.includes(field) ? "필수 원본 칸이 없습니다." : "추가 원본 칸의 대응을 확인해 주세요." }));
+  const types: Record<typeof BILL[keyof typeof BILL], string[]> = {
+    [BILL.title]: ["title"], [BILL.customer]: ["relation"], [BILL.item]: ["rich_text"], [BILL.supplyCost]: ["number"],
+    [BILL.date]: ["date"], [BILL.requested]: ["checkbox"], [BILL.status]: ["select","status"], [BILL.approval]: ["rich_text"],
+    [BILL.error]: ["rich_text"], [BILL.key]: ["rich_text"], [BILL.reference]: ["rich_text"], [BILL.industry]: ["select"],
+    [BILL.invoiced]: ["checkbox"], [BILL.number]: ["unique_id","number","formula","rich_text"],
+  };
+  for (const [field, allowed] of Object.entries(types)) {
+    if (!Object.hasOwn(properties, field)) continue;
+    const type = z.object({ type: z.string() }).safeParse(properties[field]);
+    if (!type.success || !allowed.includes(type.data.type)) issues.push({ entity: "bill", sourceId, field, reason: "원본 칸의 자료형을 확인해 주세요." });
+  }
+  return issues;
+}
 const normalize = (label: string) => label.replace(/\s+/g, "").toLowerCase();
 function missingMappings(entity: Source, sourceId: string, fieldNames: string[]): ImportIssue[] {
   const known = new Set(fieldNames.map(normalize));
@@ -207,6 +231,13 @@ export type Existing = { [K in Entity]: RowByEntity[K][] };
 
 // PostgreSQL supplies epoch microseconds as decimal strings, preserving its timestamp precision.
 export type ImportHistory = { entity: string; entityId: string | null; lastImport: string | null; lastEdit: string | null };
+export function importDecision(previous: object | undefined, data: object, protectedRow: boolean) {
+  if (!previous) return { action: "create" as const, changes: null };
+  if (protectedRow) return { action: "protected" as const, changes: null };
+  const changes = activityDiff(previous, data);
+  if (!Object.keys(changes).length) return { action: "unchanged" as const, changes: null };
+  return { action: "update" as const, changes };
+}
 export function planImport(groups: ImportGroup[], existing: Existing, history: ImportHistory[] = []) {
   const steps: ImportStep[] = [];
   const protectedRows = new Set(history.filter(row => row.lastEdit !== null
@@ -214,11 +245,7 @@ export function planImport(groups: ImportGroup[], existing: Existing, history: I
   const bySource = <T extends { sourceId: string | null }>(rows: T[]) => new Map(rows.map(row => [row.sourceId, row]));
   const clients = bySource(existing.client), sites = bySource(existing.site), channels = bySource(existing.channel);
   function decision(entity: Entity, previous: { id: string } | undefined, data: object) {
-    if (!previous) return { action: "create" as const, changes: null };
-    if (protectedRows.has(`${entity}:${previous.id}`)) return { action: "protected" as const, changes: null };
-    const changes = activityDiff(previous, data);
-    if (!Object.keys(changes).length) return { action: "unchanged" as const, changes: null };
-    return { action: "update" as const, changes };
+    return importDecision(previous, data, !!previous && protectedRows.has(`${entity}:${previous.id}`));
   }
   for (const group of groups) {
     const { sourceId } = group;

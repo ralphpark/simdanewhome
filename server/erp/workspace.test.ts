@@ -95,12 +95,12 @@ function fixtureStore(partial: Partial<ErpStore> = {}) {
   // Unexpected method calls fail the request instead of silently answering.
   return { async getStaff(id) { assert.equal(id, member.id); return member; }, ...partial } as ErpStore;
 }
-type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string };
+type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string; slackUser?: string };
 type Result = { status: number; body: any; headers: Record<string, string> };
-function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff }: Input): Promise<Result> {
+function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser }: Input): Promise<Result> {
   const url = new URL(path, "http://fixture.invalid");
   const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, ip: "127.0.0.1",
-    get: (key: string) => key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : undefined, is: (mime: string) => type === mime } as unknown as Request;
+    get: (key: string) => key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
     const res = { statusCode: 200, locals: {}, set(key: string, value: string) { headers[key] = value; return this; },
@@ -546,4 +546,75 @@ test("슬랙 메모는 저장 시 연결·활성·잠금을 재확인하고 같�
   const denied = recordingStore(() => []);
   await assert.rejects(denied.store.note("site", member.id, "메모", actor), { status: 403 });
   assert.ok(denied.calls.every(q => !q.sql.startsWith("insert")));
+});
+
+test("청구 웹·봇 경계는 세션 401, 봇 토큰 401, 미연결 403을 구별하며 연결 직원만 읽는다", async () => {
+  const { store } = recordingStore(() => []);
+  const router = createErpRouter(fixtureStore({
+    async linkedStaff(id) { return id === "U12345678" ? member : undefined; },
+    botBills: store.botBills.bind(store), listBills: store.listBills.bind(store), billDetail: store.billDetail.bind(store)
+  }), { ERP_BOT_TOKEN: "fixture" });
+  assert.equal((await request(router, { path: "/bills" })).status, 401);
+  assert.equal((await request(router, { path: "/bills", session: signedIn() })).status, 200);
+  assert.equal((await request(router, { path: "/bills/" + member.id, session: signedIn() })).status, 404);
+  const path = "/bot/bills", header = "Bearer fixture";
+  assert.equal((await request(router, { path })).status, 401);
+  assert.equal((await request(router, { path, header })).status, 403);
+  assert.equal((await request(router, { path, header, slackUser: "U00000000" })).status, 403);
+  assert.equal((await request(router, { path, header, slackUser: "U12345678" })).status, 200);
+  for (const query of ["limit=51", "from=2026-11-30&to=2026-11-01", "customer=", "snapshot=true"]) {
+    assert.equal((await request(router, { path: path + "?" + query, header, slackUser: "U12345678" })).status, 400);
+  }
+  assert.equal((await request(router, { path: "/bills", method: "POST", session: signedIn() })).status, 404);
+});
+
+test("청구 목록은 월·거래처·상태·검색을 SQL에서 적용하고 페이지와 묶음을 반환한다", async () => {
+  const row = [member.id, "ERP-1", "청구", null, null, "식물", null, null, null, 100, null, null, "review"];
+  const { store, calls } = recordingStore(() => [row, row]);
+  const result = await store.listBills({ q: "A%_", status: "review", month: "2026-11", clientId: member.id, group: "month", sort: "date_desc", page: 2, pageSize: 1 });
+  const [{ sql, params }] = calls;
+  for (const p of ["%A\\%\\_%", "2026-11-01", member.id, "review", 2, 1]) assert.ok(params.includes(p));
+  assert.match(sql, /interval '1 month'/);
+  assert.match(sql, /order by .*DESC NULLS LAST.*limit .*offset/i);
+  assert.equal(result.hasMore, true);
+  assert.deepEqual(result.groups, [{ key: null, label: "날짜 없음", ids: [member.id] }]);
+});
+test("봇 청구는 양 끝 날짜와 미발행·미결 필터를 먼저 적용하며 키·승인번호·스냅숏을 내보내지 않는다", async () => {
+  const row = ["ERP-1", ["거래처", null], "한 품목", 10005, "2026-11-30", "TAX_FREE", null, 10005, "draft", false];
+  const { store, calls } = recordingStore(() => [row, row]);
+  const result = await store.botBills({ customer: "거래", from: "2026-11-01", to: "2026-11-30", status: "미요청", workflowStatus: "draft", unissued: "true", limit: 1 });
+  const [{ sql, params }] = calls;
+  assert.match(sql, /lower\(replace\(client.source_id, '-', ''\)\) = replace\(r.source_id::text, '-', ''\)/);
+  assert.match(sql, /HAVING count\(\*\) = 1/);
+  assert.match(sql, /not exists.*erp_bill_issue_attempts/is);
+  assert.match(sql, /written_on" >=.*written_on" <=/s);
+  assert.match(sql, /nts_transaction_id" IS NOT NULL/);
+  assert.doesNotMatch(sql, /snapshot|bolta_key|issuance_key|bolta_reference/i);
+  for (const p of ["%거래%", "2026-11-01", "2026-11-30", "draft", "requested", "approved", "failed", "pending", "review", 2]) assert.ok(params.includes(p));
+  assert.deepEqual(result, {
+    hasMore: true, items: [{
+      billNo: "ERP-1", customerNames: ["거래처", null], itemName: "한 품목", supplyAmount: 10005,
+      writtenOn: "2026-11-30", taxType: "TAX_FREE", taxAmount: null, totalAmount: 10005, workflowStatus: "draft", hasApprovalNumber: false, status: "미요청"
+    }]
+  });
+});
+test("청구 상세는 같은 읽기 트랜잭션에서 현장·세 금액·최근 결재·현재 발행 시도만 가져온다", async () => {
+  const { store, calls } = recordingStore(sql => {
+    if (sql.includes('from "erp_bills"')) return [[member.id, "ERP-1", "정기 관리", member.id, "거래처", "관리",
+      "2026-11-30", "2026-11-01", "TAXABLE", "10005", "1001", "11006", "issued", ["거래처"], member.id, "본 현장", "정기 식물관리",
+      1, true, "발행 완료", true, "NTS-1", null, true, null, null]];
+    if (sql.includes('from "erp_approvals"')) return [[member.id, "consumed", member.id, "2026-11-28", member.id, member.id, "2026-11-29", "확인", null, null]];
+    if (sql.includes('from "erp_bill_issue_attempts"')) return [["completed", "erp", "2026-11-29", "2026-11-30"]];
+    return [];
+  });
+  const detail = await store.billDetail(member.id);
+  assert.equal(detail.clientName, "거래처");
+  assert.equal(detail.siteName, "본 현장");
+  assert.deepEqual([detail.supplyAmount, detail.taxAmount, detail.totalAmount], [10005, 1001, 11006]);
+  assert.equal(detail.latestApproval?.state, "consumed");
+  assert.equal(detail.currentAttempt?.state, "completed");
+  assert.match(calls[0].sql, /repeatable read.*read only/);
+  assert.match(calls.find(c => c.sql.includes('from "erp_approvals"'))!.sql, /order by .*desc.*limit/i);
+  assert.match(calls.find(c => c.sql.includes('from "erp_bill_issue_attempts"'))!.sql, /"bolta_reference" = "erp_bill_issue_attempts"."reference"/);
+  assert.equal(calls.at(-1)?.sql, "commit");
 });

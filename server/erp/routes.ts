@@ -23,6 +23,12 @@ export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, e
     if (!matches(secret, env.ERP_SYNC_SECRET) && !matches(bearer, env.CRON_SECRET)) {
       return res.status(401).json({ message: "ERP 동기화 인증이 필요합니다." });
     }
+    // Keep the legacy cron active until the explicit cutover. Unknown settings fail closed.
+    const mode = env.ERP_TAX_ISSUE_MODE ?? "notion";
+    if (mode !== "notion") {
+      if (mode === "off") return res.json({ mode, message: "계산서 발행이 꺼져 있습니다." });
+      return res.status(503).json({ message: mode === "erp" ? "ERP 발행 전환 전입니다." : "계산서 발행 설정을 확인해 주세요." });
+    }
     try {
       running ??= sync().finally(() => { running = undefined; });
       return res.json(await running);

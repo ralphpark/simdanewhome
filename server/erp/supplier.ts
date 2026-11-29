@@ -18,7 +18,11 @@ const supplier = {
   manager: { email: "simgokr@gmail.com", name: "이주연", telephone: null },
 };
 
+export function isSupplierIndustry(value: string): boolean {
+  return Object.hasOwn(SUPPLIER_INDUSTRIES, value);
+}
+
 export function supplierForIndustry(industry: string | null) {
-  const selection = industry && Object.hasOwn(SUPPLIER_INDUSTRIES, industry) ? industry : "정기 식물관리";
+  const selection = industry && isSupplierIndustry(industry) ? industry : "정기 식물관리";
   return { ...supplier, ...SUPPLIER_INDUSTRIES[selection] };
 }

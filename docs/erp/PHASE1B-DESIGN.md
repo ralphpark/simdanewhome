@@ -173,12 +173,15 @@
 
 원본 relation이 완전하게 읽혔지만 0/여러 개이거나 연결 대상이 없으면 원래 ID 목록을 남기고 `client_id=NULL`로 가져올 수 있다. 과거 종결·미결 발행 건의 상태는 위 표를 따른다. 미발송 건은 청구 상세에서 거래처를 확정하기 전까지 승인 요청을 막는다. 누락된 발행 시각·금액·거래처는 숫자 0이나 임의 값으로 채우지 않는다. 확인 필요 건에서 명백한 미발행을 수동 판정할 때는 원본 체크를 덮어쓰지 않고 대표·시각·증빙 사유를 따로 남긴다. 식별자 없는 모순 건의 증빙 양식, 과거 test/live 구분은 운영 확인 필요다.
 
+ERP에서 편집·결재·검토하지 않은 review 건은 정정한 노션 원본에 발행 증거가 없으면 초안 또는 실패로 다시 이관한다. 이때 기존 노션 시도는 원래 참조·키를 보존하고 `withdrawn`(원본 정정)으로 종료한다.
+
 과세유형·공급월은 노션 14개 칸에 없다. 과거 발행 본문/기록으로 TAXABLE 또는 TAX_FREE가 확인된 건만 유형을 채운다. 미확인 이관 건은 유형·세액·합계 미상, 공급가액은 원본대로 표시하고, 미발송 초안은 직원이 유형을 정해야 승인 요청할 수 있다. 공급월은 확인 가능한 원본 증빙으로 채우고 일괄 추정하지 않는다. 확인 전에도 기발행 건의 승인번호·원본 키·종결 효력은 유지한다.
 
 ### 실행 순서
 
 1. **미리보기.** 청구 전용 `--dry-run`으로 모든 활성 페이지와 원본 칸·타입을 읽는다. 14개 밖의 칸, 충돌한 승인번호·키·참조·청구번호, 미연결 거래처, 월/상태별 공급가액·미상 건수를 집계한다. repeatable read·read only로 생성/수정/동일/보호/오류 건수를 비교한다. 로그에는 원문 대신 페이지 ID·칸·사유만 남긴다.
 2. **동결 이관.** ERP 즉시 발행·크론·재시도 스위치 off, ERP 업무 쓰기 잠금. 노션 편집과 구 크론 예약/수동 발행 경로를 정지하고 진행 중 호출이 끝난 것을 확인한다. 이전 배포 URL·웹훅도 차단한다. 이 상태에서 최종 원본을 다시 읽어 advisory lock·행 잠금 아래 upsert하고 치명적 오류면 전체 롤백한다. 마지막 이관 이후 ERP 편집·결정·시도한 행은 보호한다. 원본 ID/승인번호 집합, 월·유형·상태별 건수/금액(미상 별도), 키·참조·미결 건을 대사하고 대표가 표본과 예외 처리 계획을 확인한다.
+   최종 이관 전에 Vercel의 운영 배포에서 `ERP_TAX_ISSUE_MODE=off`를 확인한다. 로컬 이관 스크립트는 운영 스위치를 볼 수 없다.
 3. **전환.** 발행 주체 설정은 notion·off·erp 중 하나다. 마지막 대사 후 노션을 읽기 전용으로 보관하고 ERP 쓰기·승인 즉시 발행과 09시 복구 경로를 연다. 구 크론 발행 0건, ERP 첫 실제 승인 1건의 참조·국세청 번호·확인 시각, 재실행 시 추가 POST 0건을 확인한다. 구 청구 봇 조회는 닫고 7장 ④에서 ERP 조회를 연다.
 
 **되돌리기.** ERP의 즉시 발행·크론·수동 재시도와 쓰기를 모두 동결하고 이미 선점한 호출의 종료를 확인한다. ERP 전용 청구와 모든 시도·키·승인번호를 원장·볼타에서 대조한다. 완료·접수 불명 건을 구 후보에서 제외할 수 있을 때만 노션 복귀를 검토한다. 구 크론에 승인이 없으므로 복귀 후에도 새 발송 후보를 대표가 명시 승인하고 범위를 제한할 수 있을 때만 발행을 재개한다. 두 원본의 증거가 맞지 않으면 모두 off. 새 초안·결재·시도 이력은 보존한다.
@@ -389,7 +392,7 @@ CREATE TABLE public.erp_bill_issue_attempts (
   environment text CHECK (environment IN ('test','live')),
   started_at timestamptz NOT NULL,  -- 구형 이관 건은 유예 시작 기준
   last_checked_at timestamptz,
-  state text NOT NULL CHECK (state IN ('pending','completed','failed','review')),
+  state text NOT NULL CHECK (state IN ('pending','completed','failed','review','withdrawn') AND (state <> 'withdrawn' OR origin = 'notion')),
   issuance_key text UNIQUE,
   nts_transaction_id text UNIQUE,
   failure_reason text CHECK (length(failure_reason) <= 2000),
@@ -397,7 +400,7 @@ CREATE TABLE public.erp_bill_issue_attempts (
   FOREIGN KEY (bill_id, approval_id) REFERENCES public.erp_approvals(bill_id, id),
   CHECK ((origin = 'erp') = (approval_id IS NOT NULL)),
   CHECK (origin <> 'erp' OR environment IS NOT NULL),
-  CHECK ((state IN ('completed','failed')) = (ended_at IS NOT NULL)),
+  CHECK ((state IN ('completed','failed','withdrawn')) = (ended_at IS NOT NULL)),
   CHECK ((state = 'completed') = (nts_transaction_id IS NOT NULL)),
   UNIQUE (bill_id, reference)
 );
@@ -424,7 +427,7 @@ REVOKE ALL ON SEQUENCE public.erp_bill_number_seq FROM PUBLIC, anon, authenticat
 COMMIT;
 ```
 
-소유자는 생성 시 `current_user=simda_app`로 확정한다. 익명용 정책을 만들지 않고 1A와 같이 서버 소유자 경로를 쓴다. 이관 트랜잭션은 청구 → 추적 가능한 기존 시도 → 현재 참조 연결 순서로 삽입한다. 참조 없는 과거 완료 건에는 가짜 시도를 만들지 않는다. 이관 시도 행의 `ended_at`은 종결 증거를 기록한 시각이며 실제 발행 시각은 `erp_bills.issued_at`에서 따로 관리한다. 참조 미상의 구형 키는 먼저 상세 조회로 확인하고, 원래 참조나 구형 규칙의 근거를 모르는 경우 review에서 처리한다. 신규 번호 접두어가 원본에 있으면 전환 전에 예약 구간/시작값을 조정하고 기존 번호와의 충돌을 막는다.
+소유자는 생성 시 `current_user=simda_app`로 확정한다. 익명용 정책을 만들지 않고 1A와 같이 서버 소유자 경로를 쓴다. 이관 트랜잭션은 청구 → 추적 가능한 기존 시도 → 현재 참조 연결 순서로 삽입한다. 참조 없는 과거 완료 건에는 가짜 시도를 만들지 않는다. 이관 시도 행의 `ended_at`은 종결 증거를 기록한 시각이며 실제 발행 시각은 `erp_bills.issued_at`에서 따로 관리한다. 참조 미상의 구형 키는 먼저 상세 조회로 확인하고, 원래 참조나 구형 규칙의 근거를 모르는 경우 review에서 처리한다. 원본에 ERP-숫자가 있으면 미리보기에서 다음 번호를 표시한다. 동결 이관 마지막에 원본·ERP의 최대 번호 다음으로 시퀀스를 맞추며 이미 더 앞선 시퀀스는 유지한다.
 
 **운영 반영 확인용 조회**(설계 단계 미실행). 아래 세 표 모두 owner=simda_app, relrowsecurity=true, 익명/로그인 클라이언트의 유효 권한 행 0, 새 정책 0개여야 한다. 시퀀스의 주인·권한도 확인한다. 운영 적용 시 트랜잭션 안에서 먼저 검사해 불일치면 커밋을 중단하고, 커밋 후 새 연결에서 다시 확인한다.
 
