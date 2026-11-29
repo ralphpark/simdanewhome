@@ -1,0 +1,225 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import type { BotChannel, BotClient } from "../../shared/erp-schema";
+import { createNotionRequest } from "../erp/notion-client";
+import { BILL, BILLING_DATA_SOURCE_ID, CUSTOMER, CUSTOMER_DATA_SOURCE_ID, STATUS } from "../erp/notion-schema";
+
+const statuses = [STATUS.ready, STATUS.pending, STATUS.complete, STATUS.failed] as const;
+function customerName(min: number) {
+  return z.string().trim().refine(value => {
+    const length = Array.from(value).length;
+    return length >= min && length <= 100;
+  });
+}
+const customersInput = z.object({ name: customerName(2) }).strict();
+const channelsInput = z.object({}).strict();
+const billsInput = z.object({
+  status: z.enum(statuses).optional(),
+  customer: customerName(1).optional(),
+  from: z.string().date().optional(),
+  to: z.string().date().optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+}).strict().refine(({ from, to }) => !from || !to || from <= to);
+
+export const tools: Anthropic.Tool[] = [
+  { name: "find_bills", description: "노션 청구 조회. from/to는 계산서 발행일 양 끝을 포함한다. 거래처명 배열의 null은 이름을 확인하지 못한 관계다.",
+    input_schema: { type: "object", additionalProperties: false, properties: {
+      status: { type: "string", enum: statuses },
+      customer: { type: "string", minLength: 1, maxLength: 100, description: "거래처명의 일부" },
+      from: { type: "string", format: "date" }, to: { type: "string", format: "date" },
+      limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
+    } } },
+  { name: "find_customers", description: "거래처명의 일부로 거래처를 최대 20곳 조회한다.",
+    input_schema: { type: "object", properties: { name: { type: "string", minLength: 2, maxLength: 100 } },
+      required: ["name"], additionalProperties: false } },
+  { name: "find_channels", description: "ERP에서 사이트별 용도·결제사·정산·환불 방법을 조회한다.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false } },
+];
+
+class ToolError extends Error {}
+
+export function parseToolInput(name: string, input: unknown) {
+  if (name === "find_customers") {
+    const parsed = customersInput.safeParse(input);
+    if (parsed.success) return { name, args: parsed.data } as const;
+    throw new ToolError("거래처명 name은 2~100자 문자열이어야 합니다.");
+  }
+  if (name === "find_channels") {
+    const parsed = channelsInput.safeParse(input);
+    if (parsed.success) return { name, args: parsed.data } as const;
+    throw new ToolError("채널 조회에는 조건을 입력하지 않습니다.");
+  }
+  if (name === "find_bills") {
+    const parsed = billsInput.safeParse(input);
+    if (parsed.success) return { name, args: parsed.data } as const;
+    throw new ToolError("청구 조회 조건을 확인하세요. 상태는 지정된 값, 거래처명은 1~100자, 날짜는 YYYY-MM-DD 순서 범위, limit은 1~50 정수입니다.");
+  }
+  throw new ToolError("지원하지 않는 도구입니다.");
+}
+
+type Text = { plain_text: string }[];
+type Property = {
+  title?: Text; rich_text?: Text; unique_id?: { prefix: string | null; number: number };
+  formula?: { string?: string | null; number?: number | null }; relation?: { id: string }[];
+  number?: number | null; date?: { start: string } | null; select?: { name: string } | null; email?: string | null;
+};
+type Page = { id: string; properties: Record<string, Property>; archived?: boolean; in_trash?: boolean };
+type PageList = { results: Page[]; has_more: boolean; next_cursor: string | null };
+const active = (page: Page) => !page.archived && !page.in_trash;
+const textValue = (parts?: Text) => parts?.map(part => part.plain_text).join("").trim() || null;
+const relations = (page: Page) => page.properties[BILL.customer]?.relation ?? [];
+
+type TextLabels<T> = { [K in keyof T]: string };
+const customerLabels = {
+  name: "거래처명", legalName: "상호", businessNumber: "사업자번호", representative: "대표자명",
+  businessType: "업태", businessItem: "종목", invoiceEmail: "계산서 이메일",
+} satisfies TextLabels<BotClient>;
+const channelLabels = {
+  site: "사이트", url: "주소", purpose: "용도", platform: "운영 플랫폼", pg: "결제사",
+  paymentMethods: "결제 수단", fee: "수수료", settlementCycle: "정산 주기", settlementBank: "정산 은행",
+  settlementAccountAlias: "정산 계좌 별칭", refundMethod: "환불 방법", pgSupport: "결제사 고객센터",
+  pgAdminUrl: "결제사 관리자", siteAdminUrl: "사이트 관리자",
+} satisfies TextLabels<BotChannel>;
+
+// Project only the fields the assistant may see, including when the API adds new fields.
+function toolRows(payload: unknown, labels: Record<string, string>) {
+  const data = z.object({ items: z.array(z.record(z.unknown())), hasMore: z.boolean() }).parse(payload);
+  return {
+    rows: data.items.map(item => Object.fromEntries(Object.entries(labels).map(([key, label]) => {
+      const value = item[key];
+      if (value !== null && typeof value !== "string") throw new ToolError("ERP 응답 형식을 확인해 주세요.");
+      if (key === "businessNumber" && typeof value === "string") {
+        return [label, value.replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3")];
+      }
+      return [label, value];
+    }))),
+    hasMore: data.hasMore,
+  };
+}
+
+export function billRow(page: Page, names: ReadonlyMap<string, string | null>) {
+  const p = page.properties;
+  const number = p[BILL.number];
+  const unique = number?.unique_id;
+  const billNumber = unique ? [unique.prefix, unique.number].filter(value => value != null && value !== "").join("-")
+    : number?.number ?? number?.formula?.string ?? number?.formula?.number ?? textValue(number?.rich_text);
+  return { "청구 번호": billNumber, 거래처명: relations(page).map(({ id }) => names.get(id) ?? null),
+    품목: textValue(p[BILL.item]?.rich_text), 공급가액: p[BILL.supplyCost]?.number ?? null,
+    "계산서 발행일": p[BILL.date]?.date?.start?.slice(0, 10) ?? null,
+    "발행 상태": p[BILL.status]?.select?.name ?? null, "승인번호 있음": Boolean(textValue(p[BILL.approval]?.rich_text)) };
+}
+
+export function createToolExecutor(token: string, fetchImpl: typeof fetch = fetch,
+  erp?: { baseUrl: string; token?: string }) {
+  const request = createNotionRequest(token, fetchImpl);
+
+  async function* query(source: string, filter: unknown, pageSize: number,
+    sorts?: { property: string; direction: "ascending" | "descending" }[]) {
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    do {
+      const response = await request("POST", `/data_sources/${source}/query`, {
+        filter, sorts, page_size: pageSize, ...(cursor && { start_cursor: cursor }),
+      });
+      if (!response.ok) throw new ToolError(`노션 목록 조회 실패 (HTTP ${response.status})`);
+      const page: PageList = await response.json();
+      yield page.results.filter(active);
+      if (!page.has_more) break;
+      cursor = page.next_cursor;
+      if (!cursor || seen.has(cursor)) throw new ToolError("노션 조회 커서 오류");
+      seen.add(cursor);
+    } while (cursor);
+  }
+  const namedCustomers = (name: string, size: number) =>
+    query(CUSTOMER_DATA_SOURCE_ID, { property: CUSTOMER.title, title: { contains: name } }, size);
+
+  async function readErp(entity: "clients" | "channels", name?: string) {
+    const erpToken = erp ? erp.token : process.env.ERP_BOT_TOKEN;
+    if (!erpToken?.trim()) throw new ToolError("ERP_BOT_TOKEN 설정이 필요합니다.");
+    const url = new URL(`/api/erp/bot/${entity}`, erp?.baseUrl || process.env.ERP_BASE_URL || "https://simda.kr");
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
+      throw new ToolError("ERP_BASE_URL은 HTTPS 주소여야 합니다.");
+    }
+    if (name) url.searchParams.set("q", name);
+    const response = await fetchImpl(url, {
+      method: "GET", headers: { Authorization: `Bearer ${erpToken}` },
+      redirect: "error", signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new ToolError(`ERP 조회 실패 (HTTP ${response.status})`);
+    if (entity === "clients") {
+      const { rows, hasMore } = toolRows(await response.json(), customerLabels);
+      return { 거래처: rows, 추가결과: hasMore };
+    }
+    const { rows, hasMore } = toolRows(await response.json(), channelLabels);
+    return { 채널: rows, 추가결과: hasMore };
+  }
+
+  async function findBills(args: z.infer<typeof billsInput>) {
+    const conditions: object[] = [];
+    if (args.status) conditions.push({ property: BILL.status, select: { equals: args.status } });
+    if (args.from) conditions.push({ property: BILL.date, date: { on_or_after: args.from } });
+    if (args.to) conditions.push({ property: BILL.date, date: { on_or_before: args.to } });
+    const bills = new Map<string, Page>();
+    // 거래처명으로 먼저 관계 ID를 찾아 청구 쿼리에 적용한다. limit 밖의 청구도 검색 대상이다.
+    async function collect(customerIds?: string[]) {
+      const filters = [...conditions];
+      if (customerIds) filters.push({ or: customerIds.map(id => ({ property: BILL.customer, relation: { contains: id } })) });
+      const filter = filters.length > 1 ? { and: filters } : filters[0];
+      const batch = new Set<string>();
+      for await (const page of query(BILLING_DATA_SOURCE_ID, filter, args.limit, [{ property: BILL.date, direction: "descending" }])) {
+        for (const row of page) {
+          bills.set(row.id, row);
+          batch.add(row.id);
+          if (batch.size > args.limit) return;
+        }
+      }
+    }
+    const names = new Map<string, string | null>();
+    if (args.customer) {
+      for await (const matches of namedCustomers(args.customer, 50)) {
+        if (!matches.length) continue;
+        for (const row of matches) names.set(row.id, textValue(row.properties[CUSTOMER.title]?.title));
+        await collect(matches.map(row => row.id));
+      }
+    } else {
+      await collect();
+    }
+
+    // 거래처가 여러 페이지에 걸치면 각 청구 쿼리의 최신 결과를 합친 뒤 한도를 적용한다.
+    const issuedAt = (row: Page) => {
+      const start = row.properties[BILL.date]?.date?.start;
+      return start ? Date.parse(start) : -Infinity;
+    };
+    const selected = Array.from(bills.values()).sort((a, b) => issuedAt(b) - issuedAt(a)).slice(0, args.limit);
+    let reads = 0;
+    for (const bill of selected) {
+      for (const { id } of relations(bill)) {
+        if (names.has(id) || reads >= 20) continue;
+        reads++;
+        const response = await request("GET", `/pages/${encodeURIComponent(id)}`);
+        if (!response.ok && response.status !== 404) throw new ToolError(`노션 거래처 조회 실패 (HTTP ${response.status})`);
+        const page: Page | null = response.ok ? await response.json() : null;
+        names.set(id, page && active(page) ? textValue(page.properties[CUSTOMER.title]?.title) : null);
+      }
+    }
+    return { 청구: selected.map(row => billRow(row, names)), 추가결과: bills.size > args.limit };
+  }
+
+  return async (tool: Pick<Anthropic.ToolUseBlock, "id" | "name" | "input">): Promise<Anthropic.ToolResultBlockParam> => {
+    const result = { type: "tool_result" as const, tool_use_id: tool.id };
+    try {
+      const parsed = parseToolInput(tool.name, tool.input);
+      let rows;
+      switch (parsed.name) {
+        case "find_bills": rows = await findBills(parsed.args); break;
+        case "find_customers": rows = await readErp("clients", parsed.args.name); break;
+        case "find_channels": rows = await readErp("channels"); break;
+      }
+      return { ...result, content: JSON.stringify(rows) };
+    } catch (error) {
+      // 임의의 응답 본문이나 fetch 예외에는 비밀값이 있을 수 있다.
+      const fallback = tool.name === "find_bills" ? "노션 조회에 실패했습니다." : "ERP 조회에 실패했습니다.";
+      return { ...result, is_error: true, content: error instanceof ToolError ? error.message : fallback };
+    }
+  };
+}

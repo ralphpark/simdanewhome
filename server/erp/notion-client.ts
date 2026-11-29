@@ -95,8 +95,8 @@ const candidateFilter = {
   ],
 };
 
-export function createNotionClient(token: string, fetchImpl: typeof fetch = fetch): InvoiceStore {
-  async function request(method: string, path: string, body?: unknown): Promise<Response> {
+export function createNotionRequest(token: string, fetchImpl: typeof fetch = fetch) {
+  return async function request(method: string, path: string, body?: unknown): Promise<Response> {
     const init = {
       method,
       headers: {
@@ -115,8 +115,11 @@ export function createNotionClient(token: string, fetchImpl: typeof fetch = fetc
       if (!Number.isFinite(seconds) || seconds > 5) return response;
       await delay(Math.max(1, seconds) * 1000);
     }
-  }
+  };
+}
 
+export function createNotionClient(token: string, fetchImpl: typeof fetch = fetch): InvoiceStore {
+  const request = createNotionRequest(token, fetchImpl);
   async function getPage(id: string): Promise<Page | null> {
     const response = await request("GET", `/pages/${encodeURIComponent(id)}`);
     if (response.status === 404) return null;
