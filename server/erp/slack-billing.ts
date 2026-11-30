@@ -1,3 +1,5 @@
+import { type WithdrawalSnapshot, stateText } from "../../shared/erp-payple";
+import { paypleWithdrawals as w } from "../../shared/erp-payple-schema";
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -77,7 +79,7 @@ export function checkDm(row: Approval, click: SlackInteraction) {
   if (row.targetVersion !== click.expectedVersion) throw conflict();
 }
 
-const versionKey = sql<string>`concat_ws('/', ${a.state}, ${b.status}, ${b.contentVersion})`;
+const versionKey = sql<string>`concat_ws('/', ${a.state}, ${b.status}, ${b.contentVersion}, ${w.version}, ${w.recordedAt})`;
 const available = sql<boolean>`${s.active} and ${s.archivedAt} is null
   and (${s.lockedUntil} is null or ${s.lockedUntil} <= now()) and ${s.slackUserId} is not null`;
 const eligible = sql<boolean>`(${available}) and ${s.role} = 'owner'`;
@@ -91,7 +93,7 @@ export const deliveryInput = z.discriminatedUnion("action", [
 export class ApprovalDelivery {
   constructor(private db: BillingDb) {}
   async queue(after?: string) {
-    const rows = await this.db.select({ id: a.id }).from(a).innerJoin(b, eq(b.id, a.billId)).innerJoin(
+    const rows = await this.db.select({ id: a.id }).from(a).leftJoin(b, eq(b.id, a.billId)).leftJoin(w, eq(w.id,a.withdrawalId)).innerJoin(
       s,
       eq(s.id, a.assignedTo),
     )
@@ -101,7 +103,7 @@ export class ApprovalDelivery {
         (${a.slackDmTs} is null and ${a.state} = 'pending' and (${eligible})) or
         (${a.slackDmTs} is not null and (${a.slackRenderedState} is distinct from ${versionKey}
            or ${a.slackRecipientId} is distinct from ${s.slackUserId} or not (${eligible}))) or
-        (${a.decidedAt} is not null and ${a.state} <> 'rejected' and ${a.slackReceiptTs} is null and (${available})))`,
+        (${a.decidedAt} is not null and ${a.state} <> 'rejected' and ${a.slackReceiptTs} is null and (${available}) and (${a.kind}='tax_invoice_issue' or (${eligible}))))`,
       ))
       .orderBy(asc(a.id)).limit(51);
     return { ids: rows.slice(0, 50).map((r) => r.id), after: rows.length > 50 ? rows[49].id : null };
@@ -111,18 +113,19 @@ export class ApprovalDelivery {
       approval: a,
       billNo: b.billNo,
       billStatus: b.status,
-      version: b.contentVersion,
+      version: b.contentVersion, withdrawalVersion:w.version, recorded:w.recordedAt,
       owner: s.name,
       user: s.slackUserId,
       eligible,
       available,
       key: versionKey,
       requester: sql<string>`(select staff.name from erp_staff staff where staff.id = ${a.requestedBy})`,
-    }).from(a).innerJoin(b, eq(b.id, a.billId)).innerJoin(s, eq(s.id, a.assignedTo)).where(eq(a.id, id));
+    }).from(a).leftJoin(b, eq(b.id, a.billId)).leftJoin(w, eq(w.id,a.withdrawalId)).innerJoin(s, eq(s.id, a.assignedTo)).where(eq(a.id, id));
     if (!row) throw missing();
     const r = row.approval;
-    const pending = r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
-    const state = r.state === "rejected"
+    const withdrawal=r.kind==="payple_withdrawal" ? r.snapshot as WithdrawalSnapshot : null;
+    const pending = withdrawal ? r.state==="pending" && row.withdrawalVersion===r.targetVersion : r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
+    const state = withdrawal ? (row.recorded && r.state==="consumed" ? "완료 증빙 기록" : stateText[r.state]) : r.state === "rejected"
       ? "반려"
       : r.state === "closed"
       ? (r.closedReason?.includes("철회") ? "철회" : r.closedReason?.includes("취소") ? "취소" : "내용 변경됨")
@@ -136,11 +139,12 @@ export class ApprovalDelivery {
       state,
       billNo: row.billNo,
       self: r.requestedBy === r.assignedTo,
-      summary: snapshotSummary(r.snapshot as Snapshot),
+      summary: withdrawal ? null : snapshotSummary(r.snapshot as Snapshot),
+      ...(withdrawal && {withdrawal}),
       requester: row.requester,
       owner: row.owner,
       user: row.eligible ? row.user : null,
-      receiptUser: row.available && r.decidedBy === r.assignedTo ? row.user : null,
+      receiptUser: (withdrawal ? row.eligible : row.available) && r.decidedBy === r.assignedTo ? row.user : null,
       location: r.slackDmTs
         ? { team: r.slackTeamId!, channel: r.slackDmChannel!, ts: r.slackDmTs, user: r.slackRecipientId }
         : null,
@@ -149,16 +153,16 @@ export class ApprovalDelivery {
       receiptNeeded: !!r.decidedAt && r.state !== "rejected" && !r.slackReceiptTs,
       decidedAt: r.decidedAt,
       via: r.decisionVia === "slack" ? "슬랙" : "웹",
-      issueStatus: row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus],
+      issueStatus: withdrawal ? state : row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus!],
     };
   }
   async record(id: string, input: z.infer<typeof deliveryInput>) {
     await this.db.transaction(async (tx) => {
       if (input.action === "bind" || input.action === "receipt") {
-        const [initial] = await tx.select({ staffId: a.assignedTo }).from(a).where(eq(a.id, id));
+        const [initial] = await tx.select({ staffId: a.assignedTo, kind:a.kind }).from(a).where(eq(a.id, id));
         if (!initial) throw missing();
         // 직원 변경·결정 트랜잭션과 같은 순서로 직원 → 결재를 잠근다.
-        await actor(tx, initial.staffId, input.action === "bind", input.user);
+        await actor(tx, initial.staffId, input.action === "bind" || initial.kind==="payple_withdrawal", input.user);
       }
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (!row) throw missing();

@@ -3,7 +3,8 @@ import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { billAmounts, lineAmounts } from "../../../shared/erp-billing";
 import {
-  erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,
+  erpBankReviews,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,
+  paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,
   erpActivity,
   erpApprovals,
   erpBillIssueAttempts,
@@ -18,7 +19,7 @@ import type { BillingDb } from "../billing-records";
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
+const tables = [erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -52,6 +53,10 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
     }
     if (text.startsWith("(") && text.endsWith(")")) return check(text.slice(1, -1));
     if (text === "false") return false;
+    const success = text.match(/^(\S+)->>'ok'='true'$/);
+    if (success) return value(success[1])?.ok === true;
+    const present = text.match(/^(\S+) is not null$/);
+    if (present) return value(present[1]) != null;
     let m = text.match(/^(\S+) is null$/);
     if (m) return value(m[1]) == null;
     m = text.match(/^(\S+) in \((.+)\)$/);
@@ -79,6 +84,8 @@ export function fixtureDatabase() {
         changes: Row = {},
         returns = fields,
         max = Infinity;
+      let batchRows: Row[] | undefined;
+      let paypleOrder: {key:string; desc:boolean}[]=[];
       const joins: { table: Table; on: SQL }[] = [];
       const query = {
         from(t: Table) {
@@ -97,14 +104,21 @@ export function fixtureDatabase() {
           changes = r;
           return query;
         },
-        values(r: Row) {
-          changes = r;
+        values(r: Row | Row[]) {
+          if (Array.isArray(r)) batchRows = r;
+          else changes = r;
           return query;
         },
         for() {
           return query;
         },
-        orderBy() {
+        orderBy(...columns: unknown[]) {
+          if (table===paypleChecks) paypleOrder=columns.map(col=>{
+            if (!(col instanceof SQL)) throw Error("테스트 정렬 칸을 확인해 주세요.");
+            const expr=dialect.sqlToQuery(col).sql;
+            const key=expr.replace(qualified,(_,t,c)=>names.get(t+"."+c)!).split(" ")[0];
+            return {key,desc:expr.endsWith(" desc")};
+          });
           return query;
         },
         limit(n: number) {
@@ -130,17 +144,27 @@ export function fixtureDatabase() {
                 all[jt].map((r) => ({ ...c, [jt]: r })).filter((c) => predicate(join.on, c)),
               );
             }
-            contexts = contexts.filter((c) => predicate(condition, c)).slice(0, max);
+            contexts = contexts.filter((c) => predicate(condition, c));
+            if (paypleOrder.length) contexts.sort((a,b)=>{
+              for(const {key,desc} of paypleOrder) {
+                const cmp=String(a[tab][key]).localeCompare(String(b[tab][key]));
+                if(cmp) return desc?-cmp:cmp;
+              }
+              return 0;
+            });
+            contexts=contexts.slice(0,max);
             if (kind === "insert") {
               const defaults = Object.fromEntries(Object.keys(getTableColumns(table)).map((k) => [k, null]));
-              const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...changes };
-              if (table === erpBills)
-                Object.assign(r, { status: "draft", paymentVersion:1, contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
-              if (table === erpApprovals) r.requestedAt = "2026-11-30T00:00:00Z";
-              if (table === erpBillIssueAttempts && stored.some((s) => s.reference === r.reference)) contexts = [];
-              else {
+              contexts = [];
+              for (const values of batchRows ?? [changes]) {
+                const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...values };
+                if (table === erpBills)
+                  Object.assign(r, { status: "draft", paymentVersion:1, contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
+                if (table === erpBankTransactions) r.version = 1;
+                if (table === paypleChecks || table === erpApprovals) r.requestedAt = "2026-11-30T00:00:00Z";
+                if (table === erpBillIssueAttempts && stored.some((s) => s.reference === r.reference)) continue;
                 stored.push(r);
-                contexts = [{ [tab]: r }];
+                contexts.push({ [tab]: r });
               }
             }
             for (const ctx of contexts) {

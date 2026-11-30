@@ -1,3 +1,4 @@
+import { PaypleCard } from "./Payple";
 import { TodayFinance } from "./Payments";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, LogOut, Search, UserRound } from "lucide-react";
@@ -74,6 +75,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
       {!search && <TodayFinance/>}
+      {!search && me.role==="owner" && <PaypleCard/>}
       {!visible.length && <p className="erp-launch-no-results" role="status">검색한 이름의 앱이 없습니다.</p>}
     </section>
     <footer>{company} · 심다 ERP</footer>

@@ -14,6 +14,7 @@ export type ReleaseReason = keyof typeof releaseReasons | "bill_rejected" | "bil
 export type PaymentActivityCode =
   | ReleaseReason
   | `non_bill_${keyof typeof reasons}`
+  | "non_bill_payple_withdrawal"
   | "non_bill_reverted"
   | "manual_match"
   | "bill_number"
@@ -56,7 +57,10 @@ export const releaseInput = command.extend({
   paymentVersion: positive,
   reason: z.enum(["wrong_bill", "wrong_amount", "refund", "correction", "other"]),
 });
-export const classifyInput = command.extend({ reason: z.enum(["internal", "pg", "loan", "other"]).nullable() });
+export const classifyInput = z.union([
+  command.extend({ reason: z.literal("payple_withdrawal"), withdrawalId: uuid }),
+  command.extend({ reason: z.enum(["internal", "pg", "loan", "other"]).nullable() }),
+]);
 export const historyInput = z.object({ requestKey: uuid, paymentVersion: positive }).strict();
 export const settingsInput = z.object({
   version: positive,
@@ -124,6 +128,8 @@ export type Deposit = {
   partyLabel: string | null;
   bankVersion: number;
   state: MatchState;
+  paypleWithdrawal?: boolean;
+  hasPaypleCandidate?: boolean;
   remaining: number;
 };
 export type Proposal = {
@@ -136,6 +142,7 @@ export type MatchDetail = {
   feeLimitWon: number;
   events: { id: string; at: string; note: string | null; actor: string }[];
   bank: Deposit;
+  paypleCandidate?: { id: string; printContent: string; manualRef: string | null; completedAt: string | null };
   memo: string | null;
   links: (PaymentLink & { billNo: string | null; paymentVersion: number })[];
   proposals: Proposal[];

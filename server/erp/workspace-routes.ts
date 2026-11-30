@@ -1,3 +1,4 @@
+import { paypleWebRoutes, paypleBotRoutes } from "./payple-routes";
 import {allocationInput,releaseInput,classifyInput,historyInput,settingsInput,depositQuery,financeQuery} from "../../shared/erp-payments";
 import { bankFilters, bankInput, bankReviewChoices } from "../../shared/erp-bank";
 import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
@@ -124,6 +125,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     }
     next();
   });
+  router.use("/bot/payple", paypleBotRoutes(store));
   async function linked(value: unknown, owner = false) {
     const user = slackUserId.safeParse(value);
     const staff = user.success && await store.linkedStaff(user.data);
@@ -233,6 +235,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json(staff);
   }));
   router.use(requireErp(store));
+  router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);
     const isAdmin = req.session.isAdmin;

@@ -1,3 +1,4 @@
+import { PaypleCard } from "./Payple";
 import { Matching } from "./Payments";
 import { useEffect, useState } from "react";
 import {
@@ -603,6 +604,7 @@ export function BankPage({ view, owner }: { view?: string; owner: boolean }) {
           ))}
         </nav>
       </header>
+      {owner && tab==="ledger" && <PaypleCard/>}
       {tab === "matching" ? <Matching owner={owner}/> : tab === "import" ? (
         <Import owner={owner} />
       ) : tab === "history" ? (

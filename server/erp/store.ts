@@ -1,3 +1,5 @@
+import { PaypleBalance } from "./payple-balance";
+import { PaypleWithdrawals } from "./payple-withdrawals";
 import { PaymentService } from "./payment-ledger";
 import { BankStore } from "./bank-store";
 import { BillingService } from "./billing-service";
@@ -47,6 +49,8 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
+  payple: PaypleBalance;
+  withdrawals: PaypleWithdrawals;
   payments: PaymentService;
   bank: BankStore;
   billing: BillingService;
@@ -189,10 +193,14 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly payple: PaypleBalance;
+  readonly withdrawals: PaypleWithdrawals;
   readonly payments: PaymentService;
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.payple = new PaypleBalance(db);
+    this.withdrawals = new PaypleWithdrawals(db);
     this.payments = new PaymentService(db);
     this.bank = new BankStore(db);
     this.billing = new BillingService(db);

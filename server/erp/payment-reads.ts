@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
+  paypleWithdrawals as withdrawals,
   erpActivity,
   erpBankImports as imports,
   erpBankPayerAliases as aliases,
@@ -137,8 +138,12 @@ export async function deposits(tx: Reader, role: "owner" | "member", q: DepositQ
     partyLabel: bank.partyLabel,
     bankVersion: bank.version,
     state: sql<import("../../shared/erp-payments").MatchState>`${state}`,
+    paypleWithdrawal: sql<boolean>`coalesce(${bank.nonBillReason}='payple_withdrawal',false)`,
     remaining: sql<number>`${bank.amount}-${cash}`.mapWith(Number),
     ...(role === "owner" && q.includeBalance && { balanceAfter: bank.balanceAfter }),
+    ...(role === "owner" && {
+      hasPaypleCandidate: sql<boolean>`exists(select 1 from ${withdrawals} where ${withdrawals.candidateBankId}=${bank.id})`,
+    }),
   })
     .from(bank).leftJoin(paid, sql`paid.bank_id=${bank.id}`).where(filters).orderBy(
       desc(bank.tradedOn),
@@ -285,7 +290,16 @@ export async function matchDetail(
       .where(inArray(bills.id, links.map((l) => l.billId)))
     : [];
   const byId = new Map(linkedBills.map((b) => [b.id, b]));
+  const [paypleCandidate] = role === "owner" && !row.nonBillReason && !links.length
+    ? await tx.select({
+      id: withdrawals.id,
+      printContent: withdrawals.printContent,
+      manualRef: withdrawals.manualRef,
+      completedAt: withdrawals.completedAt,
+    }).from(withdrawals).where(eq(withdrawals.candidateBankId, id))
+    : [];
   return {
+    paypleCandidate,
     bank: deposit(row, links),
     events: events.map((e) => ({
       id: e.id,

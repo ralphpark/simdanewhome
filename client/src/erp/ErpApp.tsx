@@ -1,3 +1,4 @@
+import { PayplePage } from "./Payple";
 import { ReceivablesPage } from "./Payments";
 import { BankPage } from "./Bank";
 import { BillsPage, NewBill, BillPage, ApprovalInbox, ApprovalPage } from "./Billing";
@@ -78,6 +79,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
     {error != null && <Failure error={error} />}
     <Switch>
       <Route path="/erp"><Launcher me={me} /></Route>
+      <Route path="/erp/payple/:id?">{p=>me.role==="owner"?<PayplePage key={p.id} id={p.id} staffId={me.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
       <Route path="/erp/bills"><BillsPage me={me}/></Route>

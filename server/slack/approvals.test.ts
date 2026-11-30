@@ -67,7 +67,7 @@ function fixture(self = false) {
       if (!n.pending || c.expectedVersion !== n.version) {
         throw new ErpApiError(409, "결재 상태나 내용이 변경되었습니다.");
       }
-      return { self: n.self, summary };
+      return n.withdrawal ? {self:n.self, withdrawal:n.withdrawal} : { self: n.self, summary };
     },
     async decide(a, decision, c, reason) {
       await this.inspect(a, c);
@@ -295,4 +295,18 @@ test("원 DM 수정이 실패해도 확인 DM은 송달하고 다음 조회에�
   await f.poll();
   assert.equal(f.n.rendered, f.n.key);
   assert.equal(f.posts.filter((p) => p.text === "청구 승인 확인").length, 1);
+});
+
+test("꺼내기 결재 DM과 자기승인 모달은 같은 6자·금액·별칭과 수동 실행 안내를 표시한다",async()=>{
+  const f=fixture(true);
+  Object.assign(f.n,{summary:null,withdrawal:{version:1,amount:13000,merchant:"simda.me",environment:"live",
+    assignedTo:id,accountAlias:"주거래",printContent:"심다AB12",reason:"법인 통장 이동"}});
+  await f.poll();
+  const dm=JSON.stringify(f.edits.at(-1).blocks);
+  for(const value of ["심다AB12","13,000원","국민은행 주거래","페이플 관리자","/erp/payple/","erp_bill_approve","erp_bill_reject"])
+    assert.ok(dm.includes(value),value);
+  assert.doesNotMatch(dm,/발행|계산서 수신처/);
+  await f.click();
+  const modal=JSON.stringify(f.views.at(-1));assert.match(modal,/심다AB12/);assert.match(modal,/자기승인/);
+  assert.doesNotMatch(modal,/계산서 수신처/);
 });
