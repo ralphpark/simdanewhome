@@ -1,3 +1,4 @@
+import { codesIn, reconcilePayple } from "./payple-reconcile";
 import {matchAfterCommit} from "./payment-ledger";
 import { and, asc, desc, eq, isNotNull, or, gt, gte, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import type { db } from "../db";
@@ -176,6 +177,7 @@ export class BankStore {
               .insert(ledger)
               .values(group.map((row) => ({ ...row, autoBlocked: input.decisions[row.sourceRow] === "separate", accountAlias: input.alias, importId: batch.id })));
           }
+          await reconcilePayple(tx, codesIn(plan.inserts));
           const separate = Object.entries(input.decisions)
             .filter(([, value]) => value === "separate")
             .map(([n]) => n);

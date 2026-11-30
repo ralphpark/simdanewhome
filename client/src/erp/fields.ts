@@ -17,6 +17,7 @@ const paymentActivityLabels: Record<PaymentActivityCode, string> = {
   bill_rejected: "청구 반려", bill_withdrawn: "승인 철회", bill_failed: "발행 실패",
   non_bill_internal: "청구 아님 · " + reasons.internal, non_bill_pg: "청구 아님 · " + reasons.pg,
   non_bill_loan: "청구 아님 · " + reasons.loan, non_bill_other: "청구 아님 · " + reasons.other,
+  non_bill_payple_withdrawal: "청구 아님 · 페이플 출금",
   non_bill_reverted: "청구 아님 해제", manual_match: "수동 연결",
   bill_number: "자동 연결 · 청구번호 확인", verified_payer_alias: "자동 연결 · 고정 입금자 확인",
   payment_settings_updated: "수납 설정 변경", payment_history_checked: "과거 수납 이력 대조 완료",

@@ -400,7 +400,7 @@ function MatchRecord({ id, owner }: { id: string; owner: boolean }) {
   return (
     <>
       <h2>{b.tradedOn} · {b.partyLabel ?? "상대방 미표기"}</h2>
-      <p>{b.direction === "out" ? "출금" : "입금"} {won(b.amount)} · {b.state}</p>
+      <p>{b.direction === "out" ? "출금" : "입금"} {won(b.amount)} · {b.paypleWithdrawal ? "청구 아님(페이플 출금)" : b.hasPaypleCandidate ? "페이플 출금 후보" : b.state}</p>
       {d.memo && <small>{d.memo}</small>}
       {b.direction === "in" && b.state !== "청구 아님" && (
         <p>실제 배분 {won(b.amount - b.remaining)} · 미배분 {won(b.remaining)}</p>
@@ -479,6 +479,15 @@ function MatchRecord({ id, owner }: { id: string; owner: boolean }) {
       {owner && b.direction === "in" && !d.links.some((l) => !l.releasedAt) && (
         <fieldset disabled={a.busy}>
           <legend>청구 아님 분류</legend>
+          {d.paypleCandidate && (
+            <div>
+              <strong>페이플 출금 후보</strong>
+              <p>관리자 참조 {d.paypleCandidate.manualRef} · 통장 표시 {d.paypleCandidate.printContent} · {won(b.amount)}</p>
+              <button onClick={() => a.save("bank/transactions/" + id + "/classify", {
+                bankId: id, bankVersion: b.bankVersion, reason: "payple_withdrawal", withdrawalId: d.paypleCandidate!.id,
+              })}>페이플 출금으로 확정</button>
+            </div>
+          )}
           {b.state !== "청구 아님" && (
             <label>
               분류 사유<select
@@ -576,7 +585,7 @@ export function Matching({ owner }: { owner: boolean }) {
                   {b.tradedOn} · {b.partyLabel ?? "상대방 미표기"} · {won(b.amount)}
                 </button>
                 <p>
-                  {b.state}
+                  {b.paypleWithdrawal ? "청구 아님(페이플 출금)" : b.hasPaypleCandidate ? "페이플 출금 후보" : b.state}
                   {b.direction === "in" && b.state !== "청구 아님" && " · 미배분 " + won(b.remaining)}
                 </p>
               </li>

@@ -642,7 +642,7 @@ test("웹 청구의 인증·지정 대표 경로와 서버 생성 필드 보호"
 test("대표 승인함은 지정 건·대기 우선 요청순 및 미결 대조 건수를 조회한다", async () => {
   const {store,calls}=recordingStore(sql=>{
     if (sql.endsWith("for share")) return [[owner.id,"owner"]];
-    if (sql.includes('from "erp_approvals"')) return [["결재","청구","ERP-9","pending","2026-11-30","직원",100,"월 청구","거래처","2026-11-30"]];
+    if (sql.includes('from "erp_approvals"')) return [["결재","tax_invoice_issue","청구","ERP-9","pending","2026-11-30","직원",100,"승인 DM 송달","월 청구","거래처","2026-11-30"]];
     if (sql.includes("count(*) filter")) return [[2,3,1]];
     return [];
   });
@@ -702,7 +702,7 @@ test("ERP 송달 조회는 웹에서 닫힌 결재의 실제 상태와 원 DM을
     requestedBy:member.id,closedReason:"거래처 발행정보 변경",slackTeamId:"T123",slackDmChannel:"D123",slackDmTs:"123.456",slackRecipientId:"U12345678"};
   const {store,calls}=recordingStore(sql=>{
     if(sql.includes("order by")) return Array.from({length:51},()=>[member.id]);
-    return [[...Object.keys(getTableColumns(erpApprovals)).map(key=>approval[key]??null),"ERP-1","draft",2,
+    return [[...Object.keys(getTableColumns(erpApprovals)).map(key=>approval[key]??null),"ERP-1","draft",2,null,null,
       "대표","U12345678",true,true,"closed/draft/2","직원"]];
   });
   const {ids,after}=await store.billing.delivery.queue();
@@ -916,7 +916,7 @@ test("발행 완료 공급월 미수는 웹·오늘·봇에서 일치하고 봇�
 test("봇 입금 조회는 Bearer와 연결된 직원을 검사하고 출금·잔액과 은행 적요를 제한한다",async()=>{
   let role:"member"|"owner"="member";
   const {store,calls}=recordingStore(sql=>sql.includes("count(*)")?[[1,1300]]:sql.includes('from "erp_bank_transactions"')?
-    [[member.id,"2099-04-01","09:00:00","in",1300,"가상입금",1,"확인 필요",1300,...(sql.includes("balance_after")?[4000]:[])]]:[]);
+    [[member.id,"2099-04-01","09:00:00","in",1300,"가상입금",1,"확인 필요",false,1300,...(sql.includes("balance_after")?[4000]:[])]]:[]);
   const router=createErpRouter(fixtureStore({payments:store.payments,linkedStaff:async()=>({...member,role})}),{ERP_BOT_TOKEN:"fixture",ERP_SLACK_TEAM_ID:"TABC"});
   const get=(suffix="",header="Bearer fixture",slackUser="U12345678")=>request(router,{path:"/bot/deposits",method:"POST",body:Object.fromEntries(new URLSearchParams(suffix)),team:"TABC",header,slackUser});
   assert.equal((await get("","Bearer invalid")).status,401);assert.equal((await get("","Bearer fixture","")).status,403);
@@ -1020,4 +1020,16 @@ test("검수 접수 봇 응답은 대기 상태일 때만 연결된 대표를 �
   pending = false;
   assert.equal((await submit()).body.reviewOwner, undefined);
   assert.equal(lookups, 1);
+});
+test("페이플 운영·테스트 잔액·조회·꺼내기·설정은 직원 403이고 송신 API는 봇 토큰이 필요하다",async()=>{
+  const router=createErpRouter(fixtureStore({payple:new DrizzleErpStore(fixtureDatabase().db).payple}),{ERP_BOT_TOKEN:"fixture"});
+  const session={erpStaffId:member.id,erpAt:Date.now()};
+  for(const [path,method] of [
+    ["/payple/balance?environment=test","GET"],["/payple/balance/"+member.id+"/confirm","POST"],["/payple/refresh","POST"],["/payple/withdrawals","POST"],
+    ["/payple/withdrawals","GET"],["/payple/withdrawals/"+member.id+"/start","POST"],["/payple/settings","PATCH"],
+  ]) assert.equal((await request(router,{path,method,session})).status,403,path);
+  for(const path of ["/bot/payple/claim","/bot/payple/snapshots"]) {
+    assert.equal((await request(router,{path,method:"POST"})).status,401);
+    assert.equal((await request(router,{path,method:"POST",header:"Bearer fixture",body:{merchant:"unknown",environment:"live"}})).status,400);
+  }
 });

@@ -156,6 +156,9 @@ export async function invalidateMasterBills(
   }
 }
 export async function invalidateOwnerBills(tx: BillingTx, ownerId: string, staffId: string) {
+  const withdrawn = await tx.update(a).set({state:"closed",closedReason:"지정 승인자 권한 변경",closedAt:sql`now()`})
+    .where(and(eq(a.kind,"payple_withdrawal"),eq(a.assignedTo,ownerId),inArray(a.state,["approved","pending"]))).returning({id:a.id});
+  for (const row of withdrawn) await logBill(tx,row.id,staffId,"지정 승인자 권한 변경","close_approval","approval");
   const rows = await tx
     .select({ id: b.id })
     .from(b)

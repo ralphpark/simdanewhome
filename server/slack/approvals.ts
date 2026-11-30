@@ -1,3 +1,4 @@
+import { withdrawalText, type WithdrawalSnapshot } from "../../shared/erp-payple";
 import type { WebClient } from "@slack/web-api";
 import { z } from "zod";
 import type { deliveryInput, DeliveryNotice } from "../erp/slack-billing";
@@ -49,7 +50,7 @@ export function approvalApi(request = createErpRequest()) {
     async record(id: string, data: Mark) {
       await checkedJson(await request("approval-notices/" + id, "POST", data));
     },
-    async inspect(id: string, click: SlackInteraction): Promise<{ self: boolean; summary: BillSummary }> {
+    async inspect(id: string, click: SlackInteraction): Promise<{ self: boolean; summary?: BillSummary; withdrawal?:WithdrawalSnapshot }> {
       return checkedJson(await request("approvals/" + id + "/interaction", "POST", click));
     },
     async decide(id: string, decision: Decision, click: SlackInteraction, reason?: string) {
@@ -71,7 +72,7 @@ function sections(text: string) {
 }
 const modal = (text: string) => ({
   type: "modal" as const,
-  title: plain("ERP 청구 결재"),
+  title: plain("ERP 결재"),
   close: plain("닫기"),
   blocks: [section(text)],
 });
@@ -107,9 +108,9 @@ export function createApprovalBot(
     if (!channel?.startsWith("D")) throw Error("승인자 DM을 열 수 없습니다.");
     return channel;
   }
-  const linkBlock = (id: string) => ({
+  const linkBlock = (n: DeliveryNotice) => ({
     type: "section" as const,
-    text: { type: "mrkdwn" as const, text: "<" + erpUrl("/erp/approvals/" + id).href + "|ERP 결재 상세 열기>" },
+    text: { type: "mrkdwn" as const, text: "<" + erpUrl((n.withdrawal ? "/erp/payple/" : "/erp/approvals/") + n.id).href + "|ERP 결재 상세 열기>" },
   });
   async function updateOriginal(n: DeliveryNotice, force: boolean) {
     const id = n.id;
@@ -130,7 +131,7 @@ export function createApprovalBot(
       const channel = await openDm(n.user);
       const { ts } = await web.chat.postMessage({
         channel,
-        text: "청구 승인 요청을 확인하고 있습니다.",
+        text: n.withdrawal ? "꺼내기 승인 요청을 확인하고 있습니다." : "청구 승인 요청을 확인하고 있습니다.",
         blocks: [],
       });
       if (!ts) throw Error("메시지 위치가 없습니다.");
@@ -141,19 +142,19 @@ export function createApprovalBot(
     }
     if (!dm || (!force && n.rendered === n.key)) return;
     const content = [
-      n.state + " · " + (n.billNo ?? "청구번호 미상"),
+      n.state + " · " + (n.withdrawal ? "페이플 꺼내기" : n.billNo ?? "청구번호 미상"),
       "요청자 · " + n.requester,
-      summaryText(n.summary),
-      n.pending ? "승인하면 즉시 발행을 시도합니다." : "현재 청구 상태 · " + n.issueStatus,
+      n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!),
+      n.withdrawal ? "승인 후 대표가 페이플 관리자에서 직접 꺼냅니다." : n.pending ? "승인하면 즉시 발행을 시도합니다." : "현재 청구 상태 · " + n.issueStatus,
     ].join("\n");
     const value = JSON.stringify({ id, version: n.version, self: n.self } satisfies Ticket);
     await web.chat.update({
       channel: dm.channel,
       ts: dm.ts,
-      text: n.state + " · ERP 청구 결재",
+      text: n.state + (n.withdrawal ? " · 페이플 꺼내기 결재" : " · ERP 청구 결재"),
       blocks: [
         ...sections(content),
-        linkBlock(id),
+        linkBlock(n),
         ...(n.pending
           ? [{
             type: "actions" as const,
@@ -178,17 +179,17 @@ export function createApprovalBot(
     const channel = await openDm(n.receiptUser);
     const at = n.decidedAt && new Date(n.decidedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" });
     const text = [
-      "청구 승인 확인 · " + (n.billNo ?? "청구번호 미상"),
+      n.withdrawal ? "페이플 꺼내기 승인 확인" : "청구 승인 확인 · " + (n.billNo ?? "청구번호 미상"),
       "승인자 · " + n.owner + " / " + at + " (한국시간) / " + n.via,
       n.self ? "자기승인" : "지정 대표 승인",
-      summaryText(n.summary),
-      "발행 상태 · " + n.issueStatus,
+      n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!),
+      (n.withdrawal ? "꺼내기 상태 · " : "발행 상태 · ") + n.issueStatus,
     ].join("\n");
     const receipt = {
       channel,
       client_msg_id: n.id,
-      text: "청구 승인 확인",
-      blocks: [...sections(text), linkBlock(n.id)],
+      text: n.withdrawal ? "꺼내기 승인 확인" : "청구 승인 확인",
+      blocks: [...sections(text), linkBlock(n)],
     };
     const { ts } = await web.chat.postMessage(receipt);
     if (!ts) throw Error("확인 DM 위치가 없습니다.");
@@ -305,7 +306,7 @@ export function createApprovalBot(
             callback_id: callback,
             private_metadata: JSON.stringify({ ...click, id, decision } satisfies Meta),
             submit: plain(label),
-            blocks: [...sections(summaryText(checked.summary)), {
+            blocks: [...sections(checked.withdrawal ? withdrawalText(checked.withdrawal) : summaryText(checked.summary!)), {
               type: "input",
               block_id: "reason",
               label: plain(label + " 사유"),

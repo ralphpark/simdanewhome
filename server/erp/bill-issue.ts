@@ -188,7 +188,7 @@ export class DbIssueLedger implements IssueLedger {
       const [approval] = await tx
         .select()
         .from(a)
-        .where(and(eq(a.billId, bill.id), eq(a.state, "approved")))
+        .where(and(eq(a.kind, "tax_invoice_issue"), eq(a.billId, bill.id), eq(a.state, "approved")))
         .for("update");
       if (!approval) return;
       const submission = approval.snapshot as Submission;

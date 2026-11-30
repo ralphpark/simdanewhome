@@ -1,3 +1,5 @@
+import { paypleWithdrawals } from "./erp-payple-schema";
+export * from "./erp-payple-schema";
 import type { BankInput, BankReviewSnapshot } from "./erp-bank";
 import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
@@ -146,8 +148,8 @@ export const erpBills = pgTable("erp_bills", {
 ]).enableRLS();
 
 export const erpApprovals = pgTable("erp_approvals", {
-  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue"] }).notNull(),
-  billId: uuid("bill_id").notNull().references(() => erpBills.id),
+  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal"] }).notNull(),
+  billId: uuid("bill_id").references(() => erpBills.id), withdrawalId: uuid("withdrawal_id").references(() => paypleWithdrawals.id),
   requestedBy: uuid("requested_by").notNull().references(() => erpStaff.id), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
   requestedAt: time("requested_at").notNull().defaultNow(), requestKey: uuid("request_key").notNull(),
   targetVersion: whole("target_version").notNull(), snapshot: jsonb("snapshot").notNull(), snapshotTotal: whole("snapshot_total").notNull(),
@@ -161,10 +163,11 @@ export const erpApprovals = pgTable("erp_approvals", {
   unique("erp_approval_request_unique").on(t.requestedBy, t.requestKey), unique("erp_approval_target_unique").on(t.billId, t.id),
   unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
   uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
+  uniqueIndex("erp_withdrawal_active").on(t.withdrawalId).where(sql`state IN ('pending','approved','consumed')`),
   index("erp_approval_inbox_idx").on(t.assignedTo, t.state, t.requestedAt, t.id),
   check("erp_approval_decision_via", sql`decision_via IN ('web','slack')`),
   check("erp_approval_dm", sql`num_nonnulls(slack_team_id,slack_dm_channel,slack_dm_ts) IN (0,3)`),
-  check("erp_approval_request", sql`kind = 'tax_invoice_issue' AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
+  check("erp_approval_request_v2", sql`((kind = 'tax_invoice_issue' AND bill_id IS NOT NULL AND withdrawal_id IS NULL) OR (kind = 'payple_withdrawal' AND withdrawal_id IS NOT NULL AND bill_id IS NULL)) AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
   check("erp_approval_state", sql`state IN ('pending','approved','rejected','closed','consumed')`),
   check("erp_approval_decision", sql`(decided_by IS NULL) = (decided_at IS NULL) AND (decided_by IS NULL OR decided_by = assigned_to)
     AND (state NOT IN ('approved','rejected','consumed') OR decided_by IS NOT NULL) AND (state <> 'pending' OR decided_by IS NULL)`),

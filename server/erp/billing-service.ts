@@ -1,5 +1,6 @@
 import { depositPayers, depositFingerprint, checkDeposit, attachDeposit } from "./deposit-billing";
 import type { DepositSource } from "../../shared/erp-slack-bank";
+import { PaypleWithdrawals } from "./payple-withdrawals";
 import { matchAfterCommit } from "./payment-ledger";
 import { assertUnallocated, releaseForBill } from "./payment-postings";
 import { isDeepStrictEqual } from "node:util";
@@ -324,7 +325,7 @@ export class BillingService {
       await actor(tx, staffId, true);
       const items = await tx
         .select({
-          id: a.id,
+          id: a.id, kind:a.kind,
           billId: a.billId,
           billNo: b.billNo,
           state: a.state,
@@ -335,12 +336,12 @@ export class BillingService {
             WHEN ${a.slackDmTs} is not null THEN '승인 DM 송달'
             WHEN NOT EXISTS (SELECT 1 FROM erp_staff owner_staff WHERE owner_staff.id = ${a.assignedTo} AND owner_staff.slack_user_id IS NOT NULL)
               THEN '슬랙 직원 연결 필요' WHEN ${a.state} = 'pending' THEN '승인 DM 송달 대기' ELSE '승인 DM 미송달' END`,
-          title: sql<string>`${a.snapshot}->>'title'`,
+          title: sql<string>`case when ${a.kind}='payple_withdrawal' then '페이플 예치금 꺼내기' else ${a.snapshot}->>'title' end`,
           clientName: sql<string>`${a.snapshot}->>'clientName'`,
           writtenOn: sql<string>`${a.snapshot}->'invoice'->>'date'`,
         })
         .from(a)
-        .innerJoin(b, eq(b.id, a.billId))
+        .leftJoin(b, eq(b.id, a.billId))
         .innerJoin(s, eq(s.id, a.requestedBy))
         .where(eq(a.assignedTo, staffId))
         .orderBy(sql`case when ${a.state}='pending' then 0 else 1 end`, asc(a.requestedAt), asc(a.id));
@@ -363,6 +364,7 @@ export class BillingService {
         const [row] = await tx.select().from(a).where(eq(a.id, id));
         if (!row) throw missing();
         if (row.assignedTo !== staffId) throw denied();
+        if (!row.billId || row.kind==="payple_withdrawal") throw missing();
         const ctx = await lockBill(tx, row.billId);
         const { request: _request, ...original } = row.snapshot as Submission;
         let current = null;
@@ -394,11 +396,14 @@ export class BillingService {
     );
   }
   async slackInteraction(id:string, staffId:string, click:SlackInteraction) {
+    const [target]=await this.db.select({kind:a.kind}).from(a).where(eq(a.id,id));
+    if(target?.kind==="payple_withdrawal") return new PaypleWithdrawals(this.db).decide(id,staffId,"inspect",{expectedVersion:click.expectedVersion},click);
     return this.db.transaction(async tx => {
       await actor(tx,staffId,true,click.slackUserId);
       const [initial] = await tx.select().from(a).where(eq(a.id,id));
       if (!initial) throw missing();
       if (initial.assignedTo !== staffId) throw denied();
+      if(!initial.billId) throw missing();
       const {bill} = await lockBill(tx,initial.billId);
       const [row] = await tx.select().from(a).where(eq(a.id,id)).for("update");
       checkDm(row,click);
@@ -411,6 +416,12 @@ export class BillingService {
     const [initial] = await this.db.select().from(a).where(eq(a.id, id));
     if (!initial) throw missing();
     if (initial.assignedTo !== staffId) throw denied();
+    if(initial.kind==="payple_withdrawal") {
+      await new PaypleWithdrawals(this.db).decide(id,staffId,decision,input,click);
+      return {id,decision,issueNotice:undefined};
+    }
+    const billId=initial.billId;
+    if(!billId) throw missing();
     if (click) await this.slackInteraction(id,staffId,click);
     const pre = initial.snapshot as Submission;
     const due =
@@ -419,7 +430,7 @@ export class BillingService {
         : null;
     const result = await this.db.transaction(async (tx) => {
       await actor(tx, staffId, true, click?.slackUserId);
-      const ctx = await lockBill(tx, initial.billId),
+      const ctx = await lockBill(tx, billId),
         bill = ctx.bill;
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (row.assignedTo !== staffId) throw denied();
@@ -475,12 +486,12 @@ export class BillingService {
     let issueNotice: string | undefined;
     if (result.send) {
       try {
-        await processBill(initial.billId, this.ledger, this.rt);
+        await processBill(billId, this.ledger, this.rt);
       } catch {
         issueNotice = "승인을 기록했습니다. 발행 상태를 다시 확인해 주세요.";
       }
     }
-    return { id, billId: initial.billId, decision, status: (await this.bill(initial.billId)).status, issueNotice };
+    return { id, billId: billId, decision, status: (await this.bill(billId)).status, issueNotice };
   }
   async transition(
     id: string,

@@ -1,3 +1,4 @@
+import { accountLock, clearPaypleCandidate, confirmPayple, releasePayple } from "./payple-reconcile";
 import { activeBill, audit, releaseRow, touchBank, touchBill } from "./payment-postings";
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -136,6 +137,7 @@ export class PaymentService {
   }
   confirm(staffId: string, v: AllocationInput) {
     return writeOnce(this.db, staffId, false, "match_confirm", v, async (tx, role) => {
+      await accountLock(tx);
       const [cfg] = await tx.select().from(settings).where(eq(settings.id, 1)).for("share");
       if (!cfg) throw conflict();
       const keys = v.lines.map((l) => l.billId);
@@ -155,6 +157,7 @@ export class PaymentService {
       ) {
         throw denied();
       }
+      await clearPaypleCandidate(tx, row.id);
       const history = await tx.select(linkFields).from(matches).where(
         and(eq(matches.bankId, row.id), isNull(matches.releasedAt)),
       );
@@ -214,11 +217,18 @@ export class PaymentService {
   }
   classify(staffId: string, v: z.infer<typeof classifyInput>) {
     return writeOnce(this.db, staffId, true, "match_classify", v, async (tx) => {
+      await accountLock(tx);
       const row = await lockedBank(tx, v.bankId, v.bankVersion);
       const active = await tx.select({ id: matches.id }).from(matches).where(
         and(eq(matches.bankId, row.id), isNull(matches.releasedAt)),
       ).limit(1);
       if (active.length) throw conflict("입금 연결을 먼저 해제해 주세요.");
+      if (v.reason === "payple_withdrawal") {
+        await confirmPayple(tx, row.id, v.withdrawalId);
+      } else {
+        if (row.nonBillReason === "payple_withdrawal") await releasePayple(tx, row.id);
+        await clearPaypleCandidate(tx, row.id);
+      }
       await tx.update(bank).set({ nonBillReason: v.reason, autoBlocked: true, version: row.version + 1 }).where(
         eq(bank.id, row.id),
       );

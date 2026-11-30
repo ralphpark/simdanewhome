@@ -71,6 +71,7 @@ export function deposit(b: BankFact, history: PaymentLink[]): Deposit {
     partyLabel: b.partyLabel,
     bankVersion: b.bankVersion,
     remaining,
+    ...(b.nonBillReason === "payple_withdrawal" && {paypleWithdrawal:true}),
     state,
   };
 }
@@ -87,6 +88,7 @@ function plausiblePayer(c: ClientFact, label: string) {
 const days = (a: string, b: string) => (Date.parse(a) - Date.parse(b)) / 86400000;
 export function blockedPartner(b: Pick<BankFact, "partyLabel" | "memo">, partners: string[]) {
   const text = loose(b.partyLabel) + " " + loose(b.memo);
+  if (/심다[A-Z0-9]{4}/i.test((b.partyLabel ?? "") + " " + (b.memo ?? ""))) return true;
   return ["페이플", "payple", "에스아이엠지오", ...partners].map(loose).filter(Boolean).some((p) =>
     text.includes(p)
   );

@@ -710,7 +710,7 @@ export function ApprovalInbox() {
           <ul className="bill-list">
             {q.data.items.map((r) => (
               <li key={r.id}>
-                <ErpLink className="bill-list-row" href={"/erp/approvals/" + r.id}>
+                <ErpLink className="bill-list-row" href={(r.kind==="payple_withdrawal"?"/erp/payple/":"/erp/approvals/") + r.id}>
                   <span>
                     <small>
                       {r.clientName} · {r.requester}
@@ -720,12 +720,12 @@ export function ApprovalInbox() {
                   <span>
                     {r.requestedAt.slice(0, 10)}
                     <small>
-                      <Due id={r.billId} />
+                      {r.billId && <Due id={r.billId} />}
                     </small>
                   </span>
                   <span>
                     {money(r.total)}
-                    <small>{approvalStateLabels[r.state]} · {r.delivery}</small>
+                    <small>{r.kind==="payple_withdrawal" && r.state==="consumed"?"실행에 사용":approvalStateLabels[r.state]} · {r.delivery}</small>
                   </span>
                 </ErpLink>
               </li>
@@ -763,7 +763,7 @@ export function ApprovalPage({ id, me }: { id: string; me: ErpStaff }) {
       <section className="bill-panel">
         <h2>요청 당시 내용</h2>
         <p>
-          {r.requester} · {approvalStateLabels[r.state]} · <Due id={r.billId} />
+          {r.requester} · {approvalStateLabels[r.state]} · {r.billId && <Due id={r.billId} />}
         </p>
         <SnapshotView value={r.snapshot} />
         <p>청구 상태 · {statusLabel(r.billStatus)}</p>

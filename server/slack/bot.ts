@@ -2,6 +2,7 @@ import { createBankFiles, isBankAction } from "./bank-files";
 import type { SlackFile } from "./bank-media";
 import { depositsChannel } from "../../shared/erp-slack-bank";
 import { ToolError } from "./erp-api";
+import { createPaypleWorker } from "./payple-worker";
 import { pathToFileURL } from "node:url";
 import { LogLevel, SocketModeClient, type Logger } from "@slack/socket-mode";
 import { WebAPIPlatformError, WebClient } from "@slack/web-api";
@@ -394,8 +395,10 @@ export async function startBot(env: NodeJS.ProcessEnv, runtime?:{web:WebClient;s
   socket.on("error", error => logError("slack_socket", error));
   await socket.start();
   const poll = () => { void approvals.poll().catch(e => logError("slack_approval_poll",e)); };
+  const payple = createPaypleWorker(env,web,runtime?.fetch);
+  const tick = () => { poll(); void payple().catch(e=>logError("payple_poll",e)); };
   poll();
-  const timer = setInterval(poll,15_000).unref();
+  const timer = setInterval(tick,15_000).unref();
   return () => clearInterval(timer);
 }
 
