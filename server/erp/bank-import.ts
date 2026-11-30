@@ -33,7 +33,7 @@ export type Review = {
 };
 type Submission = { staffId: string; at: string; version: string };
 export type InsertRow = BankRow & { baseKey: string; keyKind: "composite" | "weak"; occurrence: number };
-export type ImportResult = { id: string };
+export type ImportResult = { id: string; warning?:string };
 export type BankContext = {
   previous(key: string): Promise<{ staffId: string | null; inputDigest: string; resultIds: string[] } | undefined>;
   batch(alias: string, hash: string): Promise<{ id: string; submittedBy: string } | undefined>;
@@ -222,7 +222,8 @@ export class BankImports {
   constructor(
     private readonly run: RunBank,
     private readonly secret = () => process.env.SESSION_SECRET,
-    private readonly now = Date.now
+    private readonly now = Date.now,
+    private readonly afterImport?: (id:string)=>Promise<{warning?:string}>
   ) {}
   private mac(parts: unknown[]) {
     const key = this.secret();
@@ -303,7 +304,7 @@ export class BankImports {
       parsed = await parseBankFile(input),
       finger = this.fingerprint(input, parsed);
     const proof = this.verify(actor, session, "direct", input.requestKey, finger, token);
-    return this.run(actor, input.alias, input.requestKey, true, async (ctx) => {
+    const saved=await this.run(actor, input.alias, input.requestKey, true, async (ctx) => {
       const prior = await ctx.previous(input.requestKey);
       if (prior) {
         if (prior.staffId !== actor.id || prior.inputDigest !== finger)
@@ -325,6 +326,7 @@ export class BankImports {
       await ctx.receipt(input.requestKey, finger, id);
       return { id };
     });
+    return {...saved,...await this.afterImport?.(saved.id)};
   }
   async submitReview(actor: BankActor, raw: unknown, session: string, token: string) {
     const input = bankInput.parse(raw),
@@ -389,7 +391,7 @@ export class BankImports {
   async approveReview(actor: BankActor, id: string, raw: unknown, session: string, token: string) {
     ownerOnly(actor);
     const choices = bankReviewChoices.parse(raw);
-    return this.run(actor, null, id, true, async (ctx) => {
+    const saved=await this.run(actor, null, id, true, async (ctx) => {
       const review = await this.getReview(ctx, id),
         finger = this.choiceDigest(review, choices);
       const proof = this.verify(actor, session, "approve", id, finger, token);
@@ -413,6 +415,7 @@ export class BankImports {
       await ctx.finish(id, "approved", batchId, finger);
       return { id: batchId };
     });
+    return {...saved,...await this.afterImport?.(saved.id)};
   }
   async rejectReview(actor: BankActor, id: string) {
     ownerOnly(actor);

@@ -1,3 +1,4 @@
+import { releaseForBill } from "./payment-postings";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
   erpBills as b,
@@ -109,6 +110,7 @@ export async function closeApproval(tx: BillingTx, id: string, staff: string | n
     .set({ state: "closed", closedReason: reason, closedAt: sql`now()` })
     .where(and(eq(a.billId, id), inArray(a.state, ["pending", "approved"])))
     .returning({ id: a.id });
+  if (closed.length) await releaseForBill(tx,id,staff,"bill_withdrawn");
   for (const row of closed) await logBill(tx, row.id, staff, reason, "close_approval", "approval");
 }
 export async function invalidateMasterBills(

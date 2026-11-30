@@ -3,6 +3,7 @@ import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { billAmounts, lineAmounts } from "../../../shared/erp-billing";
 import {
+  erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,
   erpActivity,
   erpApprovals,
   erpBillIssueAttempts,
@@ -17,7 +18,7 @@ import type { BillingDb } from "../billing-records";
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
+const tables = [erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -134,7 +135,7 @@ export function fixtureDatabase() {
               const defaults = Object.fromEntries(Object.keys(getTableColumns(table)).map((k) => [k, null]));
               const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...changes };
               if (table === erpBills)
-                Object.assign(r, { status: "draft", contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
+                Object.assign(r, { status: "draft", paymentVersion:1, contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
               if (table === erpApprovals) r.requestedAt = "2026-11-30T00:00:00Z";
               if (table === erpBillIssueAttempts && stored.some((s) => s.reference === r.reference)) contexts = [];
               else {
@@ -148,7 +149,7 @@ export function fixtureDatabase() {
                 for (const [k, v] of Object.entries(changes)) {
                   if (v instanceof SQL) {
                     const sql = dialect.sqlToQuery(v).sql;
-                    if (/content_version\s*\+\s*1/.test(sql)) r[k]++;
+                    if (/^(content_version|payment_version|version)\s*\+\s*1$/.test(sql)) r[k]++;
                     else if (/^(now|clock_timestamp)\(\)$/.test(sql)) r[k] = "2026-11-30T00:00:00Z";
                     else throw Error("지원하지 않는 테스트 갱신 " + sql);
                   } else if (v !== undefined) r[k] = structuredClone(v);

@@ -109,6 +109,7 @@ export const erpBills = pgTable("erp_bills", {
   taxAmount: whole("invoice_tax_amount").generatedAlwaysAs(sql`CASE WHEN tax_type = 'TAXABLE' THEN public.erp_bill_line_tax(line_items,supply_amount) END`),
   totalAmount: whole("invoice_total_amount").generatedAlwaysAs(sql`CASE tax_type WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount + public.erp_bill_line_tax(line_items,supply_amount) END`),
   status: text("status", { enum: billStatuses }).notNull().default("draft"),
+  paymentHistoryCheckedAt: time("payment_history_checked_at"), paymentVersion: whole("payment_version").notNull().default(1),
   contentVersion: whole("content_version").notNull().default(1),
   boltaReference: text("bolta_reference").unique(), boltaKey: text("bolta_key").unique(), ntsTransactionId: text("nts_transaction_id").unique(),
   issueError: text("issue_error"), issuedAt: time("issued_at"), lastCheckedAt: time("last_checked_at"),
@@ -126,6 +127,7 @@ export const erpBills = pgTable("erp_bills", {
   check("erp_bill_month", sql`extract(day FROM supply_month) = 1`),
   check("erp_bill_type", sql`tax_type IN ('TAXABLE','TAX_FREE') AND (tax_type <> 'TAX_FREE' OR tax_amount IS NULL)`),
   check("erp_bill_status", sql`status IN ('draft','requested','approved','issuing','issued','failed','cancelled','review')`),
+  check("erp_bill_payment_version", sql`payment_version > 0`),
   check("erp_bill_version", sql`content_version > 0`),
   check("erp_bill_proof", sql`(status = 'issued') = (nts_transaction_id IS NOT NULL) AND (issued_at IS NULL OR status = 'issued')
     AND (bolta_key IS NULL OR btrim(bolta_key) <> '') AND (nts_transaction_id IS NULL OR btrim(nts_transaction_id) <> '')`),
@@ -244,6 +246,12 @@ export const erpBankImports = pgTable(
   ]
 ).enableRLS();
 
+export const erpBankPayerAliases = pgTable("erp_bank_payer_aliases", {
+  id: uuid("id").defaultRandom().primaryKey(), bankAlias: text("bank_alias").notNull().unique(),
+  clientId: uuid("client_id").notNull().references(()=>erpClients.id), verifiedBy:uuid("verified_by").notNull().references(()=>erpStaff.id),
+  verifiedAt:time("verified_at").notNull().defaultNow(), disabledAt:time("disabled_at"),
+},()=>[check("erp_payer_alias_label",sql`length(trim(bank_alias)) BETWEEN 1 AND 60 AND length(regexp_replace(bank_alias,'[^0-9]','','g')) < 8`)]).enableRLS();
+
 export const erpBankTransactions = pgTable(
   "erp_bank_transactions",
   {
@@ -259,6 +267,8 @@ export const erpBankTransactions = pgTable(
     balanceAfter: whole("balance_after"),
     partyLabel: text("party_label"),
     memoMasked: text("memo_masked"),
+    autoBlocked: boolean("auto_blocked").notNull().default(false),
+    payerAliasId: uuid("payer_alias_id").references(()=>erpBankPayerAliases.id),
     keyKind: text("key_kind", { enum: ["composite", "weak", "bank_ref"] }).notNull(),
     baseKey: text("base_key").notNull(),
     occurrence: integer("occurrence").default(1).notNull(),
@@ -352,3 +362,29 @@ export const erpBankReviews = pgTable(
     ),
   ]
 ).enableRLS();
+
+export const erpPaymentSettings = pgTable("erp_payment_settings", {
+  id: integer("id").primaryKey(), startOn:date("start_on"), autoEnabled:boolean("auto_enabled").notNull().default(false),
+  feeLimitWon: whole("fee_limit_won").notNull().default(1000),
+  partnerPhrases:text("partner_phrases").array().notNull().default([]), version:whole("version").notNull().default(1),
+},()=>[check("erp_payment_singleton",sql`id=1 AND version>0`),
+  check("erp_payment_fee_limit",sql`fee_limit_won BETWEEN 0 AND 9007199254740991`)]).enableRLS();
+
+export const erpBillBankMatches = pgTable("erp_bill_bank_matches", {
+  id:uuid("id").primaryKey().defaultRandom(), bankId:uuid("bank_id").notNull().references(()=>erpBankTransactions.id),
+  billId:uuid("bill_id").notNull().references(()=>erpBills.id), allocatedAmount:whole("allocated_amount").notNull(),
+  feeWon:whole("fee_won").notNull().default(0), origin:text("origin",{enum:["match","deposit_bill"]}).notNull().default("match"),
+  originApprovalId:uuid("origin_approval_id"), method:text("method",{enum:["auto","manual"]}).notNull(),
+  evidence:text("evidence",{enum:["bill_number","verified_payer_alias"]}), ruleVersion:text("rule_version"),
+  confirmedBy:uuid("confirmed_by").references(()=>erpStaff.id), confirmedAt:time("confirmed_at").notNull().defaultNow(),
+  releasedBy:uuid("released_by").references(()=>erpStaff.id), releasedAt:time("released_at"), releaseReason:text("release_reason"),
+},t=>[
+  foreignKey({columns:[t.billId,t.originApprovalId],foreignColumns:[erpApprovals.billId,erpApprovals.id]}),
+  uniqueIndex("erp_bank_pair_active").on(t.bankId,t.billId).where(sql`released_at IS NULL`),
+  index("erp_bill_bank_active").on(t.billId,t.bankId).where(sql`released_at IS NULL`),
+  index("erp_match_bill_history").on(t.billId),index("erp_match_bank_history").on(t.bankId),
+  check("erp_match_amount",sql`allocated_amount BETWEEN 1 AND 9007199254740991 AND fee_won BETWEEN 0 AND 9007199254740991`),
+  check("erp_match_origin",sql`origin IN ('match','deposit_bill') AND ((origin='deposit_bill')=(origin_approval_id IS NOT NULL))`),
+  check("erp_match_method",sql`(method='manual' AND confirmed_by IS NOT NULL AND evidence IS NULL) OR (method='auto' AND confirmed_by IS NULL AND evidence IS NOT NULL AND evidence IN ('bill_number','verified_payer_alias') AND rule_version IS NOT NULL AND fee_won=0 AND origin='match')`),
+  check("erp_match_release",sql`(released_at IS NULL AND released_by IS NULL AND release_reason IS NULL) OR (released_at>=confirmed_at AND released_at IS NOT NULL AND release_reason IS NOT NULL AND (released_by IS NOT NULL OR release_reason IN ('bill_rejected','bill_withdrawn','bill_failed')))`),
+]).enableRLS();

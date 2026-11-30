@@ -1,3 +1,5 @@
+import {PaymentService} from "./payment-ledger";
+import {fixtureDatabase} from "./test-helpers/billing-fixture";
 import { BankStore } from "./bank-store";
 import test from "node:test";
 import { once } from "node:events";
@@ -9,7 +11,7 @@ import session from "express-session";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableColumns } from "drizzle-orm";
-import { erpActivity, erpChannels, erpBankReviews } from "../../shared/erp-schema";
+import { erpActivity, erpChannels, erpBankReviews,erpBills,erpBillBankMatches,erpClients,erpPaymentSettings } from "../../shared/erp-schema";
 import * as appSchema from "../../shared/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
@@ -896,4 +898,32 @@ test("대표 검수 확정 SQL은 제출자와 대표를 따로 기록하고 대
   assert.match(calls[0].sql, /"submitted_by" = \$/);
   assert.ok(calls[0].params.includes(member.id));
   assert.doesNotMatch(calls[0].sql, /snapshot|source_sha256|input_digest/);
+});
+
+test("발행 완료 공급월 미수는 웹·오늘·봇에서 일치하고 봇에는 청구 상세를 보내지 않는다",async()=>{
+  const f=fixtureDatabase(),m=new Date(Date.now()+9*3600000).toISOString().slice(0,7),billId=member.id,clientId=member.id;
+  f.rows(erpPaymentSettings).push({id:1,startOn:m+"-01",autoEnabled:false,partnerPhrases:[],version:1});
+  f.rows(erpBills).push({id:billId,clientId,status:"issued",totalAmount:12500,supplyMonth:m+"-01",writtenOn:m+"-01",paymentVersion:1,contentVersion:1,title:"비공개 청구 제목"});
+  f.rows(erpClients).push({id:clientId,name:"시험거래처"});
+  f.rows(erpBillBankMatches).push({id:member.id,bankId:member.id,billId,allocatedAmount:7000,feeWon:500,method:"manual",releasedAt:null});
+  const router=createErpRouter(fixtureStore({payments:new PaymentService(f.db),linkedStaff:async()=>member}),{ERP_BOT_TOKEN:"fixture"});
+  for(const path of ["/receivables?month="+m,"/finance/today","/receivables/clients/"+clientId,"/bot/receivables?month="+m]){
+    const r=await request(router,{path,session:signedIn(),header:"Bearer fixture",slackUser:"U12345678"});
+    assert.equal(r.status,200);assert.equal(r.body.total,5000,path);assert.equal(r.body.included,1);
+    if(path.startsWith("/bot")){assert.equal(r.body.bills,undefined);assert.equal(r.body.clients[0].total,5000);assert.ok(!JSON.stringify(r.body).includes("비공개 청구 제목"));}
+  }
+});
+test("봇 입금 조회는 Bearer와 연결된 직원을 검사하고 출금·잔액과 은행 적요를 제한한다",async()=>{
+  let role:"member"|"owner"="member";
+  const {store,calls}=recordingStore(sql=>sql.includes("count(*)")?[[1,1300]]:sql.includes('from "erp_bank_transactions"')?
+    [[member.id,"2099-04-01","09:00:00","in",1300,"가상입금",1,"확인 필요",1300,...(sql.includes("balance_after")?[4000]:[])]]:[]);
+  const router=createErpRouter(fixtureStore({payments:store.payments,linkedStaff:async()=>({...member,role})}),{ERP_BOT_TOKEN:"fixture"});
+  const get=(suffix="",header="Bearer fixture",slackUser="U12345678")=>request(router,{path:"/bot/deposits"+suffix,header,slackUser});
+  assert.equal((await get("","Bearer invalid")).status,401);assert.equal((await get("","Bearer fixture","")).status,403);
+  assert.equal((await get("?direction=out")).status,403);assert.equal((await get("?includeBalance=true")).status,403);
+  const memberReply=await get();assert.equal(memberReply.status,200);assert.equal(memberReply.body.total,1300);
+  assert.equal(memberReply.body.items[0].balanceAfter,undefined);assert.equal(memberReply.body.items[0].memoMasked,undefined);
+  assert.ok(calls.filter(c=>c.sql.includes('from "erp_bank_transactions"')).every(c=>c.params.includes("in")&&!c.sql.includes("balance_after")));
+  role="owner";assert.equal((await get("?includeBalance=true")).body.items[0].balanceAfter,4000);
+  assert.equal((await request(router,{path:"/bank/transactions/"+member.id+"/classify",session:signedIn(),method:"POST"})).status,403);
 });

@@ -1,3 +1,4 @@
+import { ReceivablesPage } from "./Payments";
 import { BankPage } from "./Bank";
 import { BillsPage, NewBill, BillPage, ApprovalInbox, ApprovalPage } from "./Billing";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
@@ -78,6 +79,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
     <Switch>
       <Route path="/erp"><Launcher me={me} /></Route>
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
+      <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
       <Route path="/erp/bills"><BillsPage me={me}/></Route>
       <Route path="/erp/bills/new"><NewBill/></Route>
       <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>

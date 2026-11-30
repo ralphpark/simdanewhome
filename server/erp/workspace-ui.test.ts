@@ -6,7 +6,7 @@ import { WorkspaceSession, ErpError, type ErpRequest } from "../../client/src/er
 import { focusContent } from "../../client/src/erp/navigation";
 import { StatusBar } from "../../client/src/erp/components";
 import { groupedRows } from "../../client/src/erp/ErpList";
-import { formatValue, groups } from "../../client/src/erp/fields";
+import { formatValue, groups, paymentActivityText } from "../../client/src/erp/fields";
 import type { ErpStaff } from "../../shared/erp-schema";
 
 const owner: ErpStaff = { id: "owner-fixture", login: "owner", name: "대표", role: "owner", active: true, lastLoginAt: null };
@@ -140,4 +140,13 @@ test("route focus moves to the ERP main landmark without undoing scroll restorat
     return { focus(options: FocusOptions) { assert.deepEqual(options, { preventScroll: true }); focused = true; } } as HTMLElement;
   } });
   assert.ok(focused);
+});
+
+
+test("입금 활동 사유 코드는 은행·청구 화면에 한글로 표시하고 기존 메모를 보존한다", () => {
+  assert.equal(paymentActivityText("wrong_bill"), "연결 해제 · 잘못 연결한 청구");
+  assert.equal(paymentActivityText("bill_failed"), "연결 해제 · 발행 실패");
+  assert.equal(paymentActivityText("manual_match"), "수동 연결");
+  assert.equal(paymentActivityText("non_bill_pg"), "청구 아님 · PG 정산");
+  assert.equal(paymentActivityText("이전 활동 메모"), "이전 활동 메모");
 });

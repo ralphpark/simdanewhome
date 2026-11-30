@@ -1,3 +1,5 @@
+import { matchAfterCommit } from "./payment-ledger";
+import { releaseForBill } from "./payment-postings";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   erpBills as b,
@@ -251,7 +253,7 @@ export class DbIssueLedger implements IssueLedger {
     });
   }
   async record(original: Attempt, e: Evidence): Promise<Outcome> {
-    return this.db.transaction(async (tx) => {
+    const outcome:Outcome=await this.db.transaction(async (tx) => {
       const [bill] = await tx.select().from(b).where(eq(b.id, original.billId)).for("update");
       if (
         !bill ||
@@ -326,8 +328,11 @@ export class DbIssueLedger implements IssueLedger {
               : (message ?? "기존 발행 상태 대조 · 결과 대기"),
         "reconcile",
       );
+      if (failed) await releaseForBill(tx,bill.id,null,"bill_failed");
       return completed ? "completed" : failed ? "failed" : accepted ? "issued" : "skipped";
     });
+    if(outcome==="completed") await matchAfterCommit(this.db,{billId:original.billId});
+    return outcome;
   }
   async markChecked(id: string) {
     await this.db

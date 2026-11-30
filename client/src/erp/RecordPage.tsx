@@ -1,3 +1,4 @@
+import { ClientFinance } from "./Payments";
 import { useState, useSyncExternalStore } from "react";
 import { useSearch } from "wouter";
 import { Check, ChevronLeft, ChevronRight, MoreHorizontal, Plus } from "lucide-react";
@@ -175,7 +176,7 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
       {(kind === "clients" || (kind === "sites" && parent.data)) && <div className="erp-record-ribbon">
         {client && <div className="erp-record-smart"><SmartButton title="현장" value={client.siteCount} icon={<AppIcon app="visits" size={32} />} onClick={showSites} />
           <SmartButton title="청구 · 1B" value="—" icon={<AppIcon app="billing" size={32} />} disabled />
-          <SmartButton title="미수금 · 1C" value="—" icon={<AppIcon app="receivables" size={32} />} disabled />
+          <ClientFinance id={client.id}/>
           <SmartButton title="견적·계약 · 2A" value="—" icon={<AppIcon app="quote" size={32} />} disabled /></div>}
         {kind === "sites" && parent.data && <div className="erp-record-smart"><SmartButton title="거래처" value={parent.data.name} href={parentPath} icon={<AppIcon app="clients" size={32} />} /></div>}
         {kind === "clients" && <StatusBar value={String(shown.status)} disabled={saving || Boolean(row?.archivedAt)} onChange={status => {

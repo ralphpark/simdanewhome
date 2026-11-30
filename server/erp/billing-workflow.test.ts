@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Express, RequestHandler } from "express";
-import { erpActivity, erpApprovals, erpBillIssueAttempts, erpBills, erpClients, erpStaff } from "../../shared/erp-schema";
+import { erpBankTransactions, erpBillBankMatches, erpActivity, erpApprovals, erpBillIssueAttempts, erpBills, erpClients, erpStaff } from "../../shared/erp-schema";
 import { createBoltaClient } from "../bolta-client";
 import { DbIssueLedger, processBill } from "./bill-issue";
 import { invalidateMasterBills, invalidateOwnerBills } from "./billing-records";
@@ -966,3 +966,29 @@ test("한 번에 등록·승인 요청 중 결재가 실패하면 초안·활동
   f.rows(erpClients)[0].businessNumber=null;
   await assert.rejects(f.service.draftPreview(f.member,f.memberUser,draft,true),/사업자번호/);
 });
+
+for (const action of ["reject","withdraw","failed"] as const)
+  test("1C 배분은 청구 "+action+"와 같은 트랜잭션에서 해제되며 미확정 발행 동안 유지된다",async()=>{
+    const f=setup(),id=await f.make(),approval=await f.request(id),bankId=randomUUID();
+    f.rows(erpBankTransactions).push({id:bankId,version:1});
+    f.rows(erpBillBankMatches).push({id:randomUUID(),bankId,billId:id,allocatedAmount:8500,feeWon:500,method:"manual",releasedAt:null});
+    await assert.rejects(f.service.patch(id,f.member,{expectedVersion:1,expectedStatus:"requested",supplyAmount:14000}),{status:409});
+    const transition=()=>action==="reject"?f.service.decide(approval,f.owner,"reject",{expectedVersion:1,reason:"검수 반려"}):
+      action==="withdraw"?f.service.transition(id,f.member,"withdraw",{expectedVersion:1}):
+      f.service.retry(id,f.owner,true,{expectedVersion:1});
+    if(action==="failed"){
+      f.flags.detail="pending";await f.service.decide(approval,f.owner,"approve",{expectedVersion:1});
+      assert.equal(f.bill(id).status,"issuing");assert.equal(f.rows(erpBillBankMatches)[0].releasedAt,null);
+      f.flags.status="rejected";
+    }
+    f.failCommitWhen(s=>Boolean(s.erp_bill_bank_matches[0].releasedAt));
+    await assert.rejects(transition);
+    assert.equal(f.rows(erpBillBankMatches)[0].releasedAt,null);
+    assert.equal(f.bill(id).status,action==="failed"?"issuing":"requested");
+    await transition();
+    const link=f.rows(erpBillBankMatches)[0];
+    assert.equal(link.releaseReason,{reject:"bill_rejected",withdraw:"bill_withdrawn",failed:"bill_failed"}[action]);
+    const auditRows = f.rows(erpActivity).filter(entry=>entry.changes?.matchId?.[1]===link.id);
+    assert.deepEqual(auditRows.map(entry=>entry.note),[link.releaseReason,link.releaseReason]);
+    assert.ok(link.releasedAt);assert.equal(f.rows(erpBankTransactions)[0].version,2);assert.equal(f.bill(id).paymentVersion,2);
+  });

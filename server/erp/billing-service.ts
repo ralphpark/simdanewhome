@@ -1,3 +1,5 @@
+import { matchAfterCommit } from "./payment-ledger";
+import { assertUnallocated, releaseForBill } from "./payment-postings";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -206,6 +208,7 @@ export class BillingService {
       validParties(updated.clientId, updated.siteId, ctx);
       validateAmount(updated);
       if (!Object.entries(fields).some(([k, v]) => !isDeepStrictEqual(bill[k as keyof ErpBill],v))) return { id };
+      if (bill.clientId !== updated.clientId || amountsFor(bill).total !== amountsFor(updated).total) await assertUnallocated(tx,id);
       await closeApproval(tx, id, staffId, "청구 내용 변경");
       await tx
         .update(b)
@@ -443,6 +446,7 @@ export class BillingService {
         .update(b)
         .set({ status: approved ? "approved" : "draft", updatedAt: now, ...(!approved && { contentVersion: nextVersion }) })
         .where(eq(b.id, bill.id));
+      if (!approved) await releaseForBill(tx,bill.id,staffId,"bill_rejected");
       await logBill(tx, bill.id, staffId, message, decision, "bill", {
         approvalId: [null, id],
         status: ["requested", approved ? "approved" : "draft"],
@@ -549,6 +553,7 @@ export class BillingService {
         if (staff.role !== "owner" && (bill.status === "approved" || approval.requestedBy !== staffId)) throw denied();
         await closeApproval(tx, id, staffId, "승인 철회" + noteReason(input.reason));
       } else {
+        if (action === "cancel") await assertUnallocated(tx,id);
         if (action === "reopen" ? bill.status !== "failed" : !["draft", "failed"].includes(bill.status)) throw conflict();
         if (!input.reason) throw new ErpStoreError(400, "사유를 입력해 주세요.");
       }
@@ -669,12 +674,14 @@ export class BillingService {
           lastCheckedAt: at,
         })
         .where(eq(b.id, id));
+      if (input.target === "failed" || input.target === "draft") await releaseForBill(tx,id,staffId,input.target==="failed"?"bill_failed":"bill_withdrawn");
       await logBill(tx, id, staffId, "이관 자료 확인 · " + input.reason, "resolve_review", "bill", {
         status: ["review", input.target],
       });
       return { id, status: input.target };
     });
     if (!result) throw conflict("기존 참조에서 접수가 확인되었습니다. 원본 발행 결과를 대조해 주세요.");
+    if(result.status==="issued") await matchAfterCommit(this.db,{billId:id});
     return result;
   }
 }

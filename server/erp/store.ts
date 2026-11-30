@@ -1,3 +1,4 @@
+import { PaymentService } from "./payment-ledger";
 import { BankStore } from "./bank-store";
 import { BillingService } from "./billing-service";
 import { invalidateMasterBills, invalidateOwnerBills } from "./billing-records";
@@ -41,11 +42,12 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "approval" | "bank_import">;
+type Entity = Exclude<ActivityEntry["entity"], "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
+  payments: PaymentService;
   bank: BankStore;
   billing: BillingService;
   listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
@@ -187,9 +189,11 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly payments: PaymentService;
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.payments = new PaymentService(db);
     this.bank = new BankStore(db);
     this.billing = new BillingService(db);
   }

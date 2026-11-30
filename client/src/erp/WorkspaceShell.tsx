@@ -1,3 +1,4 @@
+import { TodayFinance } from "./Payments";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, LogOut, Search, UserRound } from "lucide-react";
 import { useLocation } from "wouter";
@@ -16,7 +17,7 @@ const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }
   { key: "quote", stage: "2A", mobileLabel: "견적·서명" },
   { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
   { key: "bank", path: "/erp/bank" },
-  { key: "receivables", stage: "1C" },
+  { key: "receivables", path: "/erp/receivables" },
   { key: "visits", stage: "2B" },
   { key: "inventory", stage: "2C" },
   { key: "purchase", stage: "2C" },
@@ -72,6 +73,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
           ? <ErpLink key={key} href={path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
+      {!search && <TodayFinance/>}
       {!visible.length && <p className="erp-launch-no-results" role="status">검색한 이름의 앱이 없습니다.</p>}
     </section>
     <footer>{company} · 심다 ERP</footer>
@@ -82,8 +84,10 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : undefined, hint: owner ? undefined : "대표 전용" };
+  if (location.startsWith("/erp/receivables")) return {app:"receivables",name:"미수금",items:[{label:"공급월별 미수",path:"/erp/receivables",selected:true}]};
   if (location.startsWith("/erp/bank")) return { app: "bank", name: appIcons.bank.label, items: [
     { label: "은행 원장", path: "/erp/bank", selected: location === "/erp/bank" },
+    { label: "짝 맞추기", path: "/erp/bank/matching", selected: location === "/erp/bank/matching" },
     { label: "가져오기", path: "/erp/bank/import", selected: location === "/erp/bank/import" },
     { label: "가져오기 기록", path: "/erp/bank/history", selected: location === "/erp/bank/history" },
   ] };

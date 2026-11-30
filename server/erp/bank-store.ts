@@ -1,3 +1,4 @@
+import {matchAfterCommit} from "./payment-ledger";
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { db } from "../db";
 import type { BankFilters, BankItem, BankSummary } from "../../shared/erp-bank";
@@ -49,7 +50,7 @@ export function visibleDirection(actor: BankActor, direction?: "in" | "out") {
 export class BankStore {
   readonly imports: BankImports;
   constructor(private readonly database: typeof db, previewSecret?: () => string | undefined) {
-    this.imports = new BankImports(this.run, previewSecret);
+    this.imports = new BankImports(this.run, previewSecret, Date.now, batchId=>matchAfterCommit(this.database,{batchId}));
   }
 
   private readonly run: RunBank = (actor, alias, key, write, work) =>
@@ -150,7 +151,7 @@ export class BankStore {
             const group = plan.inserts.slice(offset, offset + 200);
             await tx
               .insert(ledger)
-              .values(group.map((row) => ({ ...row, accountAlias: input.alias, importId: batch.id })));
+              .values(group.map((row) => ({ ...row, autoBlocked: input.decisions[row.sourceRow] === "separate", accountAlias: input.alias, importId: batch.id })));
           }
           const separate = Object.entries(input.decisions)
             .filter(([, value]) => value === "separate")

@@ -1,3 +1,4 @@
+import { Matching } from "./Payments";
 import { useEffect, useState } from "react";
 import {
   accountAliases,
@@ -21,8 +22,8 @@ type Page<T> = { items: T[]; hasMore: boolean };
 const won = (n: number) => n.toLocaleString("ko-KR") + "원";
 const statusNames = { new: "신규", duplicate: "중복", conflict: "충돌" } as const;
 const columnKeys = Object.keys(bankColumns) as BankColumn[];
-const labels = { ledger: "은행 원장", import: "거래표 가져오기", history: "가져오기 기록" };
-const paths = { ledger: "/erp/bank", import: "/erp/bank/import", history: "/erp/bank/history" };
+const labels = { matching: "짝 맞추기", ledger: "은행 원장", import: "거래표 가져오기", history: "가져오기 기록" };
+const paths = { matching: "/erp/bank/matching", ledger: "/erp/bank", import: "/erp/bank/import", history: "/erp/bank/history" };
 
 function Pages({ page, next, change }: { page: number; next: boolean; change: (page: number) => void }) {
   if (page === 1 && !next) return null;
@@ -292,13 +293,15 @@ function Import({ owner, reviewId, onResolved }: { owner: boolean; reviewId?: st
     setError("");
     try {
       let message = "가져오기를 확인했습니다.";
-      if (reviewId)
-        await send(reviewPath + "/approve", "POST", {
+      let warning:string|undefined;
+      if (reviewId) {
+        const result=await send<{warning?:string}>(reviewPath + "/approve", "POST", {
           decisions: reviewed.decisions,
           acceptChain: reviewed.acceptChain,
           token,
         });
-      else if (preview?.reviewToken) {
+        warning=result.warning;
+      } else if (preview?.reviewToken) {
         const { status } = await send<{ status: BankReviewItem["status"] }>("bank/reviews", "POST", {
           ...reviewed,
           token,
@@ -308,9 +311,12 @@ function Import({ owner, reviewId, onResolved }: { owner: boolean; reviewId?: st
           approved: "대표가 이미 확정한 요청입니다.",
           rejected: "대표가 반려한 요청입니다.",
         }[status];
-      } else await send("bank/imports/confirm", "POST", { ...reviewed, token });
+      } else {
+        const result=await send<{warning?:string}>("bank/imports/confirm", "POST", { ...reviewed, token });
+        warning=result.warning;
+      }
       source({});
-      setDone(message);
+      setDone(warning?message+" "+warning:message);
       onResolved?.();
       void refresh();
     } catch (e) {
@@ -584,7 +590,7 @@ function Import({ owner, reviewId, onResolved }: { owner: boolean; reviewId?: st
 }
 export function BankPage({ view, owner }: { view?: string; owner: boolean }) {
   const tab = view ?? "ledger";
-  if (tab !== "ledger" && tab !== "import" && tab !== "history") return <p>은행 화면을 찾을 수 없습니다.</p>;
+  if (tab !== "matching" && tab !== "ledger" && tab !== "import" && tab !== "history") return <p>은행 화면을 찾을 수 없습니다.</p>;
   return (
     <section className="bank-page">
       <header>
@@ -597,7 +603,7 @@ export function BankPage({ view, owner }: { view?: string; owner: boolean }) {
           ))}
         </nav>
       </header>
-      {tab === "import" ? (
+      {tab === "matching" ? <Matching owner={owner}/> : tab === "import" ? (
         <Import owner={owner} />
       ) : tab === "history" ? (
         <>

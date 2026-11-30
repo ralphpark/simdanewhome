@@ -1,3 +1,4 @@
+import { reasons, releaseReasons, type PaymentActivityCode } from "@shared/erp-payments";
 import { billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, visitCycles } from "@shared/erp-options";
 import type { ErpChannel, ErpClient, ErpSite } from "@shared/erp-schema";
 
@@ -10,6 +11,22 @@ export type FieldGroup = { title: string; fields: Field[] };
 type Definition<T> = { title: string; fields: (Field & { key: keyof T })[] }[];
 export const labels = { clients: "거래처", sites: "현장", channels: "채널·결제" };
 export const entities = { clients: "client", sites: "site", channels: "channel" } as const;
+
+const paymentActivityLabels: Record<PaymentActivityCode, string> = {
+  ...releaseReasons,
+  bill_rejected: "청구 반려", bill_withdrawn: "승인 철회", bill_failed: "발행 실패",
+  non_bill_internal: "청구 아님 · " + reasons.internal, non_bill_pg: "청구 아님 · " + reasons.pg,
+  non_bill_loan: "청구 아님 · " + reasons.loan, non_bill_other: "청구 아님 · " + reasons.other,
+  non_bill_reverted: "청구 아님 해제", manual_match: "수동 연결",
+  bill_number: "자동 연결 · 청구번호 확인", verified_payer_alias: "자동 연결 · 고정 입금자 확인",
+  payment_settings_updated: "수납 설정 변경", payment_history_checked: "과거 수납 이력 대조 완료",
+};
+export function paymentActivityText(note: string | null) {
+  if (!note || !Object.hasOwn(paymentActivityLabels, note)) return note;
+  const label = paymentActivityLabels[note as PaymentActivityCode];
+  const released = Object.hasOwn(releaseReasons, note) || ["bill_rejected","bill_withdrawn","bill_failed"].includes(note);
+  return released ? "연결 해제 · " + label : label;
+}
 
 export function recordInitial(name: string) {
   return Array.from(name.trim().replace(/^법무법인\s+/, ""))[0] ?? "";

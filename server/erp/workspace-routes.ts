@@ -1,3 +1,4 @@
+import {allocationInput,releaseInput,classifyInput,historyInput,settingsInput,depositQuery,financeQuery} from "../../shared/erp-payments";
 import { bankFilters, bankInput, bankReviewChoices } from "../../shared/erp-bank";
 import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
 import { deliveryInput, snapshotSummary } from "./slack-billing";
@@ -131,6 +132,16 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     return staff;
   }
   const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
+  router.get("/bot/deposits",handle(async(req,res)=>{
+    const staff=await readStaff(req);
+    res.json(await store.payments.deposits(staff.role,depositQuery.parse(req.query)));
+  }));
+  router.get("/bot/receivables",handle(async(req,res)=>{
+    await readStaff(req);
+    const {month,clientId}=financeQuery.parse(req.query);
+    const {bills,clients,...summary}=await store.payments.finance(month,clientId);
+    res.json({...summary,clients:clients.slice(0,20),hasMore:clients.length>20});
+  }));
   router.get("/bot/bills", handle(async (req, res) => {
     const staff = await readStaff(req);
     res.json(await store.botBills(botBillsQuery.parse(req.query),staff.id));
@@ -233,6 +244,34 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     const filters = bankFilters.parse(req.query);
     res.json(await store.bank.transactions(res.locals.erpStaff, filters));
   }));
+  router.get("/bank/matching",handle(async(req,res)=>res.json(await store.payments.deposits(res.locals.erpStaff.role,depositQuery.parse(req.query)))));
+  router.get("/bank/transactions/:id/candidates",handle(async(req,res)=>{
+    const {search}=z.object({search:z.string().trim().max(100).default("")}).strict().parse(req.query);
+    res.json(await store.payments.detail(uuid.parse(req.params.id),res.locals.erpStaff.role,search));
+  }));
+  router.get("/bank/matches/settings",requireOwner,handle(async(_req,res)=>res.json(await store.payments.settings())));
+  router.patch("/bank/matches/settings",requireOwner,handle(async(req,res)=>res.json(await store.payments.configure(res.locals.erpStaff.id,settingsInput.parse(req.body)))));
+  router.post("/bank/matches/auto",requireOwner,handle(async(req,res)=>{
+    emptyBody.parse(req.body);res.json(await store.payments.sweep(res.locals.erpStaff.id));
+  }));
+  router.post("/bank/matches/confirm",handle(async(req,res)=>res.json(await store.payments.confirm(res.locals.erpStaff.id,allocationInput.parse(req.body)))));
+  router.post("/bank/matches/release",handle(async(req,res)=>res.json(await store.payments.release(res.locals.erpStaff.id,releaseInput.parse(req.body)))));
+  router.post("/bank/transactions/:id/classify",requireOwner,handle(async(req,res)=>{
+    const input=classifyInput.parse(req.body);
+    if(uuid.parse(req.params.id)!==input.bankId)throw new ErpStoreError(400,"거래를 다시 선택해 주세요.");
+    res.json(await store.payments.classify(res.locals.erpStaff.id,input));
+  }));
+  router.get("/receivables",handle(async(req,res)=>{
+    const {month,clientId}=financeQuery.parse(req.query);res.json(await store.payments.finance(month,clientId));
+  }));
+  router.get("/receivables/clients/:id",handle(async(req,res)=>{
+    const {month}=financeQuery.omit({clientId:true}).parse(req.query);res.json(await store.payments.finance(month,uuid.parse(req.params.id)));
+  }));
+  router.get("/finance/today",handle(async(_req,res)=>{
+    const {bills,clients,...summary}=await store.payments.finance();res.json(summary);
+  }));
+  router.get("/bills/:id/payments",handle(async(req,res)=>res.json(await store.payments.bill(uuid.parse(req.params.id)))));
+  router.post("/bills/:id/check-payment-history",requireOwner,handle(async(req,res)=>res.json(await store.payments.checkHistory(res.locals.erpStaff.id,uuid.parse(req.params.id),historyInput.parse(req.body)))));
   router.get("/bank/imports", handle(async (req, res) => {
     const { page } = bankPage.parse(req.query);
     res.json(await store.bank.history(res.locals.erpStaff, page));

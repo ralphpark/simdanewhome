@@ -17,7 +17,7 @@ export function selectionValues(value: string | string[] | null): string[] {
 export const settlementBanks = ["국민은행", "농협은행", "없음"] as const;
 export const staffRoles = ["owner", "member"] as const;
 export const roleLabels = { owner: "대표", member: "직원" } as const;
-export const activityEntities = ["client", "site", "channel", "staff", "auth", "bill", "approval", "bank_import"] as const;
+export const activityEntities = ["client", "site", "channel", "staff", "auth", "bill", "approval", "bank_import", "bank_transaction", "payment_settings"] as const;
 export const activityActions = ["read", "create", "update", "archive", "restore", "note", "import", "login", "login_failed", "password", "unlock",
   "request_approval", "approve", "reject", "close_approval", "withdraw", "cancel", "reopen", "issue", "reconcile", "resolve_review"] as const;
 export const actionLabels = { read: "조회", create: "생성", update: "수정", archive: "보관", restore: "복원", note: "메모", import: "가져오기", login: "로그인", login_failed: "로그인 실패", password: "비밀번호 변경", unlock: "잠금 해제",
@@ -34,4 +34,4 @@ export const taxTypes = ["TAXABLE", "TAX_FREE"] as const;
 export const taxTypeLabels = { TAXABLE: "과세 세금계산서", TAX_FREE: "면세 계산서" } as const;
 export const approvalStates = ["pending", "approved", "rejected", "closed", "consumed"] as const;
 export const approvalStateLabels = { pending: "대기", approved: "승인", rejected: "반려", closed: "종료", consumed: "발행에 사용" } as const;
-export const activityEntityLabels = { client: "거래처", site: "현장", channel: "채널", staff: "직원", auth: "인증", bill: "청구", approval: "결재", bank_import: "입금 가져오기" } as const;
+export const activityEntityLabels = { client: "거래처", site: "현장", channel: "채널", staff: "직원", auth: "인증", bill: "청구", approval: "결재", bank_import: "입금 가져오기", bank_transaction: "은행 거래", payment_settings: "수납 설정" } as const;

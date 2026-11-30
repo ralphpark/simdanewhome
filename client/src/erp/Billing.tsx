@@ -1,3 +1,4 @@
+import { BillPayments } from "./Payments";
 import { useQuery } from "@tanstack/react-query";
 import { cloneElement, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 import type { ClientDetail, ErpClient, ErpStaff } from "@shared/erp-schema";
@@ -674,6 +675,7 @@ export function BillPage({ id, me }: { id: string; me: ErpStaff }) {
               <button onClick={() => setPanel("")}>닫기</button>
             </div>
           )}
+          <BillPayments id={id} owner={owner} issued={st==="issued"}/>
           {owner && st === "review" && <Resolve bill={bill} />}
         </div>
         <Chatter id={id} entity="bill" />

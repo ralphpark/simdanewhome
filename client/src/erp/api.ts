@@ -45,9 +45,9 @@ export function useWorkspaceRequest(): ErpRequest {
   return useCallback(<T,>(path: string, method?: string, data?: unknown, signal?: AbortSignal) =>
     send<T>(path, method, data, signal ?? lifetime.current?.signal), [send]);
 }
-export function useErpQuery<T>(path: string, enabled = true) {
+export function useErpQuery<T>(path: string, enabled = true, keepPrevious = false) {
   const send = useWorkspaceRequest();
-  return useQuery<T>({ queryKey: [path], queryFn: ({ signal }) => send<T>(path, "GET", undefined, signal), enabled });
+  return useQuery<T>({ queryKey: [path], queryFn: ({ signal }) => send<T>(path, "GET", undefined, signal), enabled, placeholderData: keepPrevious ? previous => previous : undefined });
 }
 
 export function useRefresh() {

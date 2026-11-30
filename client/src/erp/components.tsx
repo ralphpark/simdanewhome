@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { actionLabels, billStatusLabels, clientStatuses, type BillStatus } from "@shared/erp-options";
 import type { ActivityEntry, StaffOption } from "@shared/erp-schema";
 import { ErpError, errorText, useWorkspaceRequest, useErpQuery, useRefresh } from "./api";
-import { clockLabel, dateLabel, fieldLabel, formatValue, timeValue } from "./fields";
+import { clockLabel, dateLabel, fieldLabel, formatValue, paymentActivityText, timeValue } from "./fields";
 import { ErpLink, useDirty } from "./navigation";
 
 export function Busy() {
@@ -106,7 +106,7 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
         <ol>{entries.map(entry => <li key={entry.id}>
           <span aria-hidden="true" className="erp-history-avatar" data-system={!entry.staffName}>{(entry.staffName ?? "시스템").slice(0, 1)}</span>
           <div className="erp-history-body"><div className="erp-history-byline"><strong>{entry.staffName ?? "시스템"}</strong> · {actionLabels[entry.action]} · <time dateTime={entry.createdAt}>{clockLabel(entry.createdAt)}</time></div>
-            {entry.note && <p>{entry.note}</p>}
+            {entry.note && <p>{entity === "bill" && entry.action === "update" ? paymentActivityText(entry.note) : entry.note}</p>}
             {entry.changes && <ul>{Object.entries(entry.changes).map(([key, [before, after]]) =>
               <li key={key}><span>{fieldLabel(entity, key)}</span> {(key === "businessNumber" || key === "invoiceEmail") && after === "변경됨" ? <strong>변경됨</strong> : <><del>{activityValue(key, before)}</del> → <strong className={after == null || after === "" || (Array.isArray(after) && !after.length) ? "erp-value-empty" : undefined}>{activityValue(key, after)}</strong></>}</li>)}</ul>}
           </div>
