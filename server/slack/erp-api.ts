@@ -6,7 +6,7 @@ export class ErpApiError extends ToolError {
     super(message);
   }
 }
-export type ErpConfig = { baseUrl: string; token?: string };
+export type ErpConfig = { baseUrl: string; token?: string; team?: string };
 export function erpUrl(path: string, baseUrl = process.env.ERP_BASE_URL || "https://simda.kr") {
   const url = new URL(path, baseUrl);
   if (
@@ -33,6 +33,7 @@ export function createErpRequest(fetchImpl: typeof fetch = fetch, erp?: ErpConfi
       method,
       headers: {
         Authorization: "Bearer " + token,
+        ...(erp?.team && { "X-ERP-Slack-Team-Id": erp.team }),
         ...(user && { "X-ERP-Slack-User-Id": user }),
         ...(body && { "Content-Type": "application/json" }),
       },

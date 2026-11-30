@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { paymentNotice } from "./invoice-draft";
 import { tools } from "./erp-tools";
-import type { ModelCall, ModelRoute } from "./model";
+import { isCreditError, type ModelCall, type ModelRoute } from "./model";
 import { clientBillingNotice, clientNameRequest, isWriteTool, missingChoiceNotice, roles, writeInstructions, type RoleName } from "./roles";
 
 const system = `당신은 주식회사 에스아이엠지오(브랜드 심다·심고)의 CEO 비서입니다. 대표와 박근수를 돕습니다.
@@ -34,11 +34,16 @@ export class AssistantError extends Error {
   }
 }
 
+export function financialQuestion(text: string) {
+  if (/입\s*[금급]|미\s*수|통장|은행|수납|송금|미납|잔액/.test(text)) return true;
+  const received = /들어온|들어왔|받은/.test(text);
+  const money = /돈|금액|대금|얼마|거래\s*내역|[0-9][0-9,만천백\s]*원/.test(text);
+  return received && (money || /(?:들어온|받은)\s*(?:거|게|건|것).*세금계산서/.test(text));
+}
 export async function answerQuestion(context: string[], question: string, call: ModelCall, execute: Execute, role: RoleName = "ceo",
   propose?: (tool: Pick<Anthropic.ToolUseBlock, "name" | "input">) => Promise<string>, billingEnabled = true) {
-  if (role === "invoices" && !billingEnabled) return billingAccessNotice;
-  const asksAboutPayment = role === "invoices" && /입금/.test(question);
-  if (asksAboutPayment && !/계산서|발행|발급|청구/.test(question)) return paymentNotice;
+  if ((role === "invoices" || role==="deposits") && !billingEnabled) return billingAccessNotice;
+  if (role==="invoices" && financialQuestion(question)) return paymentNotice;
   const { instructions, tools: roleTools, requiresChannelLookup } = roles[role];
   const allowedNames = roleTools.filter(n => billingEnabled || !["find_bills","create_bill_draft","request_bill_approval"].includes(n));
   const roleSystem = [system, instructions, billingEnabled ? "" : billingAccessNotice].filter(Boolean).join("\n");
@@ -54,8 +59,16 @@ export async function answerQuestion(context: string[], question: string, call: 
   let historyRoute: ModelRoute | undefined;
   let restarts = 0;
   let hasClientLookup = false;
+  const primaryOnly=role==="deposits" || financialQuestion(question);
   for (let round = 1; round <= 6; round++) {
-    const { route, reply } = await call({ system: roleSystem, messages, tools: availableTools, max_tokens: 8000 }, historyRoute);
+    let result:Awaited<ReturnType<ModelCall>>;
+    try {
+      result=await call({system:roleSystem,messages,tools:availableTools,max_tokens:8000},historyRoute,primaryOnly);
+    } catch(error) {
+      if(primaryOnly && isCreditError(error)) return "입금 업무 모델을 지금 이용할 수 없습니다. 잠시 뒤 다시 요청해 주세요.";
+      throw error;
+    }
+    const {route,reply}=result;
     if (!reply || (historyRoute && route !== historyRoute)) {
       if (restarts >= 2) throw new AssistantError("ModelRouteChangedTooOften");
       restarts++;
@@ -92,9 +105,7 @@ export async function answerQuestion(context: string[], question: string, call: 
           if (!allowedNames.includes(tool.name)) {
             results.push({ type: "tool_result", tool_use_id: tool.id, is_error: true, content: "이 역할에서 사용할 수 없는 도구입니다." });
           } else if (isWriteTool(tool.name)) {
-            const suggestion = asksAboutPayment && tool.name==="create_bill_draft" && tool.input && typeof tool.input==="object" ?
-              {...tool,input:{...tool.input,paymentMentioned:true}} : tool;
-            confirmations.push(propose ? await propose(suggestion) : "등록 제안을 준비할 수 없습니다.");
+            confirmations.push(propose ? await propose(tool) : "등록 제안을 준비할 수 없습니다.");
           } else {
             const result = await execute(tool);
             results.push(result);

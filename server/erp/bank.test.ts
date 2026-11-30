@@ -18,6 +18,7 @@ const input = (content: string, more: Partial<BankInput> = {}): BankInput =>
 
 function memory() {
   const rows: SavedRow[] = [];
+  const periods:{from:string;to:string}[]=[];
   const batches = new Map<string, { id: string; submittedBy: string }>();
   const receipts = new Map<string, { staffId: string; inputDigest: string; resultIds: string[] }>();
   const reviews = new Map<string, Review>();
@@ -38,9 +39,16 @@ function memory() {
       },
       previous: async (key) => receipts.get(key),
       batch: async (account, hash) => batches.get(account + hash),
+      captureLedger:async(_alias,first,last)=>{
+        const key=(r:{tradedOn:string;tradedTime:string|null})=>r.tradedOn+" "+(r.tradedTime??"");
+        const sorted=[...rows].sort((a,b)=>key(a).localeCompare(key(b)));
+        return {prior:sorted.filter(r=>key(r)<key(first)).reverse().slice(0,2),within:sorted.filter(r=>key(r)>=key(first) && key(r)<=key(last))};
+      },
+      sheetPeriods: async () => periods,
       candidates: async (_account, dates) => rows.filter((r) => dates.includes(r.tradedOn)),
       insert: async (source, parsed, plan, submission) => {
         const id = randomUUID();
+        if(source.kind==="xlsx" || source.kind==="csv") periods.push({from:plan.preview.period[0],to:plan.preview.period[1]});
         batches.set(source.alias + parsed.hash, { id, submittedBy: submission.staffId });
         batchActors.set(id, actor.id);
         rows.push(...plan.inserts.map((r) => ({ ...r, id: randomUUID() })));
@@ -416,4 +424,142 @@ test("대표 검수 중 원장이 변하면 옛 토큰을 거부하고 충돌 �
   assert.ok(decided.token);
   await db.service.approveReview(owner, id, choices, "s", decided.token);
   assert.equal(db.rows.length, 1);
+});
+
+const imageSource = (hash: string) => ({
+  source: { kind: "image", fileId: "F123", channel: "C0CN3JYEUHX", team: "T123", sha256: digest(hash) },
+  requestKey: randomUUID(),
+  expectedPeriod:{from:"2099-04-08",to:"2099-04-09"},
+  capture: {
+    openingBalance: 1000,
+    uncertain: false,
+    rows: [
+      {
+        date: "2099-04-08",
+        time: "10:10",
+        direction: "in",
+        amount: 73,
+        balance: 1073,
+        party: "가상입금",
+        memo: null,
+      },
+      {
+        date: "2099-04-09",
+        time: "10:10",
+        direction: "out",
+        amount: 13,
+        balance: 1060,
+        party: "가상출금",
+        memo: null,
+      },
+    ],
+  },
+});
+for (const mode of ["잔액 불일치", "시작 잔액 없음", "불확실 OCR", "한 행"]) {
+  test("슬랙 캡처 " + mode + "는 대표 원본 대조까지 원장에 저장되지 않는다", async () => {
+    const f = memory(), raw = imageSource(mode);
+    if (mode === "잔액 불일치") raw.capture.rows[1].balance++;
+    if (mode === "시작 잔액 없음") Object.assign(raw.capture, { openingBalance: null });
+    if (mode === "불확실 OCR") raw.capture.uncertain = true;
+    if (mode === "한 행") raw.capture.rows.pop();
+    const p = await f.service.slackPreview(owner, raw, "slack/user");
+    assert.ok("ticket" in p && p.ticket);
+    assert.equal(p.review, true);
+    const pending = await f.service.slackConfirm(owner, p.ticket, "slack/user");
+    assert.equal(f.rows.length, 0);
+    const review = await f.service.reviewPreview(owner, pending.id, {}, "web");
+    assert.equal(review.token, undefined);
+    assert.equal(review.capture, true);
+    const checked = await f.service.reviewPreview(owner, pending.id, { acceptChain: true }, "web");
+    assert.ok(checked.token);
+    await f.service.approveReview(owner, pending.id, { acceptChain: true }, "web", checked.token);
+    assert.equal(f.rows.length, raw.capture.rows.length);
+  });
+}
+test("직원의 캡처 미리보기에는 출금·잔액이 없고 요청자·역할을 바꾸어 저장할 수 없다", async () => {
+  const f = memory(), raw = imageSource("binding");
+  const p = await f.service.slackPreview(member, raw, "slack/employee");
+  assert.ok("ticket" in p && p.ticket);
+  assert.equal(p.review, true);
+  assert.equal(p.outgoing, undefined);
+  assert.equal(p.rows.length, 1);
+  assert.doesNotMatch(JSON.stringify(p), /가상출금|1073|1060/);
+  await assert.rejects(f.service.slackConfirm(owner, p.ticket, "slack/employee"), { status: 409 });
+  await assert.rejects(f.service.slackConfirm(member, p.ticket, "slack/other"), { status: 409 });
+  const r = await f.service.slackConfirm(member, p.ticket, "slack/employee");
+  assert.equal(f.rows.length, 0);
+  assert.equal(f.reviews.get(r.id)?.snapshot?.source?.fileId, "F123");
+});
+test("캡처 미리보기 뒤 같은 기간 거래표가 도착하면 재검사하고 겹친 날짜만 제외한다", async () => {
+  const f = memory(), raw = imageSource("priority");
+  await f.save(input(csv("2099-04-07 10:00:00,19,,1000,가상,시험")));
+  const p = await f.service.slackPreview(owner, raw, "slack/user");
+  assert.ok("ticket" in p && p.ticket);
+  assert.equal(p.review, false);
+  await f.save(input(csv(deposit), { kind: "csv" }));
+  await assert.rejects(f.service.slackConfirm(owner, p.ticket, "slack/user"), { status: 409 });
+  const refreshed = await f.service.slackPreview(owner, raw, "slack/user");
+  assert.equal(refreshed.sheetExcluded, 1);
+  assert.equal(refreshed.rows.length, 1);
+  assert.ok("ticket" in refreshed && refreshed.ticket);
+  const result=await f.service.slackConfirm(owner,refreshed.ticket,"slack/user");
+  if(refreshed.review){
+    const approved=await f.service.reviewPreview(owner,result.id,{acceptChain:true},"web");
+    await f.service.approveReview(owner,result.id,{acceptChain:true},"web",approved.token!);
+  }
+  await f.service.slackConfirm(owner,refreshed.ticket,"slack/user");
+  assert.deepEqual(f.rows.map((r)=>r.amount),[19,1173,13]);
+});
+test("엑셀 기간이 캡처 전체를 덮으면 원장 저장 버튼을 발급하지 않는다", async () => {
+  const db = memory(), raw = imageSource("complete overlap");
+  await db.save(input(csv(deposit, withdrawal), { kind: "csv" }));
+  const p = await db.service.slackPreview(owner, raw, "dm");
+  assert.equal(p.sheetExcluded, 2);
+  assert.equal(p.rows.length, 0);
+  assert.ok(!("ticket" in p));
+  assert.equal(db.rows.length, 2);
+});
+test("같은 날 시각을 뒤집어야만 시작 잔액이 맞는 캡처는 대표 원본 대조가 필요하다",async()=>{
+  const f=memory(),raw=imageSource("reverse time");
+  raw.capture.openingBalance=1073;
+  Object.assign(raw.capture.rows[1],{date:raw.capture.rows[0].date,time:"10:20",amount:73,balance:1000});
+  const p=await f.service.slackPreview(owner,raw,"dm");
+  assert.equal(p.review,true);assert.equal(f.rows.length,0);
+});
+for(const kind of ["csv","xlsx"] as const)
+test("슬랙 "+kind+" 원본 바이트를 웹 파서로 미리보고 확인한 입금 한 건만 등록한다",async()=>{
+  const f=memory(),sheet=new ExcelJS.Workbook();
+  const rows=[["거래일","입금액","입금자명"],["2099-05-01",371,"가상입금자"]];
+  sheet.addWorksheet("가상거래").addRows(rows);
+  const bytes=kind==="csv"?Buffer.from(rows.map(row=>row.join(",")).join("\n")):Buffer.from(await sheet.xlsx.writeBuffer());
+  const raw={requestKey:randomUUID(),source:{team:"TABC",channel:"C0CN3JYEUHX",fileId:"FABC",kind,sha256:digest(bytes)},content:bytes.toString("base64")};
+  await assert.rejects(f.service.slackPreview(member,{...raw,source:{...raw.source,sha256:"0".repeat(64)}},"dm"),{status:409});
+  const p=await f.service.slackPreview(member,raw,"dm");
+  assert.equal(p.incoming,371);assert.equal(p.counts.new,1);assert.equal(f.rows.length,0);assert.ok("ticket" in p && p.ticket);
+  await f.service.slackConfirm(member,p.ticket,"dm");assert.equal(f.rows.length,1);
+});
+
+for(const fault of ["기준 없음","직전 잔액 불일치","기간 없음","날짜 오인식","기준 시각 중복","중간 행 누락"]){
+  test("캡처 내부 산식이 맞아도 "+fault+"이면 대표 원본 대조까지 보류한다",async()=>{
+    const f=memory(),raw=imageSource(fault);
+    if(fault!=="기준 없음") await f.save(input(csv("2099-04-07 09:00:00,31,,"+(fault==="직전 잔액 불일치"?999:1000)+",가상,기준")));
+    if(fault==="날짜 오인식") raw.capture.rows[1].date="2099-04-28";
+    if(fault==="기간 없음") delete (raw as Partial<typeof raw>).expectedPeriod;
+    if(fault==="기준 시각 중복") await f.save(input(csv("2099-04-07 09:00:00,17,,1000,가상,동시각")));
+    if(fault==="중간 행 누락") await f.save(input(csv("2099-04-08 14:00:00,18,,1091,가상,중간")));
+    const before=f.rows.length,p=await f.service.slackPreview(owner,raw,"dm");
+    assert.equal(p.review,true);assert.ok("ticket" in p && p.ticket);
+    const pending=await f.service.slackConfirm(owner,p.ticket,"dm");assert.equal(f.rows.length,before);
+    assert.equal((await f.service.reviewPreview(owner,pending.id,{},"web")).token,undefined);
+    const checked=await f.service.reviewPreview(owner,pending.id,{acceptChain:true},"web");assert.ok(checked.token);
+  });
+}
+test("확정 전에 직전 원장 잔액이 바뀌면 기존 캡처 확인표를 거절한다",async()=>{
+  const f=memory(),raw=imageSource("원장 변동");
+  await f.save(input(csv("2099-04-08 08:20:00,19,,1000,가상,직전")));
+  const p=await f.service.slackPreview(owner,raw,"dm");
+  assert.equal(p.review,false);assert.ok("ticket" in p && p.ticket);
+  await f.save(input(csv("2099-04-08 08:21:00,11,,1011,가상,추가")));
+  await assert.rejects(f.service.slackConfirm(owner,p.ticket,"dm"),{status:409});assert.equal(f.rows.length,2);
+  assert.equal((await f.service.slackPreview(owner,raw,"dm")).review,true);
 });

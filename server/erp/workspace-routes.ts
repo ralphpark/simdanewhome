@@ -1,3 +1,4 @@
+import { depositSource, slackBankPreview } from "../../shared/erp-slack-bank";
 import {allocationInput,releaseInput,classifyInput,historyInput,settingsInput,depositQuery,financeQuery} from "../../shared/erp-payments";
 import { bankFilters, bankInput, bankReviewChoices } from "../../shared/erp-bank";
 import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
@@ -107,7 +108,7 @@ function saveSession(req: Request) {
   return new Promise<void>((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
 }
 
-export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string } = { ERP_BOT_TOKEN: process.env.ERP_BOT_TOKEN }) {
+export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; ERP_SLACK_TEAM_ID?:string } = { ERP_BOT_TOKEN: process.env.ERP_BOT_TOKEN, ERP_SLACK_TEAM_ID:process.env.ERP_SLACK_TEAM_ID }) {
   const router = Router();
   router.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -132,11 +133,53 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     return staff;
   }
   const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
-  router.get("/bot/deposits",handle(async(req,res)=>{
+  function bankTeam(req: Request) {
+    if (!env.ERP_SLACK_TEAM_ID) {
+      throw new ErpStoreError(503, "입금 자료를 받을 슬랙 워크스페이스를 설정해 주세요.");
+    }
+    if (req.get("X-ERP-Slack-Team-Id") !== env.ERP_SLACK_TEAM_ID) {
+      throw new ErpStoreError(403, "등록된 슬랙 워크스페이스만 이용할 수 있습니다.");
+    }
+    return env.ERP_SLACK_TEAM_ID;
+  }
+  router.post(
+    "/bot/bank/imports/preview",
+    handle(async (req, res) => {
+      const team = bankTeam(req);
+      const staff = await linked(req.body?.slackUserId);
+      const { slackUserId: user, ...input } = slackBankPreview.extend({ slackUserId }).parse(req.body);
+      const session = "slack/" + team + "/" + user;
+      if (input.source.team !== team) throw new ErpStoreError(403, "다른 워크스페이스의 파일입니다.");
+      res.json(await store.bank.imports.slackPreview(staff, input, session));
+    }),
+  );
+  router.post(
+    "/bot/bank/imports/confirm",
+    handle(async (req, res) => {
+      const team = bankTeam(req);
+      const staff = await linked(req.body?.slackUserId);
+      const { slackUserId: user, ticket } = z.object({ slackUserId, ticket: z.string().min(1).max(3500000) })
+        .strict().parse(req.body);
+      const result = await store.bank.imports.slackConfirm(staff, ticket, "slack/" + team + "/" + user);
+      const pending = "status" in result && result.status === "pending";
+      res.json({success:true, ...result, ...(pending && {reviewOwner:await store.bank.reviewOwner()})});
+    }),
+  );
+  router.get(
+    "/bot/deposits/:id/payers",
+    handle(async (req, res) => {
+      bankTeam(req);
+      await readStaff(req);
+      res.json(await store.billing.depositPayers(uuid.parse(req.params.id)));
+    }),
+  );
+  router.post("/bot/deposits",handle(async(req,res)=>{
+    bankTeam(req);
     const staff=await readStaff(req);
-    res.json(await store.payments.deposits(staff.role,depositQuery.parse(req.query)));
+    res.json(await store.payments.deposits(staff.role,depositQuery.parse(req.body)));
   }));
   router.get("/bot/receivables",handle(async(req,res)=>{
+    bankTeam(req);
     await readStaff(req);
     const {month,clientId}=financeQuery.parse(req.query);
     const {bills,clients,...summary}=await store.payments.finance(month,clientId);
@@ -151,9 +194,10 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json(await store.billing.billingCustomer(z.string().trim().min(1).max(100).parse(req.query.name)));
   }));
   router.post("/bot/bills/draft-preview",handle(async(req,res)=>{
+    if (req.body?.deposit !== undefined) bankTeam(req);
     const staff = await linked(req.body?.slackUserId);
-    const {slackUserId:user,requestApproval,...input} = draftPreviewInput.extend({slackUserId,requestApproval:z.boolean().optional()}).parse(req.body);
-    res.json({staffId:staff.id,...await store.billing.draftPreview(staff.id,user,input,requestApproval)});
+    const {slackUserId:user,requestApproval,deposit,...input} = draftPreviewInput.extend({slackUserId,requestApproval:z.boolean().optional(),deposit:depositSource.optional()}).parse(req.body);
+    res.json({staffId:staff.id,...await store.billing.draftPreview(staff.id,user,input,requestApproval,deposit)});
   }));
   router.post("/bot/bills",handle(async(req,res)=>{
     const staff = await linked(req.body?.slackUserId);
@@ -163,12 +207,13 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     res.json({success:true});
   }));
   router.post("/bot/bills/create-and-request",handle(async(req,res)=>{
+    if (req.body?.deposit !== undefined) bankTeam(req);
     const staff=await linked(req.body?.slackUserId);
-    const {slackUserId:user,expectedStaffId,fingerprint,duplicateIds,...input}=draftPreviewInput.extend({
-      slackUserId,expectedStaffId:uuid,fingerprint:z.string().regex(/^[0-9a-f]{64}$/),duplicateIds:z.array(uuid),
+    const {slackUserId:user,expectedStaffId,fingerprint,duplicateIds,deposit,...input}=draftPreviewInput.extend({
+      slackUserId,expectedStaffId:uuid,fingerprint:z.string().regex(/^[0-9a-f]{64}$/),duplicateIds:z.array(uuid),deposit:depositSource.optional(),
     }).parse(req.body);
     if (expectedStaffId !== staff.id) throw new ErpStoreError(409,"직원 연결이 바뀌었습니다. 새 제안을 받아 주세요.");
-    await store.billing.createAndRequest(staff.id,input,{user,fingerprint},duplicateIds);
+    await store.billing.createAndRequest(staff.id,input,{user,fingerprint},duplicateIds,deposit);
     res.json({success:true});
   }));
   router.get("/bot/bills/:id/approval-preview",handle(async(req,res)=>{

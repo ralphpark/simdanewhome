@@ -117,6 +117,9 @@ export type BankPreview = {
   reviewToken?: string;
   existingId?: string;
   needsOwner: boolean;
+  capture?: boolean;
+  sheetExcluded?: number;
+  slackFileId?: string;
 };
 
 export const bankReviewChoices = bankInput.pick({ decisions: true, acceptChain: true });
@@ -134,6 +137,8 @@ export type BankReviewSnapshot = Pick<
   BankPreview,
   "headerRow" | "headers" | "mapping" | "discarded" | "sensitiveDiscarded" | "chain"
 > & {
+  captureEvidence?: import("./erp-slack-bank").CaptureEvidence;
+  source?: import("./erp-slack-bank").SlackBankSource;
   hash: string;
   rows: BankRow[];
 };

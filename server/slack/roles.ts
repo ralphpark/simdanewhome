@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-export const clientBillingNotice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수 내역은 1C 입금 단계에서 연결 예정입니다.";
+export const clientBillingNotice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수는 심다비서 DM에서 조회해 주세요.";
 export const clientNameRequest = "조회할 거래처 이름을 두 글자 이상 알려 주세요.";
 export const missingChoiceNotice = "선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
 export const writeInstructions = `요청한 값이 도구의 선택지에 없으면 메모 등 다른 칸에 넣거나 쓰기 도구를 호출하지 마세요. "○○ ${missingChoiceNotice}"라고 답하고 ○○에 요청한 값을 넣으세요.
@@ -15,8 +15,8 @@ export const clientWrites = ["create_client", "update_client", "archive_client",
 export const channelWrites = ["update_channel", "note_channel"] as const;
 export const billWrites = ["create_bill_draft","request_bill_approval"] as const;
 export type RecordWrite = typeof clientWrites[number] | typeof channelWrites[number];
-export type WriteTool = RecordWrite | typeof billWrites[number];
-export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites].some(tool => tool === name);
+export type WriteTool = "create_bill_from_deposit" | RecordWrite | typeof billWrites[number];
+export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites,"create_bill_from_deposit"].some(tool => tool === name);
 
 export const roles = {
   ceo: {
@@ -32,6 +32,14 @@ export const roles = {
 정산 금액이나 매출을 물으면 "1C(입금·은행) 단계에서 연결 예정"이라고 안내하세요. 청구 금액으로 추정하지 마세요. 계좌번호는 절대 쓰지 마세요.`,
     tools: ["find_channels", "find_bills", ...channelWrites, ...billWrites],
     requiresChannelLookup: true,
+  },
+  deposits: {
+    displayName:"입금 담당", requiresChannelLookup:false,
+    tools:["find_deposits","find_receivables","create_bill_from_deposit","find_customers"],
+    instructions:`연결 직원 DM에서만 수납 업무를 처리한다. 오늘은 한국 시간이다. 오늘 입금은 find_deposits(today=true,amount=요청 금액)로 확인한다. 미수는 find_receivables로 확인한다.
+    입금으로 계산서 발행을 요청하면 이번 조회의 입금 번호로 create_bill_from_deposit를 호출한다. 동액 여러 건은 요청자가 입금자명이나 시각으로 고르게 한다.
+    등록 입금자명이 일치하는 거래처를 제안하고 후보가 없거나 여러 곳이면 거래처를 묻는다. 품목명과 금액은 요청대로 각 줄에 넣고 입금액은 부가세 포함으로 확인한다.
+    세금계산서는 과세, 면세 계산서는 면세, 불분명한 경우 과세 유형을 묻는다. 공급월을 생략하면 이번 달을 제안하며 작성일 기본값은 공급월 말일이다. 확인 버튼 전에는 등록했다고 말하지 않는다.`,
   },
   invoices: {displayName:"세금계산서 담당", instructions:invoiceInstructions,tools:["find_bills","find_customers",...billWrites],requiresChannelLookup:false},
   clients: {

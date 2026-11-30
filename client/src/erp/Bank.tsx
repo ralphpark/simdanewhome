@@ -496,9 +496,10 @@ function Import({ owner, reviewId, onResolved }: { owner: boolean; reviewId?: st
                 가져올 입금 {won(preview.addedIn)}
                 {owner && preview.addedOut != null && " · 출금 " + won(preview.addedOut)}
               </p>
-              {owner && (
+              {owner && (<>
+                {preview.capture && <p>슬랙 캡처 · 파일 {preview.slackFileId} · 엑셀 기간 중복 제외 {preview.sheetExcluded}건</p>}
                 <p>잔액 검산 · {{ ok: "일치", unknown: "확인할 자료 부족", mismatch: "불일치" }[preview.chain]}</p>
-              )}
+              </>)}
             </div>
           )}
           <ul className="bank-rows">
@@ -545,14 +546,14 @@ function Import({ owner, reviewId, onResolved }: { owner: boolean; reviewId?: st
             ))}
           </ul>
           <Pages page={page} next={page * 25 < preview.rows.length} change={setPage} />
-          {owner && preview.chain === "mismatch" && (
+          {owner && (preview.chain === "mismatch" || preview.capture && preview.chain !== "ok") && (
             <label>
               <input
                 type="checkbox"
                 checked={input.acceptChain}
                 onChange={(e) => edit({ acceptChain: e.target.checked })}
               />{" "}
-              잔액 불일치를 원본과 대조했습니다
+              {preview.capture ? "거래일·입금자명·금액·잔액을 캡처 원본과 대조했습니다" : "잔액 불일치를 원본과 대조했습니다"}
             </label>
           )}
           {Object.keys(input.decisions).length > 0 && (

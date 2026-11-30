@@ -1,3 +1,5 @@
+import { depositPayers, depositFingerprint, checkDeposit, attachDeposit } from "./deposit-billing";
+import type { DepositSource } from "../../shared/erp-slack-bank";
 import { matchAfterCommit } from "./payment-ledger";
 import { assertUnallocated, releaseForBill } from "./payment-postings";
 import { isDeepStrictEqual } from "node:util";
@@ -155,24 +157,31 @@ export class BillingService {
     if (rows.length !== 1) throw conflict("거래처를 특정할 수 없습니다. ERP에 등록된 정확한 거래처명을 확인해 주세요.");
     return rows[0];
   }
-  async draftPreview(staffId:string, user:string, input:z.infer<typeof draftPreviewInput>,requestApproval=false) {
+  async depositPayers(bankId:string) { return this.db.transaction(tx=>depositPayers(tx,bankId)); }
+  async draftPreview(staffId:string, user:string, input:z.infer<typeof draftPreviewInput>,requestApproval=false,deposit?:DepositSource) {
     return this.db.transaction(async tx => {
       await actor(tx,staffId,false,user);
-      return previewDraft(tx,input,requestApproval);
+      const result=await previewDraft(tx,input,requestApproval);
+      if(deposit) await checkDeposit(tx,deposit,result.summary.totalAmount);
+      return {...result,fingerprint:depositFingerprint(result.fingerprint,deposit)};
     });
   }
   async create(staffId: string, input: z.infer<typeof createBillInput>, slack?: {user:string; fingerprint:string}) {
-    return this.db.transaction(tx=>this.createIn(tx,staffId,input,slack));
+    return this.db.transaction(async tx=>({id:(await this.createIn(tx,staffId,input,slack)).id}));
   }
-  async createAndRequest(staffId:string,input:z.infer<typeof draftPreviewInput>,slack:{user:string;fingerprint:string},duplicateIds:string[]) {
+  async createAndRequest(staffId:string,input:z.infer<typeof draftPreviewInput>,slack:{user:string;fingerprint:string},duplicateIds:string[],deposit?:DepositSource) {
     return this.db.transaction(async tx=>{
-      const bill=await this.createIn(tx,staffId,input,{...slack,requestApproval:true});
-      const approval=await this.requestIn(tx,bill.id,staffId,{requestKey:input.requestKey,expectedVersion:1,duplicateIds},slack.user);
+      const bill=await this.createIn(tx,staffId,input,{...slack,requestApproval:true,deposit});
+      const approval=await this.requestIn(tx,bill.id,staffId,{requestKey:input.requestKey,expectedVersion:1,duplicateIds},slack.user,bill.owner);
+      if(deposit && bill.created) {
+        await checkDeposit(tx,deposit,bill.total,true);
+        await attachDeposit(tx,deposit,bill.id,approval.id,staffId);
+      }
       return {id:bill.id,approvalId:approval.id};
     });
   }
-  private async createIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string;requestApproval?:boolean}) {
-      const creationInput=slack?.requestApproval ? {...input,requestApproval:true} : input;
+  private async createIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string;requestApproval?:boolean;deposit?:DepositSource}) {
+      const creationInput=slack?.requestApproval ? {...input,requestApproval:true,...(slack.deposit && {deposit:slack.deposit})} : input;
       await actor(tx, staffId, false, slack?.user);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
       const [existing] = await tx
@@ -181,19 +190,23 @@ export class BillingService {
         .where(and(eq(b.createdBy, staffId), eq(b.creationKey, input.requestKey)));
       if (existing) {
         if (!isDeepStrictEqual(existing.creationInput, creationInput)) throw conflict("같은 요청 키에 다른 청구 내용이 있습니다.");
-        return { id: existing.id };
+        return { id: existing.id, created:false, total:existing.totalAmount, owner:undefined };
       }
-      if (slack && (await previewDraft(tx,draftPreviewInput.parse(input),slack.requestApproval)).fingerprint !== slack.fingerprint)
-        throw conflict("거래처·수신처 또는 중복 건이 바뀌었습니다. 새 등록 제안을 받아 주세요.");
+      const owner=slack?.requestApproval ? await this.approvalOwner(tx) : undefined;
+      if(slack) {
+        const preview=await previewDraft(tx,draftPreviewInput.parse(input),slack.requestApproval);
+        if(depositFingerprint(preview.fingerprint,slack.deposit)!==slack.fingerprint)
+          throw conflict("거래처·입금·수신처 또는 중복 건이 바뀌었습니다. 새 등록 제안을 받아 주세요.");
+      }
       const data = defaults(input);
       validParties(data.clientId, data.siteId, await lockParties(tx, [data.clientId], [data.siteId]));
       validateAmount(data);
       const [row] = await tx
         .insert(b)
         .values({ ...data, createdBy: staffId, creationKey: input.requestKey, creationInput })
-        .returning({ id: b.id });
+        .returning({ id: b.id, total:b.totalAmount });
       await logBill(tx, row.id, staffId, (slack ? "via: slack\n" : "") + "청구 초안 등록", "create");
-      return row;
+      return {...row,created:true,owner};
   }
   async patch(id: string, staffId: string, input: z.infer<typeof patchBillInput>) {
     const { expectedVersion, expectedStatus, ...patch } = input;
@@ -236,7 +249,26 @@ export class BillingService {
   async request(id: string, staffId: string, input: RequestInput, slackUser?: string) {
     return this.db.transaction(tx=>this.requestIn(tx,id,staffId,input,slackUser));
   }
-  private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string) {
+  private async approvalOwner(tx:BillingTx,assignedTo?:string|null) {
+      const [owner] = await tx
+        .select({ id: s.id })
+        .from(s)
+        .where(
+          and(
+            eq(s.role, "owner"),
+            eq(s.active, true),
+            isNull(s.archivedAt),
+            or(isNull(s.lockedUntil), sql`${s.lockedUntil} <= now()`),
+            assignedTo ? eq(s.id, assignedTo) : undefined,
+          ),
+        )
+        .orderBy(asc(s.id))
+        .limit(1)
+        .for("share");
+      if (!owner) throw conflict("승인할 수 있는 대표가 없습니다.");
+      return owner;
+  }
+  private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string,prelockedOwner?:{id:string}) {
       await actor(tx, staffId, false, slackUser);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
       const [prior] = await tx
@@ -248,22 +280,7 @@ export class BillingService {
           throw conflict("같은 요청 키에 다른 결재 내용이 있습니다.");
         return { id: prior.id };
       }
-      const [owner] = await tx
-        .select({ id: s.id })
-        .from(s)
-        .where(
-          and(
-            eq(s.role, "owner"),
-            eq(s.active, true),
-            isNull(s.archivedAt),
-            or(isNull(s.lockedUntil), sql`${s.lockedUntil} <= now()`),
-            input.assignedTo ? eq(s.id, input.assignedTo) : undefined,
-          ),
-        )
-        .orderBy(asc(s.id))
-        .limit(1)
-        .for("share");
-      if (!owner) throw conflict("승인할 수 있는 대표가 없습니다.");
+      const owner = prelockedOwner ?? await this.approvalOwner(tx,input.assignedTo);
       const ctx = await lockBill(tx, id),
         bill = ctx.bill;
       checkVersion(bill, input.expectedVersion);

@@ -26,59 +26,9 @@ test("세금계산서 채널 설정은 유효하며 결정 도구 없이 네 도
     "request_bill_approval",
   ]);
 });
-test(example, async () => {
-  const user = "U12345678";
-  const api = createBotWriteApi(async (url) => {
-    assert.match(String(url), /staff\/by-slack/);
-    return Response.json({ name: "담당", role: "member" });
-  }, { baseUrl: "https://erp.invalid", token: "fixture" });
-  const chat = createConfirmations(
-    {
-      postMessage: () => assert.fail("불명확한 제안에 등록 버튼"),
-      postEphemeral: () => {},
-      update: () => {},
-    } as never,
-    api,
-  );
-  const reply = await answerQuestion(
-    [],
-    example,
-    async (model) => {
-      assert.match(String(model.system), /사업자번호·계산서 이메일/);
-      return {
-        route: "primary",
-        reply: {
-          stop_reason: "tool_use",
-          content: [
-            {
-              type: "tool_use",
-              id: "draft",
-              name: "create_bill_draft",
-              input: { items, requestApproval: true },
-            } as never,
-          ],
-        },
-      };
-    },
-    () => assert.fail(),
-    "invoices",
-    (tool) => chat.propose(user, { channel: "C0CMV1KV4RY" }, tool, new Map()),
-  );
-  for (
-    const text of [
-      paymentNotice,
-      "받는 거래처",
-      "과세와 면세",
-      "국내산 수목",
-      "세무사 확인",
-      "공급가액 36,000원 · 세액 3,600원 · 합계 39,600원",
-      "공급가액 32,728원 · 세액 3,272원 · 합계 36,000원",
-    ]
-  ) assert.ok(reply.includes(text), text);
-  assert.equal(
-    await answerQuestion([], "오늘 입금 내역 알려 줘", () => assert.fail(), () => assert.fail(), "invoices"),
-    paymentNotice,
-  );
+test("공개 세금계산서 채널은 입금 관련 청구도 DM 안내만 반환한다", async () => {
+  for(const question of [example,"오늘 입금 내역 알려 줘"])
+    assert.equal(await answerQuestion([],question,()=>assert.fail("공개 모델 호출"),()=>assert.fail(),"invoices",()=>assert.fail()),paymentNotice);
 });
 for (const role of ["ceo", "payments", "invoices"] as const) {
   test(`${roles[role].displayName}의 청구 도구는 금액 기준이 없으면 두 해석을 묻고 등록 버튼을 보내지 않는다`, async () => {

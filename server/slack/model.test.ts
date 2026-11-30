@@ -180,3 +180,23 @@ test("스트림 성공·오류 모두 기본 120초 타이머를 해제한다", 
     assert.ok(cleared.mock.calls.some(call => call.arguments[0] === deadline.result));
   }
 });
+
+test("입금 역할 후속 대화와 일반 역할의 금융 질의는 크레딧 오류가 나도 프록시로 보내지 않는다", async () => {
+  for (const role of ["deposits", "ceo"] as const) {
+    const calls: { origin: string; messages: unknown }[] = [];
+    const call = createModelRouter({ ANTHROPIC_API_KEY: "primary-fixture", PROXY_API_KEY: "fallback-fixture" }, Date.now,
+      async (url, init) => {
+        calls.push({ origin: new URL(String(url)).origin, messages: JSON.parse(String(init?.body)).messages });
+        if (role === "deposits" && calls.length === 1) return streamedReply([
+          { type: "tool_use", id: "fixture", name: "find_deposits", input: {}, caller: { type: "direct" } },
+        ], "tool_use");
+        return Response.json({ type: "error", error: billing.error },
+          { status: billing.status, headers: { "x-should-retry": "false" } });
+      });
+    const answer = await answerQuestion([], role === "deposits" ? "두 번째 업체" : "오늘 받은 돈", call,
+      async tool => ({ type: "tool_result", tool_use_id: tool.id, content: "가상입금자 36,789원" }), role);
+    assert.match(answer, /잠시 뒤 다시/);
+    assert.deepEqual(calls.map(c => c.origin), Array(role === "deposits" ? 2 : 1).fill("https://api.anthropic.com"));
+    if (role === "deposits") assert.match(JSON.stringify(calls[1].messages), /가상입금자/);
+  }
+});

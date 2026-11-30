@@ -98,12 +98,12 @@ function fixtureStore(partial: Partial<ErpStore> = {}) {
   // Unexpected method calls fail the request instead of silently answering.
   return { async getStaff(id) { assert.equal(id, member.id); return member; }, ...partial } as ErpStore;
 }
-type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string; slackUser?: string };
+type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string; slackUser?: string; team?:string };
 type Result = { status: number; body: any; headers: Record<string, string> };
-function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser }: Input): Promise<Result> {
+function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser, team }: Input): Promise<Result> {
   const url = new URL(path, "http://fixture.invalid");
   const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, sessionID: "fixture-session", ip: "127.0.0.1",
-    get: (key: string) => key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
+    get: (key: string) => key === "X-ERP-Slack-Team-Id" ? team : key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
     const res = { statusCode: 200, locals: {}, set(key: string, value: string) { headers[key] = value; return this; },
@@ -906,9 +906,9 @@ test("발행 완료 공급월 미수는 웹·오늘·봇에서 일치하고 봇�
   f.rows(erpBills).push({id:billId,clientId,status:"issued",totalAmount:12500,supplyMonth:m+"-01",writtenOn:m+"-01",paymentVersion:1,contentVersion:1,title:"비공개 청구 제목"});
   f.rows(erpClients).push({id:clientId,name:"시험거래처"});
   f.rows(erpBillBankMatches).push({id:member.id,bankId:member.id,billId,allocatedAmount:7000,feeWon:500,method:"manual",releasedAt:null});
-  const router=createErpRouter(fixtureStore({payments:new PaymentService(f.db),linkedStaff:async()=>member}),{ERP_BOT_TOKEN:"fixture"});
+  const router=createErpRouter(fixtureStore({payments:new PaymentService(f.db),linkedStaff:async()=>member}),{ERP_BOT_TOKEN:"fixture",ERP_SLACK_TEAM_ID:"TABC"});
   for(const path of ["/receivables?month="+m,"/finance/today","/receivables/clients/"+clientId,"/bot/receivables?month="+m]){
-    const r=await request(router,{path,session:signedIn(),header:"Bearer fixture",slackUser:"U12345678"});
+    const r=await request(router,{path,session:signedIn(),header:"Bearer fixture",slackUser:"U12345678",team:"TABC"});
     assert.equal(r.status,200);assert.equal(r.body.total,5000,path);assert.equal(r.body.included,1);
     if(path.startsWith("/bot")){assert.equal(r.body.bills,undefined);assert.equal(r.body.clients[0].total,5000);assert.ok(!JSON.stringify(r.body).includes("비공개 청구 제목"));}
   }
@@ -917,8 +917,8 @@ test("봇 입금 조회는 Bearer와 연결된 직원을 검사하고 출금·�
   let role:"member"|"owner"="member";
   const {store,calls}=recordingStore(sql=>sql.includes("count(*)")?[[1,1300]]:sql.includes('from "erp_bank_transactions"')?
     [[member.id,"2099-04-01","09:00:00","in",1300,"가상입금",1,"확인 필요",1300,...(sql.includes("balance_after")?[4000]:[])]]:[]);
-  const router=createErpRouter(fixtureStore({payments:store.payments,linkedStaff:async()=>({...member,role})}),{ERP_BOT_TOKEN:"fixture"});
-  const get=(suffix="",header="Bearer fixture",slackUser="U12345678")=>request(router,{path:"/bot/deposits"+suffix,header,slackUser});
+  const router=createErpRouter(fixtureStore({payments:store.payments,linkedStaff:async()=>({...member,role})}),{ERP_BOT_TOKEN:"fixture",ERP_SLACK_TEAM_ID:"TABC"});
+  const get=(suffix="",header="Bearer fixture",slackUser="U12345678")=>request(router,{path:"/bot/deposits",method:"POST",body:Object.fromEntries(new URLSearchParams(suffix)),team:"TABC",header,slackUser});
   assert.equal((await get("","Bearer invalid")).status,401);assert.equal((await get("","Bearer fixture","")).status,403);
   assert.equal((await get("?direction=out")).status,403);assert.equal((await get("?includeBalance=true")).status,403);
   const memberReply=await get();assert.equal(memberReply.status,200);assert.equal(memberReply.body.total,1300);
@@ -926,4 +926,98 @@ test("봇 입금 조회는 Bearer와 연결된 직원을 검사하고 출금·�
   assert.ok(calls.filter(c=>c.sql.includes('from "erp_bank_transactions"')).every(c=>c.params.includes("in")&&!c.sql.includes("balance_after")));
   role="owner";assert.equal((await get("?includeBalance=true")).body.items[0].balanceAfter,4000);
   assert.equal((await request(router,{path:"/bank/transactions/"+member.id+"/classify",session:signedIn(),method:"POST"})).status,403);
+});
+
+test("슬랙 은행 미리보기·확정·입금자 별칭 경로는 봇 토큰과 활성 직원 연결을 먼저 검사한다", async () => {
+  const router = createErpRouter(fixtureStore({ linkedStaff: async () => undefined }), {
+    ERP_BOT_TOKEN: "fixture", ERP_SLACK_TEAM_ID: "TABC",
+  });
+  for (
+    const path of [
+      "/bot/bank/imports/preview",
+      "/bot/bank/imports/confirm",
+      "/bot/deposits/" + member.id + "/payers",
+    ]
+  ) {
+    const method = path.endsWith("payers") ? "GET" : "POST";
+    for (const [header, status] of [["Bearer other", 401], ["Bearer fixture", 403]] as const) {
+      const res = await request(router, {
+        path,
+        method,
+        header, team: "TABC",
+        slackUser: "U12345678",
+        body: { slackUserId: "U12345678" },
+      });
+      assert.equal(res.status, status);
+    }
+  }
+});
+test("은행 봇 API의 팀·채널을 제한하고 올린 사람의 직원 ID로 미리보기를 만든다", async () => {
+  const accepted: any[] = [];
+  const store = fixtureStore({
+    linkedStaff: async () => member,
+    bank: {
+      imports: {
+        slackPreview: async (...args: unknown[]) => {
+          accepted.push(args);
+          return {};
+        },
+      },
+    } as never,
+  });
+  const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture", ERP_SLACK_TEAM_ID: "TABC" });
+  const preview = (channel: string, team: string) =>
+    request(router, {
+      path: "/bot/bank/imports/preview",
+      method: "POST",
+      team:"TABC",header: "Bearer fixture",
+      body: {
+        slackUserId: "U12345678",
+        requestKey: member.id,
+        source: { team, channel, kind: "csv", fileId: "FABC", sha256: "0".repeat(64) },
+        content: "QQ==",
+      },
+    });
+  assert.equal((await preview("C0CN3JYEUHX", "TOTHER")).status, 403);
+  assert.equal((await preview("COTHER", "TABC")).status, 400);
+  assert.equal(accepted.length, 0);
+  assert.equal((await preview("C0CN3JYEUHX", "TABC")).status, 200);
+  assert.deepEqual([accepted[0][0].id, accepted[0][2]], [member.id, "slack/TABC/U12345678"]);
+});
+
+test("재무 봇 조회·캡처 확인·입금 청구는 누락·외부 팀을 거절하고 일반 1B 경로는 유지한다",async()=>{
+  const user="U12345678",id=member.id,draft={title:"가상 청구",clientId:id,requestKey:id,supplyMonth:"2099-01-01",taxType:"TAXABLE",itemName:"가상",supplyAmount:100};
+  const store=fixtureStore({linkedStaff:async()=>member,billing:{draftPreview:async()=>({})} as never});
+  const routes=[
+    ["POST","/bot/deposits",{}],["GET","/bot/deposits/"+id+"/payers",{}],["GET","/bot/receivables",{}],
+    ["POST","/bot/bank/imports/confirm",{slackUserId:user,ticket:"fixture"}],
+    ["POST","/bot/bills/draft-preview",{...draft,deposit:{bankId:id,bankVersion:1,amount:110},slackUserId:user}],
+    ["POST","/bot/bills/create-and-request",{...draft,deposit:{bankId:id,bankVersion:1,amount:110},slackUserId:user,expectedStaffId:id,fingerprint:"a".repeat(64),duplicateIds:[]}],
+  ] as const;
+  for(const configured of [true,false]){
+    const app=createErpRouter(store,{ERP_BOT_TOKEN:"fixture",ERP_SLACK_TEAM_ID:configured?"TABC":undefined});
+    for(const [method,path,body] of routes) for(const team of [undefined,"TOTHER"]){
+      const result=await request(app,{method,path,body,team,slackUser:user,header:"Bearer fixture"});
+      assert.equal(result.status,configured?403:503,path);
+    }
+    assert.equal((await request(app,{method:"POST",path:"/bot/bills/draft-preview",header:"Bearer fixture",body:{...draft,slackUserId:user}})).status,200);
+  }
+});
+
+test("검수 접수 봇 응답은 대기 상태일 때만 연결된 대표를 찾아 송달 대상으로 반환한다", async () => {
+  const user = "U12345678";
+  let pending = true, lookups = 0;
+  const store = fixtureStore({ linkedStaff: async () => member, bank: {
+    imports: { slackConfirm: async () => ({ id: member.id, status: pending ? "pending" : "approved" }) },
+    reviewOwner: async () => { lookups++; return "U87654321"; },
+  } as never });
+  const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture", ERP_SLACK_TEAM_ID: "TABC" });
+  const submit = () => request(router, { method: "POST", path: "/bot/bank/imports/confirm", team: "TABC",
+    header: "Bearer fixture", body: { slackUserId: user, ticket: "검수확인표" } });
+  const accepted = await submit();
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.reviewOwner, "U87654321");
+  pending = false;
+  assert.equal((await submit()).body.reviewOwner, undefined);
+  assert.equal(lookups, 1);
 });

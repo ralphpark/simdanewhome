@@ -68,7 +68,7 @@ test("거래처 담당은 현장·집계를 조회하고 청구는 예정 안내
   const direct = (question: string, reply: string) => answerQuestion(["이전 대화에 나온 거래처 수는 999개"], question,
     async () => ({ route: "primary", reply: { stop_reason: "end_turn", content: [text(reply)] } }), neverExecute, "clients");
   assert.equal(await direct("몇 곳?", "999곳입니다."), "ERP 조회 결과를 확인하지 못했습니다.");
-  const notice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수 내역은 1C 입금 단계에서 연결 예정입니다.";
+  const notice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수는 심다비서 DM에서 조회해 주세요.";
   assert.equal(await direct("미수가 얼마인가요?", notice), notice);
   const unavailable = "조경설계 선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
   assert.equal(await direct("거래처 구분에 조경설계도 추가해 주세요", unavailable), unavailable);

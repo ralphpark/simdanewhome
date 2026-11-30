@@ -4,10 +4,10 @@ import { taxTypes } from "../../shared/erp-options";
 import { safeNote } from "../../shared/erp-validation";
 import { ToolError } from "./erp-api";
 
-export const paymentNotice = "입금 내역은 아직 ERP 에서 볼 수 없습니다(1C 예정). 거래처와 금액을 알려 주세요.";
+export const paymentNotice = "입금·미수 확인은 요청자와의 DM에서 진행합니다.";
 export const invoiceInstructions =
   `이 채널은 세금계산서 담당이다. “발행해줘”는 초안 등록과 지정 대표 승인 요청을 같이 제안한다. 승인 결정은 대표의 DM 버튼에서만 한다.
-입금·은행 원장은 조회할 수 없다. 입금을 추측하거나 찾았다고 말하지 말고 “${paymentNotice}”라고 안내한다.
+공개 채널의 입금·미수 문의는 DM으로 이어가며 공개 채널에는 “${paymentNotice}”라고 안내한다.
 받는 거래처가 없으면 먼저 묻고, 이름 단서가 있으면 find_customers로 후보를 보여 준다. 사업자번호·계산서 이메일이 비어 있으면 승인 요청 전에 ERP 거래처 상세에서 채우도록 안내한다.
 사용자가 준 각 줄의 금액은 create_bill_draft의 items[].amount에 그대로 넣고 amountBasis로 공급가액 또는 부가세 포함 여부를 전달한다. 미확정은 compare로 호출하여 ERP 원 단위로 계산한 두 해석을 보여 준다. 모델이 임의로 총액을 나누거나 공급가액을 역산하지 않는다.
 과세·면세를 스스로 선택하지 않는다. 국내산 수목은 면세일 수 있음, 세무사 확인 권장. 과세·면세 품목이 섞이면 두 장으로 분리한다.

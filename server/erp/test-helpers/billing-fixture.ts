@@ -69,6 +69,7 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
 }
 
 export function fixtureDatabase() {
+  const locks:string[]=[];
   let rows: Tables = Object.fromEntries(tables.map((t) => [name(t), []]));
   let tail = Promise.resolve();
   let rejectCommit: ((s: Tables) => boolean) | undefined;
@@ -102,6 +103,7 @@ export function fixtureDatabase() {
           return query;
         },
         for() {
+          locks.push("lock "+name(table));
           return query;
         },
         orderBy() {
@@ -132,6 +134,7 @@ export function fixtureDatabase() {
             }
             contexts = contexts.filter((c) => predicate(condition, c)).slice(0, max);
             if (kind === "insert") {
+              locks.push("insert "+tab);
               const defaults = Object.fromEntries(Object.keys(getTableColumns(table)).map((k) => [k, null]));
               const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...changes };
               if (table === erpBills)
@@ -208,6 +211,7 @@ export function fixtureDatabase() {
   };
   return {
     db: db as unknown as BillingDb,
+    locks,
     rows: (t: Table) => rows[name(t)],
     failCommitWhen: (f: (s: Tables) => boolean) => {
       rejectCommit = f;

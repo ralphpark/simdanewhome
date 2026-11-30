@@ -1,3 +1,5 @@
+import { depositSource, type DepositSource } from "../../shared/erp-slack-bank";
+import { financeQuery } from "../../shared/erp-payments";
 import { invoiceToolProperties, prepareInvoiceInput, paymentNotice } from "./invoice-draft";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
@@ -31,6 +33,8 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
+  {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:{type:"string",format:"date"},to:{type:"string",format:"date"}}}},
+  {name:"find_receivables",description:"공급월별 거래처 미수 조회",input_schema:{type:"object",additionalProperties:false,properties:{month:{type:"string",description:"YYYY-MM"},clientId:{type:"string",format:"uuid"}}}},
   { name: "find_bills", description: "ERP 청구 조회. from/to는 작성일 양 끝을 포함한다. 거래처명 배열의 null은 이름을 확인하지 못한 관계다.",
     input_schema: { type: "object", additionalProperties: false, properties: {
       status: { type: "string", enum: statuses }, workflowStatus:{type:"string",enum:billStatuses}, unissued:{type:"boolean"},
@@ -50,6 +54,8 @@ const readTools: Anthropic.Tool[] = [
 
 
 export function parseToolInput(name: string, input: unknown) {
+  if (name==="find_deposits") return {name,args:z.object({page:z.number().int().min(1).max(100000).optional(),from:z.string().date().optional(),to:z.string().date().optional(),today:z.boolean().optional(),amount:z.number().int().safe().positive().optional()}).strict().parse(input)} as const;
+  if (name==="find_receivables") return {name,args:financeQuery.parse(input)} as const;
   if (name === "find_customers") {
     const parsed = customersInput.safeParse(input);
     if (parsed.success) return { name, args: parsed.data } as const;
@@ -131,6 +137,9 @@ function writeTool(name: RecordWrite): Anthropic.Tool {
     input_schema: { type: "object", properties, required, additionalProperties: false } };
 }
 export const tools: Anthropic.Tool[] = [...readTools, ...[...clientWrites, ...channelWrites].map(writeTool),
+  { name:"create_bill_from_deposit",description:"이번에 조회한 입금으로 품목별 청구 초안·연결·대표 승인 요청을 한 번에 제안한다.",input_schema:{
+    type:"object",additionalProperties:false,required:["bankId","items","taxType"],properties:{bankId:{type:"string",format:"uuid"},items:invoiceToolProperties.items,
+    taxType:{type:"string",enum:[...taxTypes,"MIXED"]},customer:{type:"string"},supplyMonth:{type:"string"},writtenOn:{type:"string",format:"date"},title:{type:"string"}}}},
   { name:"create_bill_draft",description:"ERP 거래처명과 청구 내용을 확인해 초안 등록을 제안한다. 과세유형은 요청자에게 확인한다.",
     input_schema:{type:"object",additionalProperties:false,properties:{
       ...invoiceToolProperties,
@@ -245,11 +254,77 @@ const billReadRow = z.object({
 export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConfig) {
   const request = createErpRequest(fetchImpl, erp);
   return {
-    async billProposal(user:string,name:"create_bill_draft"|"request_bill_approval",input:unknown,targets:TargetRecords): Promise<WriteProposal> {
+    async billProposal(user:string,name:"create_bill_draft"|"request_bill_approval"|"create_bill_from_deposit",input:unknown,targets:TargetRecords): Promise<WriteProposal> {
       const requestKey = randomUUID();
       let body:Record<string,unknown>, path:string, heading:string, preview:z.infer<typeof billPreview>;
-      if (name === "create_bill_draft") {
+      let deposit:DepositSource|undefined, depositLabel="";
+      if (name !== "request_bill_approval") {
         const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Seoul",dateStyle:"short"}).format(new Date());
+        if (name === "create_bill_from_deposit") {
+          const { bankId, ...fields } = z.object({
+            bankId: uuid,
+            items: z.array(z.unknown()),
+            taxType: z.string(),
+            customer: customerName(1).optional(),
+            supplyMonth: z.string().optional(),
+            writtenOn: z.string().optional(),
+            title: z.string().optional(),
+          }).strict().parse(input);
+          const target = targets.get("deposit/" + bankId);
+          if (!target || !target.fields.selected) {
+            throw new ToolError("입금을 조회하고, 동액이 여러 건이면 입금자명이나 시각을 선택해 주세요.");
+          }
+          const payers = z.object({
+            bankVersion: z.number(),
+            remaining: z.number(),
+            clients: z.array(z.object({ name: z.string(), id: uuid })),
+            existing: z.array(z.string()),
+          }).parse(
+            await checkedJson(await request("deposits/" + bankId + "/payers", "GET", undefined, undefined, user)),
+          );
+          deposit = depositSource.parse({
+            bankId,
+            bankVersion: target.fields.bankVersion,
+            amount: target.fields.remaining,
+          });
+          if (payers.bankVersion !== deposit.bankVersion || payers.remaining !== deposit.amount) {
+            throw new ToolError("입금이 바뀌었습니다. 다시 조회해 주세요.");
+          }
+          const userQuestion = String(target.fields.question ?? "");
+          if (payers.existing.length && !/새(?:로운)?\s*(?:청구|계산서|세금계산서)|별도\s*발행/.test(userQuestion)) {
+            throw new ToolError(
+              "같은 금액의 기존 청구가 있습니다. ERP 입금 앱에서 먼저 연결을 확인해 주세요. " +
+                payers.existing.join(", "),
+            );
+          }
+          if (
+            fields.customer && !(payers.clients.length === 1 && payers.clients[0].name === fields.customer) &&
+            !userQuestion.includes(fields.customer)
+          ) {
+            throw new ToolError("받는 거래처의 정확한 이름을 선택해 주세요.");
+          }
+          const customer = fields.customer ?? (payers.clients.length === 1 ? payers.clients[0].name : undefined);
+          if (!customer) {
+            throw new ToolError(
+              payers.clients.length
+                ? "거래처를 선택해 주세요. " + payers.clients.map((c) => c.name).join(", ")
+                : "등록된 입금자명과 일치하는 거래처가 없습니다. 거래처명을 알려 주세요.",
+            );
+          }
+          const alias = payers.clients.filter((c) => c.name === customer);
+          const recipient = alias.length === 1 ? { clientId: alias[0].id } : { customer };
+          if (alias.length === 1) targets.set("client/" + alias[0].id, { name: customer, fields: {} });
+          const { customer: _selected, ...details } = fields;
+          input = {
+            ...details,
+            ...recipient,
+            amountBasis: "inclusive",
+            targetGross: deposit.amount,
+            requestApproval: true,
+            supplyMonth: fields.supplyMonth ?? today.slice(0, 7) + "-01",
+          };
+          depositLabel = target.name + " · " + deposit.amount.toLocaleString("ko-KR") + "원 연결";
+        }
         const prepared=prepareInvoiceInput(input,today);
         const {customer,clientId,...fields} = draftFields.extend({customer:customerName(1).optional(),clientId:uuid.optional()}).parse(prepared.draft);
         if (!!clientId === !!customer) throw new ToolError("조회한 거래처 번호 또는 정확한 거래처명 하나를 입력해 주세요.");
@@ -258,13 +333,14 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
           await request("billing/customer","GET",undefined,{name:customer!},user))).id;
         const draft = {...fields,clientId:targetId,requestKey};
         const result = billPreview.extend({fingerprint:z.string().regex(/^[0-9a-f]{64}$/)}).parse(
-          await checkedJson(await request("bills/draft-preview","POST",{...draft,requestApproval:prepared.requestApproval,slackUserId:user})));
+          await checkedJson(await request("bills/draft-preview","POST",{...draft,requestApproval:prepared.requestApproval,...(deposit && {deposit}),slackUserId:user})));
         preview = result;
         heading = "청구 초안 등록 · " + draft.title + "\n계산서 업종 · " + (draft.industry ?? "정기 식물관리");
+        if(deposit) heading=depositLabel+"\n"+heading;
         if (prepared.paymentMentioned) heading = paymentNotice+"\n"+heading;
         if (prepared.requestApproval) heading+="\n등록하면 승인자에게 승인 요청이 갑니다.";
         path = prepared.requestApproval ? "bills/create-and-request" : "bills";
-        body = {...draft,expectedStaffId:result.staffId,fingerprint:result.fingerprint,
+        body = {...draft,...(deposit && {deposit}),expectedStaffId:result.staffId,fingerprint:result.fingerprint,
           ...(prepared.requestApproval && {duplicateIds:result.duplicates.map(v=>v.id)})};
       } else {
         const {id} = z.object({id:uuid}).strict().parse(input);
@@ -302,7 +378,7 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
 }
 
 export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch,
-  erp?: ErpConfig, targets?: TargetRecords) {
+  erp?: ErpConfig, targets?: TargetRecords, question="", financeOnly=false, hidePayers=false) {
   const erpRequest = createErpRequest(fetchImpl, erp);
   async function readErp(entity: "clients" | "channels" | "clients/summary", name?: string) {
     const response = await erpRequest(entity, "GET", undefined, name ? {q:name} : undefined, user);
@@ -313,11 +389,13 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       return { "전체 거래처 수": total, 상태별: byStatus, 구분별: byCategory, "방문 주기별": byVisitCycle };
     }
     const { items, hasMore } = erpList.parse(payload);
+    if (financeOnly && entity==="clients") return {거래처:items.map(item=>({번호:uuid.parse(item.id),거래처명:z.string().parse(item.name)})),추가결과:hasMore};
     const found: TargetRecords = new Map();
     const rows = entity === "clients" ? { 거래처: items.map(item => customerRow(item, found)) } : { 채널: items.map(item => {
       const pg = selectionValues(z.union([z.array(z.string()), z.string(), z.null()]).parse(item.pg));
       return { ...textFields(item, channelLabels), 결제사: pg, ...targetNumber("channel", { ...item, pg }, found) };
     }) };
+    if(hidePayers && "거래처" in rows) rows.거래처?.forEach(row=>{Reflect.deleteProperty(row,"입금자명");});
     found.forEach((record, key) => targets?.set(key, record));
     return { ...rows, 추가결과: hasMore };
   }
@@ -342,6 +420,76 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       const parsed = parseToolInput(tool.name, tool.input);
       let rows;
       switch (parsed.name) {
+        case "find_deposits": {
+          const { today, ...params } = parsed.args;
+          const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" }).format(
+            new Date(),
+          );
+          const report = z.object({
+            items: z.array(
+              z.object({
+                id: uuid,
+                tradedOn: z.string(),
+                tradedTime: z.string().nullable(),
+                partyLabel: z.string().nullable(),
+                amount: countValue,
+                bankVersion: countValue,
+                remaining: countValue,
+                state: z.string(),
+              }),
+            ),
+            count: countValue,
+            total: countValue,
+            hasMore: z.boolean(),
+            lastTradedOn: z.string().nullable(),
+            hasStatement: z.boolean(),
+          }).parse(
+            await checkedJson(
+              await erpRequest("deposits", "POST", {
+                ...params,
+                ...(today && { from: day, to: day }),
+                direction: "in",
+                limit: 20,
+              }, undefined, user),
+            ),
+          );
+          const chosen = report.items.filter((r) =>
+            [r.id, r.partyLabel, r.tradedTime].some((v) => v && question.includes(v))
+          );
+          for (const key of Array.from(targets?.keys() ?? [])) if (key.startsWith("deposit/")) targets!.delete(key);
+          for (const r of report.items) {
+            targets?.set("deposit/" + r.id, {
+              name: [r.tradedOn, r.tradedTime, r.partyLabel].filter(Boolean).join(" · "),
+              fields: {
+                question,
+                bankVersion: r.bankVersion,
+                remaining: r.remaining,
+                selected: r.remaining > 0 && r.state !== "청구 아님" &&
+                  (question.includes(r.id) || report.count === 1 || report.count<=20 && chosen.length === 1 && chosen[0].id === r.id),
+              },
+            });
+          }
+          rows = {
+            ...report,
+            ...(!report.count && {
+              안내: report.hasStatement
+                ? "가져온 내역에서 일치하는 입금 0건"
+                : "이 기간에 가져온 은행 자료가 없습니다.",
+            }),
+          };
+          break;
+        }
+        case "find_receivables":
+          rows = z.object({
+            month: z.string(),
+            total: countValue.nullable(),
+            startOn: z.string().nullable(),
+            lastTradedOn: z.string().nullable(),
+            clients: z.array(z.object({ id: uuid, name: z.string(), total: countValue, count: countValue })),
+            hasMore: z.boolean(),
+            unknown: countValue,
+          }).parse(await checkedJson(await erpRequest("receivables", "GET", undefined, parsed.args, user)));
+          break;
         case "find_bills": rows = await findBills(parsed.args); break;
         case "find_customers": rows = await readErp("clients", parsed.args.name); break;
         case "find_channels": rows = await readErp("channels"); break;

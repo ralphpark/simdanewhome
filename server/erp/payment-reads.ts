@@ -151,6 +151,9 @@ export async function deposits(tx: Reader, role: "owner" | "member", q: DepositQ
     count: stats.count,
     hasMore: q.page * q.limit < stats.count,
     lastTradedOn: await coverage(tx),
+    hasStatement: !!(await tx.select({id:imports.id}).from(imports).where(and(
+      q.from ? gte(imports.periodTo,q.from) : undefined, q.to ? lte(imports.periodFrom,q.to) : undefined
+    )).limit(1))[0],
   };
 }
 function bankFact<

@@ -1,5 +1,5 @@
 import {matchAfterCommit} from "./payment-ledger";
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, or, gt, gte, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import type { db } from "../db";
 import type { BankFilters, BankItem, BankSummary } from "../../shared/erp-bank";
 import {
@@ -112,6 +112,27 @@ export class BankStore {
               .from(batches)
               .where(and(eq(batches.accountAlias, account), eq(batches.sourceSha256, hash)))
           )[0],
+        captureLedger: async (account, first, last) => {
+          const fields = {
+            id: ledger.id, tradedOn: ledger.tradedOn, tradedTime: ledger.tradedTime,
+            balanceAfter: ledger.balanceAfter, direction: ledger.direction, amount: ledger.amount,
+          };
+          const active = and(eq(ledger.accountAlias, account), isNull(ledger.voidedAt));
+          const before = or(lt(ledger.tradedOn, first.tradedOn),
+            first.tradedTime ? and(eq(ledger.tradedOn, first.tradedOn), lt(ledger.tradedTime, first.tradedTime)) : undefined);
+          const prior = await tx.select(fields).from(ledger).where(and(active, before))
+            .orderBy(desc(ledger.tradedOn), desc(ledger.tradedTime), asc(ledger.id)).limit(2);
+
+          // Keep undated times on the boundary days so an ambiguous intervening row requires original review.
+          const within = await tx.select(fields).from(ledger).where(and(active,
+            gte(ledger.tradedOn, first.tradedOn), lte(ledger.tradedOn, last.tradedOn),
+            first.tradedTime ? or(gt(ledger.tradedOn, first.tradedOn), isNull(ledger.tradedTime), gte(ledger.tradedTime, first.tradedTime)) : undefined,
+            last.tradedTime ? or(lt(ledger.tradedOn, last.tradedOn), isNull(ledger.tradedTime), lte(ledger.tradedTime, last.tradedTime)) : undefined,
+          )).orderBy(asc(ledger.tradedOn), asc(ledger.tradedTime), asc(ledger.id)).limit(121);
+          return { prior, within };
+        },
+        sheetPeriods: (account,from,to) => tx.select({from:batches.periodFrom,to:batches.periodTo}).from(batches)
+          .where(and(eq(batches.accountAlias,account),inArray(batches.inputKind,["sheet","csv"]),lte(batches.periodFrom,to),gte(batches.periodTo,from))),
         candidates: (account, days) =>
           tx
             .select({
@@ -128,10 +149,12 @@ export class BankStore {
             .insert(batches)
             .values({
               accountAlias: input.alias,
-              origin: "web",
-              inputKind: input.kind === "xlsx" ? "sheet" : input.kind,
-              requiresOwnerReview: requiresOwner(parsed),
-              sourceLabel: sourceNames[input.kind],
+              origin: input.source ? "slack" : "web",
+              slackFileId: input.source?.fileId,
+              imageCheck: input.source?.kind==="image" ? (plan.preview.chain==="ok" ? "chain_ok" : "owner_original") : null,
+              inputKind: input.source?.kind==="image" ? "image" : input.kind === "xlsx" ? "sheet" : input.kind,
+              requiresOwnerReview: requiresOwner(parsed) || input.source?.kind==="image" && plan.preview.chain!=="ok",
+              sourceLabel: input.source?.kind==="image" ? "슬랙 은행 캡처" : sourceNames[input.kind],
               sourceSha256: parsed.hash,
               parserVersion: submission.version,
               submittedBy: submission.staffId,
@@ -169,6 +192,14 @@ export class BankStore {
         },
       });
     });
+
+  async reviewOwner() {
+    const [owner] = await this.database.select({user:erpStaff.slackUserId}).from(erpStaff)
+      .where(and(eq(erpStaff.role,"owner"),eq(erpStaff.active,true),isNull(erpStaff.archivedAt),isNotNull(erpStaff.slackUserId),
+        or(isNull(erpStaff.lockedUntil),sql`${erpStaff.lockedUntil} <= now()`)))
+      .orderBy(asc(erpStaff.id)).limit(1);
+    return owner?.user ?? null;
+  }
 
   async transactions(actor: BankActor, filters: BankFilters, id?: string) {
     const direction = visibleDirection(actor, filters.direction);

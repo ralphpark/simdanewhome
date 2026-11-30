@@ -992,3 +992,225 @@ for (const action of ["reject","withdraw","failed"] as const)
     assert.deepEqual(auditRows.map(entry=>entry.note),[link.releaseReason,link.releaseReason]);
     assert.ok(link.releasedAt);assert.equal(f.rows(erpBankTransactions)[0].version,2);assert.equal(f.bill(id).paymentVersion,2);
   });
+
+for (const decision of ["approve", "reject"] as const) {
+  test(
+    "오늘 36,000원 입금 → 두 줄 청구·수납·승인 요청 → " +
+      (decision === "approve" ? "가짜 볼타 발행" : "반려 후 미배분 복원"),
+    async () => {
+      const { createBotWriteApi, createToolExecutor } = await import("../slack/erp-tools");
+      const { createConfirmations } = await import("../slack/confirmations");
+      const { answerQuestion } = await import("../slack/assistant");
+      const { erpPaymentSettings } = await import("../../shared/erp-schema");
+      const f = linkedApprovalFixture(), bankId = randomUUID(), team = "T100", channel = "D100", ts = "15.15";
+      f.rows(erpPaymentSettings).push({ id: 1, partnerPhrases: [] });
+      f.rows(erpBankTransactions).push({
+        id: bankId,
+        version: 1,
+        direction: "in",
+        amount: 36000,
+        partyLabel: "가상정원",
+        memoMasked: null,
+      });
+      f.rows(erpClients)[0].payerNames = "다른 별칭, 가상정원";
+      let commit: Record<string, any> | undefined;
+      const fake: typeof fetch = async (url, opts) => {
+        const path = new URL(String(url)).pathname.replace("/api/erp/bot/", ""),
+          body = opts?.body ? JSON.parse(String(opts.body)) : {};
+        if (path === "deposits") {
+          assert.equal(opts?.method,"POST"); assert.equal(new URL(String(url)).search,"");
+          assert.equal(body.amount,36000); assert.ok(body.from);
+          assert.equal(new Headers(opts?.headers).get("X-ERP-Slack-Team-Id"),team);
+          return Response.json({
+            items: [{
+              id: bankId,
+              bankVersion: 1,
+              amount: 36000,
+              remaining: 36000,
+              state: "확인 필요",
+              partyLabel: "가상정원",
+              tradedOn: "2026-11-30",
+              tradedTime: "09:01",
+            }],
+            total: 36000,
+            count: 1,
+            hasMore: false,
+            hasStatement: true,
+            lastTradedOn: "2026-11-30",
+          });
+        }
+        if (path.endsWith("/payers")) return Response.json(await f.service.depositPayers(bankId));
+        if (path === "billing/customer") {
+          return Response.json(await f.service.billingCustomer(new URL(String(url)).searchParams.get("name")!));
+        }
+        if (path.startsWith("staff/by-slack/")) return Response.json({ name: "가상 직원", role: "member" });
+        const {
+          slackUserId: user,
+          requestApproval,
+          expectedStaffId,
+          fingerprint,
+          duplicateIds,
+          deposit,
+          ...draft
+        } = body;
+        assert.equal(user, f.memberUser);
+        if (path === "bills/draft-preview") {
+          return Response.json({
+            staffId: f.member,
+            ...await f.service.draftPreview(f.member, user, draft, requestApproval, deposit),
+          });
+        }
+        assert.equal(path, "bills/create-and-request");
+        assert.equal(expectedStaffId, f.member);
+        commit = { draft, deposit, user, fingerprint, duplicateIds };
+        await f.service.createAndRequest(f.member, draft, { user, fingerprint }, duplicateIds, deposit);
+        return Response.json({ success: true });
+      };
+      const conf = { token: "fixture", baseUrl: "https://erp.invalid", team }, targets = new Map(), sent: any[] = [];
+      const confirm = createConfirmations(
+        {
+          postMessage: async (p: any) => {
+            sent.push(p);
+            return { ok: true, channel, ts };
+          },
+          postEphemeral: async () => ({ ok: true }),
+          update: async () => ({ ok: true }),
+        },
+        createBotWriteApi(fake, conf),
+        Date.now,
+        team,
+      );
+      let round = 0;
+      const reply = await answerQuestion(
+        [],
+        "오늘 입금된 금액 중 36000원짜리 세금계산서 발행해줘. 정원작업·정원 부자재 각 18000원",
+        async () => ({
+          route: "primary",
+          reply: {
+            stop_reason: "tool_use",
+            content: [{
+              type: "tool_use",
+              id: "r" + round,
+              ...(++round === 1
+                ? { name: "find_deposits", input: { today: true, amount: 36000 } }
+                : {
+                  name: "create_bill_from_deposit",
+                  input: {
+                    bankId,
+                    items: [{ name: "정원작업", amount: 18000 }, { name: "정원 부자재", amount: 18000 }],
+                    taxType: "TAXABLE",
+                    supplyMonth: "2026-11-01",
+                  },
+                }),
+            } as never],
+          },
+        }),
+        createToolExecutor(f.memberUser, fake, conf, targets),
+        "deposits",
+        (tool) => confirm.propose(f.memberUser, { channel }, tool, targets),
+      );
+      assert.match(reply, /확인/);
+      assert.equal(sent.length, 1);
+      assert.match(JSON.stringify(sent), /32,728원/);
+      assert.match(JSON.stringify(sent), /3,272원/);
+      assert.match(JSON.stringify(sent), /가상정원/);
+      assert.equal(f.rows(erpBills).length, 0);
+      const button = sent[0].blocks.at(-1).elements[0];
+      assert.equal(button.text.text, "등록하고 승인 요청");
+      const click = (staff: string) =>
+        confirm.interact({
+          ack: async () => {},
+          body: {
+            type: "block_actions",
+            team: { id: team },
+            channel: { id: channel },
+            user: { id: staff },
+            message: { ts },
+            actions: [button],
+          },
+        });
+      await click(f.user);
+      assert.equal(f.rows(erpBills).length, 0);
+      f.locks.length=0;
+      await Promise.all([click(f.memberUser), click(f.memberUser)]);
+      const order=["lock erp_staff","lock erp_clients","lock erp_sites","insert erp_bills","insert erp_approvals","lock erp_bank_transactions"].map(k=>f.locks.indexOf(k));
+      assert.ok(order.every((v,i)=>v>=0 && (i===0 || order[i-1]<v)),f.locks.join(" → "));
+      const b = f.rows(erpBills)[0], a = f.rows(erpApprovals)[0], m = f.rows(erpBillBankMatches)[0];
+      assert.ok(commit);
+      assert.deepEqual([f.rows(erpBills).length, f.rows(erpApprovals).length, f.rows(erpBillBankMatches).length], [
+        1,
+        1,
+        1,
+      ]);
+      assert.deepEqual([
+        b.status,
+        b.totalAmount,
+        b.supplyAmount,
+        b.taxAmount,
+        m.allocatedAmount,
+        m.origin,
+        m.originApprovalId,
+      ], ["requested", 36000, 32728, 3272, 36000, "deposit_bill", a.id]);
+      assert.deepEqual(b.lineItems.map((l: any) => l.supplyAmount), [16364, 16364]);
+      assert.equal(f.posts().length, 0);
+      const retry = () =>
+        f.service.createAndRequest(
+          f.member,
+          commit!.draft,
+          { user: commit!.user, fingerprint: commit!.fingerprint },
+          [],
+          commit!.deposit,
+        );
+      await retry();
+      assert.equal(f.rows(erpBillBankMatches).length, 1);
+      await f.service.decide(a.id, f.owner, decision, {
+        expectedVersion: 1,
+        ...(decision === "reject" && { reason: "가상 검수 반려" }),
+      });
+      if (decision === "approve") {
+        await f.service.retry(b.id, f.owner, true, { expectedVersion: 1 });
+        assert.equal(f.bill(b.id).status, "issued");
+        assert.deepEqual(f.posts()[0].body.items.map((i: any) => i.tax), [1636, 1636]);
+        assert.equal(f.posts().length, 1);
+      } else {
+        assert.equal(f.rows(erpBillBankMatches)[0].releaseReason, "bill_rejected");
+        assert.equal((await f.service.depositPayers(bankId)).remaining, 36000);
+        await retry();
+        assert.equal(f.rows(erpBillBankMatches).length, 1);
+        assert.ok(f.rows(erpBillBankMatches)[0].releasedAt);
+      }
+    },
+  );
+}
+test("선택한 입금 버전·출처가 바뀌면 새 청구·결재·짝을 남기지 않는다", async () => {
+  const { erpPaymentSettings } = await import("../../shared/erp-schema"),
+    f = linkedApprovalFixture(),
+    bankId = randomUUID();
+  f.rows(erpPaymentSettings).push({ id: 1, partnerPhrases: [] });
+  const amount = 11006, source = { bankId, bankVersion: 1, amount };
+  f.rows(erpBankTransactions).push({
+    id: bankId,
+    version: 1,
+    direction: "in",
+    amount,
+    partyLabel: "가상",
+    memoMasked: null,
+  });
+  const preview = await f.service.draftPreview(f.member, f.memberUser, f.input, true, source);
+  f.rows(erpBankTransactions)[0].version = 2;
+  const save = (ref: typeof source) =>
+    f.service.createAndRequest(
+      f.member,
+      f.input,
+      { user: f.memberUser, fingerprint: preview.fingerprint },
+      [],
+      ref,
+    );
+  await assert.rejects(save(source), { status: 409 });
+  await assert.rejects(save({ ...source, bankVersion: 2 }), { status: 409 });
+  assert.deepEqual([f.rows(erpBills).length, f.rows(erpApprovals).length, f.rows(erpBillBankMatches).length], [
+    0,
+    0,
+    0,
+  ]);
+});

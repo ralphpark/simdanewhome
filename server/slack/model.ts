@@ -16,7 +16,7 @@ export function isCreditError(error: unknown): boolean {
 
 export type ModelRequest = Pick<Anthropic.MessageStreamParams, "system" | "messages" | "tools" | "max_tokens">;
 export type ModelRoute = "primary" | "fallback";
-export type ModelCall = (request: ModelRequest, historyRoute?: ModelRoute) => Promise<{
+export type ModelCall = (request: ModelRequest, historyRoute?: ModelRoute, primaryOnly?:boolean) => Promise<{
   route: ModelRoute;
   reply: Pick<Anthropic.Message, "content" | "stop_reason"> | null;
 }>;
@@ -62,7 +62,8 @@ export function createModelRouter(env: NodeJS.ProcessEnv, now = Date.now, fetchI
     }
   }
 
-  return async (request, historyRoute) => {
+  return async (request, historyRoute, primaryOnly) => {
+    if(primaryOnly) return call(primary,request,historyRoute);
     if (fallback && now() < fallbackUntil) return call(fallback, request, historyRoute);
     if (fallbackUntil) {
       fallbackUntil = 0;
