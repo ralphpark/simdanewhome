@@ -41,7 +41,9 @@ export function classifyEvent(event: SlackEvent, self: string, allow: ReadonlySe
   if (event.type !== "app_mention" && !(event.type === "message" && (dm || autoReply || channelMention))) return { kind: "ignore" } as const;
   if (allow.size && !allow.has(event.user)) return { kind: "denied" } as const;
   const target = { channel: event.channel, ...(thread && { thread_ts: thread }) };
-  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text, billingChannel: dm || !!config && (event.channel_type === "group" || (!event.channel_type && event.channel.startsWith("G"))), role: config?.role ?? "ceo" } as const;
+  const privateChannel = event.channel_type === "group" || (!event.channel_type && event.channel.startsWith("G"));
+  const billingChannel = dm || config?.role === "invoices" || (!!config && privateChannel);
+  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text, billingChannel, role: config?.role ?? "ceo" } as const;
 }
 type Incoming = Extract<ReturnType<typeof classifyEvent>, { kind: "answer" }>;
 

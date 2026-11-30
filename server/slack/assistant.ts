@@ -14,6 +14,7 @@ ${writeInstructions}
 판매 채널과 결제사·정산 은행·환불 정보는 find_channels로 확인하세요. 계좌번호는 절대 쓰지 마세요.
 세금계산서는 볼타로 발행합니다. ERP에서 청구 초안을 등록하고 지정된 대표에게 승인을 요청하세요. 승인 뒤 ERP 발행 모드에서 발행을 시도합니다. 실제 발행 상태는 청구 조회로 확인하세요.`;
 
+const billingAccessNotice = "청구 기능은 ERP 직원과 연결된 슬랙 계정으로, DM·비공개 업무 채널·세금계산서 채널에서 쓸 수 있습니다.";
 type Execute = (tool: Pick<Anthropic.ToolUseBlock, "id" | "name" | "input">) => Promise<Anthropic.ToolResultBlockParam>;
 
 // 도구 스키마만으로 답할 수 있는 선택지 안내에는 거래처 조회가 필요하지 않다.
@@ -35,12 +36,12 @@ export class AssistantError extends Error {
 
 export async function answerQuestion(context: string[], question: string, call: ModelCall, execute: Execute, role: RoleName = "ceo",
   propose?: (tool: Pick<Anthropic.ToolUseBlock, "name" | "input">) => Promise<string>, billingEnabled = true) {
-  if (role==="invoices" && !billingEnabled) return "연결된 활성 ERP 직원의 DM 또는 지정된 비공개 업무 채널에서 요청해 주세요.";
+  if (role === "invoices" && !billingEnabled) return billingAccessNotice;
   const asksAboutPayment = role === "invoices" && /입금/.test(question);
   if (asksAboutPayment && !/계산서|발행|발급|청구/.test(question)) return paymentNotice;
   const { instructions, tools: roleTools, requiresChannelLookup } = roles[role];
   const allowedNames = roleTools.filter(n => billingEnabled || !["find_bills","create_bill_draft","request_bill_approval"].includes(n));
-  const roleSystem = [system,instructions,...(!billingEnabled ? ["청구 도구를 이용하려면 활성 ERP 직원과 슬랙 계정을 연결하고 DM 또는 지정 비공개 업무 채널에서 요청해 주세요."] : [])].filter(Boolean).join("\n");
+  const roleSystem = [system, instructions, billingEnabled ? "" : billingAccessNotice].filter(Boolean).join("\n");
   const availableTools = tools.filter(tool => allowedNames.includes(tool.name));
   const lines = context.length ? ["이전 대화", ...context, ""] : [];
   if (requiresChannelLookup) {

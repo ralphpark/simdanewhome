@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { WebAPIPlatformError } from "@slack/web-api";
@@ -299,10 +300,68 @@ test("노션 토큰 없이 시작해 소켓 이벤트를 등록하고 ERP 미송
   assert.deepEqual(events,["interactive","app_mention","message","error"]);
   assert.equal(polls,1);
 });
-test("청구 도구는 DM과 지정된 비공개 채널의 유형을 확인하며 공개·미지정 채널에서는 숨긴다",()=>{
+test("청구 도구는 DM과 지정된 비공개 채널에서 열리고 공개 결제 채널과 미지정 채널에서는 숨긴다",()=>{
   for (const [event,expected] of [[dm,true],[{...mention,type:"message",channel_type:"group"},true],
     [{...mention,type:"message",channel_type:"channel"},false],[{...mention,channel:"G9",channel_type:"group"},false]] as const) {
     const result = classifyEvent(event,"SELF",allow,channelRoles);
     assert.equal(result.kind,"answer");assert.equal(result.billingChannel,expected);
   }
+});
+
+test("공개 채널의 멘션 메시지는 세금계산서 역할일 때만 청구를 허용하고 중복 app_mention은 무시한다", () => {
+  const channel = "C0CMV1KV4RY";
+  const message = { ...mention, channel, type: "message", channel_type: "channel" };
+  for (const role of ["invoices", "payments", "ceo", "clients"] as const) {
+    const config: ChannelRoles = new Map([[channel, { role, autoReply: false }]]);
+    const result = classifyEvent(message, "SELF", allow, config);
+    assert.equal(result.kind, "answer");
+    assert.equal(result.role, role);
+    assert.equal(result.billingChannel, role === "invoices");
+    assert.equal(classifyEvent({ ...mention, channel }, "SELF", allow, config).kind, "ignore");
+  }
+});
+
+test("공개 세금계산서 채널에서도 연결되지 않은 ERP 직원에게는 청구 도구를 열지 않는다", { timeout: 5000 }, async t => {
+  const channel = "C0CMV1KV4RY", user = "U12345678";
+  const dir = await mkdtemp(join(tmpdir(), "simda-invoices-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "channel-roles.json");
+  await writeFile(file, JSON.stringify({ [channel]: { role: "invoices", autoReply: false } }));
+  t.mock.method(globalThis, "fetch", () => assert.fail("예상하지 않은 외부 요청"));
+  type Envelope = Parameters<ReturnType<typeof createEventHandler>>[0];
+  let message: ((envelope: Envelope) => void) | undefined;
+  let receive!: (text: string | undefined) => void;
+  const reply = new Promise<string | undefined>(resolve => { receive = resolve; });
+  const web = {
+    auth: { async test() { return { user_id: "SELF", team_id: "T123" }; } },
+    conversations: { async history() { return { ok: true, messages: [] }; } },
+    users: { async info() { return { ok: true }; } },
+    chat: {
+      async postMessage() { return { ok: true, ts: "10" }; },
+      async update({ text }: { text?: string }) { receive(text); return { ok: true }; },
+    },
+  };
+  const paths: string[] = [];
+  const stop = await startBot({
+    SLACK_APP_TOKEN: "가상", SLACK_BOT_TOKEN: "가상", ANTHROPIC_API_KEY: "가상", ERP_BOT_TOKEN: "가상",
+    ERP_BASE_URL: "https://erp.invalid", SLACK_CHANNEL_ROLES_FILE: file,
+  }, {
+    web: web as never,
+    socket: {
+      on(name: string, listener: (event: Envelope) => void) { if (name === "message") message = listener; },
+      async start() {},
+    } as never,
+    fetch: async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/erp/bot/approval-notices") return Response.json({ ids: [], after: null });
+      paths.push(path);
+      return new Response(null, { status: 404 });
+    },
+  });
+  t.after(() => stop?.());
+  assert.ok(message);
+  message({ ack: async () => {}, body: { event_id: "E1" },
+    event: { ...mention, type: "message", channel_type: "channel", channel, user, text: "<@SELF> 청구 보여 주세요." } });
+  assert.equal(await reply, "청구 기능은 ERP 직원과 연결된 슬랙 계정으로, DM·비공개 업무 채널·세금계산서 채널에서 쓸 수 있습니다.");
+  assert.deepEqual(paths, ["/api/erp/bot/staff/by-slack/" + user]);
 });
