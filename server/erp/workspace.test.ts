@@ -1,3 +1,4 @@
+import { BankStore } from "./bank-store";
 import test from "node:test";
 import { once } from "node:events";
 import { IncomingMessage, ServerResponse } from "node:http";
@@ -8,7 +9,7 @@ import session from "express-session";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableColumns } from "drizzle-orm";
-import { erpActivity, erpChannels } from "../../shared/erp-schema";
+import { erpActivity, erpChannels, erpBankReviews } from "../../shared/erp-schema";
 import * as appSchema from "../../shared/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
@@ -99,7 +100,7 @@ type Input = { path: string; method?: string; body?: unknown; type?: string; ses
 type Result = { status: number; body: any; headers: Record<string, string> };
 function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser }: Input): Promise<Result> {
   const url = new URL(path, "http://fixture.invalid");
-  const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, ip: "127.0.0.1",
+  const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, sessionID: "fixture-session", ip: "127.0.0.1",
     get: (key: string) => key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
@@ -224,7 +225,7 @@ function recordingStore(answer: (sql: string, params: unknown[]) => unknown[][] 
     return { rows: await answer(config.text, params) };
   } };
   const db = drizzle({ client: pg as unknown as import("pg").Pool, schema: appSchema });
-  return { store: new DrizzleErpStore(db, checkPassword), calls };
+  return { db, store: new DrizzleErpStore(db, checkPassword), calls };
 }
 
 test("슬랙 수정은 행 잠금 아래에서 현재 값을 대조하고 메모 덮어쓰기와 오래된 결제사 제안을 거부한다", async () => {
@@ -711,4 +712,188 @@ test("ERP 송달 조회는 웹에서 닫힌 결재의 실제 상태와 원 DM을
   assert.deepEqual(n.location,{team:"T123",channel:"D123",ts:"123.456",user:"U12345678"});
   assert.equal(n.requester,"직원");assert.equal(n.receiptNeeded,false);
   assert.doesNotMatch(JSON.stringify(n),/민감한 사업자번호|identificationNumber|snapshot/);
+});
+
+test("은행 원장 API는 직원의 출금 필터를 DB 조회 전에 403으로 거절한다", async () => {
+  const bank = new DrizzleErpStore({} as ConstructorParameters<typeof DrizzleErpStore>[0]).bank;
+  const router = createErpRouter(fixtureStore({ bank }));
+  const response = await request(router, { path: "/bank/transactions?direction=out", session: signedIn() });
+  assert.equal(response.status, 403);
+  assert.match(response.body.message, /대표/);
+});
+
+test("은행 조회 SQL은 직원에게 입금만 투영하고 본인 입금 전용 묶음만 조회한다", async () => {
+  const { store, calls } = recordingStore(() => []);
+  const router = createErpRouter(fixtureStore({ bank: store.bank }));
+  for (const path of ["/bank/transactions?from=2099-01-01&to=2099-02-02&alias=" + encodeURIComponent("주거래"), "/bank/imports"]) {
+    assert.equal((await request(router, { path, session: signedIn() })).status, 200);
+  }
+  assert.match(calls[0].sql, /"direction" = \$/);
+  assert.ok(["in", "2099-01-01", "2099-02-02", "주거래"].every(v => calls[0].params.includes(v)));
+  assert.doesNotMatch(calls[0].sql, /balance_after/);
+  assert.match(calls[1].sql, /"submitted_by" = \$/);
+  assert.match(calls[1].sql, /"requires_owner_review" = \$/);
+  assert.ok(calls[1].params.includes(member.id)); assert.ok(calls[1].params.includes(false));
+  assert.doesNotMatch(calls[1].sql, /inserted_out_won/);
+  await store.bank.transactions(owner, { direction: "out", page: 1 });
+  await store.bank.history(owner, 1);
+  assert.match(calls[2].sql, /"balance_after"/); assert.ok(calls[2].params.includes("out"));
+  assert.match(calls[3].sql, /"inserted_out_won"/);
+});
+
+test("웹 미리보기는 쓰지 않고 확정은 원장·묶음·활동·요청 키를 같은 트랜잭션에 쓴다", async () => {
+  const batchId = "00000000-0000-4000-8000-000000000099";
+  const { db, calls } = recordingStore(sql => {
+    if (sql.includes('from "erp_staff"') && sql.endsWith("for share")) return [["member"]];
+    if (sql.startsWith('insert into "erp_bank_imports"')) return [[batchId]];
+    return [];
+  });
+  const bank = new BankStore(db, () => "fixture-test-only");
+  const router = createErpRouter(fixtureStore({ bank }));
+  const raw = { kind: "paste", alias: "주거래", content: "거래일,입금액,적요\n2099-04-08,173,000000-00-000000",
+    requestKey: "00000000-0000-4000-8000-000000000088" };
+  const send = (action: string, body: object) => request(router, {
+    path: "/bank/imports/" + action, method: "POST", session: signedIn(), body,
+  });
+  const preview = await send("preview", raw);
+  assert.equal(preview.status, 200);
+  assert.ok(preview.body.token);
+  assert.equal(preview.body.rows[0].memoMasked, "[계좌 가림]");
+  assert.equal(calls.filter(c => /^(insert|update|delete)/i.test(c.sql)).length, 0);
+  calls.length = 0;
+  const confirmed = await send("confirm", { ...raw, token: preview.body.token });
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(confirmed.body, { id: batchId });
+  assert.equal(calls[0].sql, "begin"); assert.equal(calls[calls.length - 1].sql, "commit");
+  const locks = calls.filter(c => c.sql.includes("pg_advisory_xact_lock"));
+  assert.deepEqual(locks.map(c => c.params[0]), ["bank-request/" + raw.requestKey, "bank-account/주거래"]);
+  assert.deepEqual(calls.filter(c => c.sql.startsWith("insert")).map(c => c.sql.split('"')[1]),
+    ["erp_bank_imports", "erp_bank_transactions", "erp_activity", "erp_bank_operations"]);
+  assert.doesNotMatch(JSON.stringify(calls.map(c => c.params)), /000000-00-000000|거래일,입금액/);
+});
+
+test("은행 가져오기 활동은 대표 조회 전용이고 직원은 활동 및 대표 검수 상세에 접근할 수 없다", async () => {
+  const touched: string[] = [];
+  const sets = (role: "owner" | "member") =>
+    createErpRouter(
+      fixtureStore({
+        async getStaff() {
+          return { ...member, role };
+        },
+        async activity(entity) {
+          touched.push(entity);
+          return [];
+        },
+      })
+    );
+  const activity = "/activity?entity=bank_import&id=" + member.id;
+  assert.equal((await request(sets("member"), { path: activity, session: signedIn() })).status, 403);
+  assert.equal((await request(sets("owner"), { path: activity, session: signedIn() })).status, 200);
+  assert.deepEqual(touched, ["bank_import"]);
+  for (const action of ["preview", "approve", "reject"]) {
+    assert.equal(
+      (
+        await request(sets("member"), {
+          path: "/bank/reviews/" + member.id + "/" + action,
+          method: "POST",
+          session: signedIn(),
+        })
+      ).status,
+      403
+    );
+  }
+});
+test("은행 POST는 3.5 MiB를 넘기면 413이고 인접 경로에는 원래 본문 한도가 적용된다", async () => {
+  const { installBodyParsers } = await import("../body-parsers");
+  const app = express();
+  installBodyParsers(app);
+  app.use((_req, res) => res.status(204).end());
+  app.use(workspaceError);
+  async function send(path: string, method: string, length: number) {
+    const socket = new Duplex({
+      read() {},
+      write(_data, _enc, done) {
+        done();
+      },
+    }) as Socket;
+    const req = new IncomingMessage(socket);
+    req.method = method;
+    req.url = path;
+    const body = Buffer.from(JSON.stringify({ data: "x".repeat(length) }));
+    req.headers = { "content-type": "application/json", "content-length": String(body.length) };
+    req.complete = true;
+    req.push(body);
+    req.push(null);
+    const res = new ServerResponse(req);
+    res.assignSocket(socket);
+    const done = once(res, "finish");
+    app(req, res);
+    await done;
+    socket.destroy();
+    return res.statusCode;
+  }
+  const size = 3.5 * 1024 * 1024;
+  assert.equal(await send("/api/erp/bank/imports/preview", "POST", size), 413);
+  assert.equal(await send("/api/erp/bank/reviews", "POST", size), 413);
+  assert.equal(await send("/api/erp/bank/imports/preview", "POST", size - 128), 204);
+  assert.equal(await send("/api/erp/clients", "POST", size), 204);
+  assert.equal(await send("/api/erp/bank/imports", "GET", size), 204);
+});
+
+test("대표 검수 확정 SQL은 제출자와 대표를 따로 기록하고 대기 사본 제거와 원장 삽입을 함께 커밋한다", async () => {
+  const id = "00000000-0000-4000-8000-000000000098",
+    batch = "00000000-0000-4000-8000-000000000099";
+  const reviewer = { ...owner, id: "00000000-0000-4000-8000-000000000097" };
+  const { bankInput } = await import("../../shared/erp-bank");
+  const { parseBankFile, parserVersion } = await import("./bank-parser");
+  const { issues, ...snapshot } = await parseBankFile(
+    bankInput.parse({ alias: "주거래", kind: "paste", requestKey: id, content: "거래일,거래금액\n2099-04-08,-173" })
+  );
+  assert.deepEqual(issues, []);
+  const review: typeof erpBankReviews.$inferSelect = {
+    id,
+    accountAlias: "주거래",
+    sourceKind: "paste",
+    parserVersion,
+    status: "pending",
+    sourceSha256: snapshot.hash,
+    inputDigest: snapshot.hash,
+    submittedBy: member.id,
+    submittedAt: "2099-04-08T10:00:00Z",
+    snapshot,
+    decidedAt: null,
+    decidedBy: null,
+    decisionDigest: null,
+    importId: null,
+  };
+  const { db, calls } = recordingStore((sql) => {
+    if (sql.includes('from "erp_staff"') && sql.endsWith("for share")) return [["owner"]];
+    if (sql.includes('from "erp_bank_reviews"')) {
+      if (sql.startsWith('select "account_alias"')) return [[review.accountAlias]];
+      if (sql.includes("inner join")) return [];
+      return [Object.keys(getTableColumns(erpBankReviews)).map((k) => review[k as keyof typeof review])];
+    }
+    if (sql.startsWith('insert into "erp_bank_imports"')) return [[batch]];
+    if (sql.startsWith('update "erp_bank_reviews"')) return [[id]];
+    return [];
+  });
+  const bank = new BankStore(db, () => "test-only");
+  const p = await bank.imports.reviewPreview(reviewer, id, {}, "s");
+  assert.ok(p.token);
+  calls.length = 0;
+  assert.deepEqual(await bank.imports.approveReview(reviewer, id, {}, "s", p.token), { id: batch });
+  assert.equal(calls[0].sql, "begin");
+  assert.equal(calls.at(-1)?.sql, "commit");
+  const write = calls.find((c) => c.sql.startsWith('insert into "erp_bank_imports"'))!;
+  assert.ok(write.params.includes(member.id) && write.params.includes(reviewer.id));
+  const finish = calls.find((c) => c.sql.startsWith('update "erp_bank_reviews"'))!;
+  assert.match(finish.sql, /"snapshot" = \$/);
+  assert.ok(finish.params.includes(null));
+  assert.ok(finish.params.includes("approved") && finish.params.includes("pending") && finish.params.includes(batch));
+  assert.ok(calls.find((c) => c.sql.startsWith('insert into "erp_bank_transactions"')));
+  calls.length = 0;
+  await bank.reviews(member, 1);
+  assert.match(calls[0].sql, /"submitted_by" = \$/);
+  assert.ok(calls[0].params.includes(member.id));
+  assert.doesNotMatch(calls[0].sql, /snapshot|source_sha256|input_digest/);
 });

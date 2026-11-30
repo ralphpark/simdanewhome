@@ -15,7 +15,7 @@ const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }
   { key: "crm", stage: "2A" },
   { key: "quote", stage: "2A", mobileLabel: "견적·서명" },
   { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
-  { key: "bank", stage: "1C" },
+  { key: "bank", path: "/erp/bank" },
   { key: "receivables", stage: "1C" },
   { key: "visits", stage: "2B" },
   { key: "inventory", stage: "2C" },
@@ -82,6 +82,11 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : undefined, hint: owner ? undefined : "대표 전용" };
+  if (location.startsWith("/erp/bank")) return { app: "bank", name: appIcons.bank.label, items: [
+    { label: "은행 원장", path: "/erp/bank", selected: location === "/erp/bank" },
+    { label: "가져오기", path: "/erp/bank/import", selected: location === "/erp/bank/import" },
+    { label: "가져오기 기록", path: "/erp/bank/history", selected: location === "/erp/bank/history" },
+  ] };
   if (location.startsWith("/erp/bills") || location.startsWith("/erp/approvals")) return {
     app:"billing",name:"청구",items:[{label:"청구 목록",path:"/erp/bills",selected:location.startsWith("/erp/bills")},
       ...(owner?[{label:"승인함",path:"/erp/approvals",selected:location.startsWith("/erp/approvals")}]:[])]

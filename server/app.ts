@@ -22,7 +22,7 @@ import { db } from "./db";
 import { DrizzleErpStore } from "./erp/store";
 import { createErpRouter, workspaceError } from "./erp/workspace-routes";
 
-const isErpPath = (path: string) => /^\/api\/erp(?:\/|$)/i.test(path);
+import { installBodyParsers, isErpPath } from "./body-parsers";
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -39,18 +39,7 @@ export const app = express();
 const erpStore = new DrizzleErpStore(db);
 registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync());
 
-declare module 'http' {
-  interface IncomingMessage {
-    rawBody: unknown
-  }
-}
-app.use(express.json({
-  limit: "50mb",
-  verify: (req, _res, buf) => {
-    if (!isErpPath(req.url ?? "")) req.rawBody = buf;
-  }
-}));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+installBodyParsers(app);
 
 app.use((req, res, next) => {
   // ERP responses can carry one-time passwords and financial/contact data.

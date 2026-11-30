@@ -1,3 +1,4 @@
+import { BankPage } from "./Bank";
 import { BillsPage, NewBill, BillPage, ApprovalInbox, ApprovalPage } from "./Billing";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -65,7 +66,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
   useLayoutEffect(() => {
     session.updateStaff(current, isEditing(), warnRoleChange);
     if (current.role !== me.role && current.role === "member") {
-      cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
+      cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|bank\/|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
     }
     setMe(current);
   }, [current, me.role, cache, session]);
@@ -76,6 +77,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
     {error != null && <Failure error={error} />}
     <Switch>
       <Route path="/erp"><Launcher me={me} /></Route>
+      <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/bills"><BillsPage me={me}/></Route>
       <Route path="/erp/bills/new"><NewBill/></Route>
       <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>

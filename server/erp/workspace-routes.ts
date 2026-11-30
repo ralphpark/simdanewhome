@@ -1,3 +1,4 @@
+import { bankFilters, bankInput, bankReviewChoices } from "../../shared/erp-bank";
 import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
 import { deliveryInput, snapshotSummary } from "./slack-billing";
 import { createBillInput, patchBillInput, requestInput, decisionInput, actionInput, reviewInput } from "./billing-domain";
@@ -19,13 +20,15 @@ const staffInput = z.object({
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
-const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill"]), id: uuid }).strict();
+const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill","bank_import"]), id: uuid }).strict();
 const noteInput = activityQuery.extend({
   entity: z.enum(["client", "site", "channel", "staff", "bill"]),
   note: activityNoteInput,
 });
 const loginInput = z.object({ login: loginName, password: z.string().min(1).max(256) }).strict();
 const passwordChange = z.object({ currentPassword: z.string().min(1).max(256), newPassword: passwordInput }).strict();
+const bankPage = z.object({ page: z.coerce.number().int().min(1).max(100000).default(1) }).strict();
+const bankConfirmation = bankInput.extend({ token: z.string().min(1).max(200) });
 const emptyBody = z.object({}).strict();
 type AsyncHandler = (req: Request, res: Parameters<RequestHandler>[1]) => Promise<unknown>;
 const handle = (fn: AsyncHandler): RequestHandler => (req, res, next) => { Promise.resolve(fn(req, res)).catch(next); };
@@ -34,7 +37,7 @@ const nonempty = <T extends object>(patch: T) => {
   return patch;
 };
 function assertActivityAccess(entity: string, role: string) {
-  if ((entity === "auth" || entity === "staff") && role !== "owner") throw new ErpStoreError(403, "대표만 이용할 수 있습니다.");
+  if ((entity === "auth" || entity === "staff" || entity === "bank_import") && role !== "owner") throw new ErpStoreError(403, "대표만 이용할 수 있습니다.");
 }
 
 export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
@@ -226,6 +229,74 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     if (isAdmin) { req.session.isAdmin = true; await saveSession(req); }
     res.json({ success: true });
   }));
+  router.get("/bank/transactions", handle(async (req, res) => {
+    const filters = bankFilters.parse(req.query);
+    res.json(await store.bank.transactions(res.locals.erpStaff, filters));
+  }));
+  router.get("/bank/imports", handle(async (req, res) => {
+    const { page } = bankPage.parse(req.query);
+    res.json(await store.bank.history(res.locals.erpStaff, page));
+  }));
+  router.get("/bank/transactions/:id", handle(async (req, res) => {
+    const result = await store.bank.transactions(res.locals.erpStaff, { page: 1 }, uuid.parse(req.params.id));
+    if (!result.items.length) throw new ErpStoreError(404, "거래를 찾을 수 없습니다.");
+    res.json(result.items[0]);
+  }));
+  router.get("/bank/imports/:id", handle(async (req, res) => {
+    const result = await store.bank.history(res.locals.erpStaff, 1, uuid.parse(req.params.id));
+    if (!result.items.length) throw new ErpStoreError(404, "가져오기 기록을 찾을 수 없습니다.");
+    res.json(result.items[0]);
+  }));
+  router.post("/bank/imports/preview", handle(async (req, res) =>
+    res.json(await store.bank.imports.preview(res.locals.erpStaff, req.body, req.sessionID))));
+  router.post("/bank/imports/confirm", handle(async (req, res) => {
+    const { token, ...input } = bankConfirmation.parse(req.body);
+    res.json(await store.bank.imports.confirm(res.locals.erpStaff, input, req.sessionID, token));
+  }));
+  router.get(
+    "/bank/reviews",
+    handle(async (req, res) => res.json(await store.bank.reviews(res.locals.erpStaff, bankPage.parse(req.query).page)))
+  );
+  router.post(
+    "/bank/reviews",
+    handle(async (req, res) => {
+      const { token, ...input } = bankConfirmation.parse(req.body);
+      res.json(await store.bank.imports.submitReview(res.locals.erpStaff, input, req.sessionID, token));
+    })
+  );
+  router.post(
+    "/bank/reviews/:id/preview",
+    requireOwner,
+    handle(async (req, res) =>
+      res.json(
+        await store.bank.imports.reviewPreview(res.locals.erpStaff, uuid.parse(req.params.id), req.body, req.sessionID)
+      )
+    )
+  );
+  router.post(
+    "/bank/reviews/:id/approve",
+    requireOwner,
+    handle(async (req, res) => {
+      const { token, ...choices } = bankReviewChoices.extend({ token: z.string().min(1).max(200) }).parse(req.body);
+      res.json(
+        await store.bank.imports.approveReview(
+          res.locals.erpStaff,
+          uuid.parse(req.params.id),
+          choices,
+          req.sessionID,
+          token
+        )
+      );
+    })
+  );
+  router.post(
+    "/bank/reviews/:id/reject",
+    requireOwner,
+    handle(async (req, res) => {
+      emptyBody.parse(req.body);
+      res.json(await store.bank.imports.rejectReview(res.locals.erpStaff, uuid.parse(req.params.id)));
+    })
+  );
   router.get("/me", (_req, res) => res.json(res.locals.erpStaff));
   router.post("/me/password", handle(async (req, res) => {
     const { currentPassword, newPassword } = passwordChange.parse(req.body);

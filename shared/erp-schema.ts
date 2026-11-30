@@ -1,6 +1,7 @@
+import type { BankInput, BankReviewSnapshot } from "./erp-bank";
 import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
 import { billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
@@ -193,3 +194,161 @@ export const erpBillIssueAttempts = pgTable("erp_bill_issue_attempts", {
   check("erp_attempt_error", sql`length(failure_reason) <= 2000`),
 ]).enableRLS();
 export type ErpBill = typeof erpBills.$inferSelect;
+
+export const erpBankImports = pgTable(
+  "erp_bank_imports",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    accountAlias: text("account_alias").notNull(),
+    origin: text("origin").notNull(),
+    inputKind: text("input_kind").notNull(),
+    sourceLabel: text("source_label").notNull(),
+    slackFileId: text("slack_file_id"),
+    requiresOwnerReview: boolean("requires_owner_review").notNull(),
+    sourceSha256: text("source_sha256").notNull(),
+    parserVersion: text("parser_version").notNull(),
+    imageCheck: text("image_check"),
+    submittedBy: uuid("submitted_by")
+      .notNull()
+      .references(() => erpStaff.id),
+    submittedAt: time("submitted_at").notNull(),
+    confirmedBy: uuid("confirmed_by")
+      .notNull()
+      .references(() => erpStaff.id),
+    confirmedAt: time("confirmed_at").notNull().defaultNow(),
+    periodFrom: date("period_from").notNull(),
+    periodTo: date("period_to").notNull(),
+    seenCount: integer("seen_count").notNull(),
+    insertedCount: integer("inserted_count").notNull(),
+    duplicateCount: integer("duplicate_count").notNull(),
+    skippedCount: integer("skipped_count").notNull(),
+    insertedInWon: whole("inserted_in_won").notNull(),
+    insertedOutWon: whole("inserted_out_won").notNull(),
+  },
+  (t) => [
+    unique().on(t.accountAlias, t.sourceSha256),
+    unique().on(t.id, t.accountAlias),
+    check(
+      "erp_bank_import_source",
+      sql`account_alias IN ('주거래','기타') AND origin IN ('web','slack') AND input_kind IN ('sheet','csv','image','paste','sms') AND source_sha256 ~ '^[0-9a-f]{64}$'`
+    ),
+    check(
+      "erp_bank_image_check",
+      sql`(input_kind = 'image') = (image_check IS NOT NULL) AND (image_check IS NULL OR image_check IN ('chain_ok','owner_original'))`
+    ),
+    check("erp_bank_import_range", sql`period_from <= period_to AND submitted_at <= confirmed_at`),
+    check(
+      "erp_bank_import_counts",
+      sql`least(inserted_count,duplicate_count,skipped_count,inserted_in_won,inserted_out_won) >= 0 AND seen_count = inserted_count + duplicate_count + skipped_count`
+    ),
+  ]
+).enableRLS();
+
+export const erpBankTransactions = pgTable(
+  "erp_bank_transactions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    importId: uuid("import_id").notNull(),
+    accountAlias: text("account_alias").notNull(),
+    sourceRow: integer("source_row").notNull(),
+    tradedOn: date("traded_on").notNull(),
+    tradedTime: clockTime("traded_time", { precision: 0 }),
+    timePrecision: text("time_precision", { enum: ["day", "minute", "second"] }).notNull(),
+    direction: text("direction", { enum: ["in", "out"] }).notNull(),
+    amount: whole("amount").notNull(),
+    balanceAfter: whole("balance_after"),
+    partyLabel: text("party_label"),
+    memoMasked: text("memo_masked"),
+    keyKind: text("key_kind", { enum: ["composite", "weak", "bank_ref"] }).notNull(),
+    baseKey: text("base_key").notNull(),
+    occurrence: integer("occurrence").default(1).notNull(),
+    nonBillReason: text("non_bill_reason"),
+    version: whole("version").notNull().default(1),
+    voidedBy: uuid("voided_by").references(() => erpStaff.id),
+    voidedAt: time("voided_at"),
+    correctsId: uuid("corrects_id"),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [t.importId, t.accountAlias],
+      foreignColumns: [erpBankImports.id, erpBankImports.accountAlias],
+    }),
+    foreignKey({ columns: [t.correctsId], foreignColumns: [t.id] }),
+    unique().on(t.importId, t.sourceRow),
+    uniqueIndex("erp_bank_active_key")
+      .on(t.accountAlias, t.baseKey, t.occurrence)
+      .where(sql`voided_at IS NULL`),
+    index("erp_bank_lookup")
+      .on(t.accountAlias, t.tradedOn, t.direction, t.amount)
+      .where(sql`voided_at IS NULL`),
+    check(
+      "erp_bank_row_amount",
+      sql`direction IN ('in','out') AND amount BETWEEN 1 AND 9007199254740991 AND (balance_after IS NULL OR balance_after BETWEEN -9007199254740991 AND 9007199254740991)`
+    ),
+    check(
+      "erp_bank_row_key",
+      sql`key_kind IN ('bank_ref','composite','weak') AND base_key ~ '^[0-9a-f]{64}$' AND least(source_row,occurrence,version) > 0`
+    ),
+    check(
+      "erp_bank_row_time",
+      sql`time_precision IN ('day','minute','second') AND ((traded_time IS NULL) = (time_precision = 'day'))`
+    ),
+    check(
+      "erp_bank_row_class",
+      sql`(non_bill_reason IS NULL OR (direction='in' AND non_bill_reason IN ('internal','pg','loan','other','payple_withdrawal'))) AND ((voided_at IS NULL) = (voided_by IS NULL))`
+    ),
+  ]
+).enableRLS();
+
+export const erpBankOperations = pgTable(
+  "erp_bank_operations",
+  {
+    requestKey: uuid("request_key").primaryKey(),
+    staffId: uuid("staff_id").references(() => erpStaff.id),
+    action: text("action").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    resultIds: uuid("result_ids").array().notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  () => [check("erp_bank_operation_digest", sql`input_digest ~ '^[0-9a-f]{64}$'`)]
+).enableRLS();
+
+export const erpBankReviews = pgTable(
+  "erp_bank_reviews",
+  {
+    id: uuid("id").primaryKey(),
+    accountAlias: text("account_alias").$type<BankInput["alias"]>().notNull(),
+    sourceKind: text("source_kind").$type<BankInput["kind"]>().notNull(),
+    sourceSha256: text("source_sha256").notNull(),
+    parserVersion: text("parser_version").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    submittedBy: uuid("submitted_by")
+      .notNull()
+      .references(() => erpStaff.id),
+    submittedAt: time("submitted_at").notNull().defaultNow(),
+    status: text("status", { enum: ["pending", "approved", "rejected"] })
+      .notNull()
+      .default("pending"),
+    snapshot: jsonb("snapshot").$type<BankReviewSnapshot>(),
+    decidedBy: uuid("decided_by").references(() => erpStaff.id),
+    decidedAt: time("decided_at"),
+    decisionDigest: text("decision_digest"),
+    importId: uuid("import_id").references(() => erpBankImports.id),
+  },
+  (t) => [
+    uniqueIndex("erp_bank_review_pending_source")
+      .on(t.accountAlias, t.sourceSha256)
+      .where(sql`status = 'pending'`),
+    index("erp_bank_review_queue").on(t.status, t.submittedAt),
+    check(
+      "erp_bank_review_source",
+      sql`account_alias IN ('주거래','기타') AND source_kind IN ('xlsx','csv','paste') AND source_sha256 ~ '^[0-9a-f]{64}$' AND input_digest ~ '^[0-9a-f]{64}$'`
+    ),
+    check(
+      "erp_bank_review_state",
+      sql`(status='pending' AND snapshot IS NOT NULL AND decided_by IS NULL AND decided_at IS NULL AND import_id IS NULL AND decision_digest IS NULL)
+    OR (status IN ('approved','rejected') AND snapshot IS NULL AND decided_by IS NOT NULL AND decided_at IS NOT NULL
+      AND ((status='approved') = (import_id IS NOT NULL)) AND ((status='approved') = (decision_digest IS NOT NULL)))`
+    ),
+  ]
+).enableRLS();

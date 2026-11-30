@@ -1,3 +1,4 @@
+import { BankStore } from "./bank-store";
 import { BillingService } from "./billing-service";
 import { invalidateMasterBills, invalidateOwnerBills } from "./billing-records";
 import { ErpStoreError } from "./error";
@@ -7,7 +8,7 @@ import { z } from "zod";
 import { listBills, billDetail, botBills } from "./bill-reads";
 import { sessions } from "../../shared/schema";
 import type { db as appDb } from "../db";
-import { erpBills, erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
+import { erpBankImports, erpBills, erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
 import type { ActivityChanges, ActivityEntry, BotChannel, BotClient, BotClientSummary, BotList, ClientDetail, ErpChannel, ErpClient, ErpSite, ErpStaff, StaffOption } from "../../shared/erp-schema";
 import { channelPurposes, clientCategories, clientStatuses, paymentProviders, visitCycles } from "../../shared/erp-options";
 import { containsAccountInField, containsPasswordAssignment, safeNote } from "../../shared/erp-validation";
@@ -40,11 +41,12 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "approval">;
+type Entity = Exclude<ActivityEntry["entity"], "approval" | "bank_import">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 export interface ErpStore {
+  bank: BankStore;
   billing: BillingService;
   listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
   billDetail(id: string): Promise<NonNullable<Awaited<ReturnType<typeof billDetail>>>>;
@@ -65,7 +67,7 @@ export interface ErpStore {
   createRecord(input: RecordWrite, actor: WriteActor): Promise<ErpRecord>;
   updateRecord(id: string, input: RecordPatch, actor: WriteActor): Promise<ErpRecord>;
   archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: WriteActor): Promise<ErpRecord>;
-  activity(entity: Entity, id: string): Promise<ActivityEntry[]>;
+  activity(entity: Entity | "bank_import", id: string): Promise<ActivityEntry[]>;
   note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: WriteActor): Promise<void>;
   botClients(q: string): Promise<BotList<BotClient>>;
   botClientSummary(): Promise<BotClientSummary>;
@@ -185,8 +187,12 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly bank: BankStore;
   readonly billing: BillingService;
-  constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) { this.billing = new BillingService(db); }
+  constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.bank = new BankStore(db);
+    this.billing = new BillingService(db);
+  }
   listBills(query: Parameters<typeof listBills>[1]) { return listBills(this.db,query); }
   async billDetail(id: string) { return requireRow(await billDetail(this.db,id)); }
   botBills(query: Parameters<typeof botBills>[1], staffId?: string) {
@@ -370,8 +376,8 @@ export class DrizzleErpStore implements ErpStore {
       return updated;
     });
   }
-  async activity(entity: Entity, id: string) {
-    const table = entityTables[entity];
+  async activity(entity: Entity | "bank_import", id: string) {
+    const table = entity === "bank_import" ? erpBankImports : entityTables[entity];
     requireRow((await this.db.select({ id: table.id }).from(table).where(eq(table.id, id)))[0]);
     const rows = await this.db.select({ ...getTableColumns(erpActivity), staffName: erpStaff.name }).from(erpActivity)
       .leftJoin(erpStaff, eq(erpActivity.staffId, erpStaff.id)).where(and(eq(erpActivity.entity, entity), eq(erpActivity.entityId, id)))
