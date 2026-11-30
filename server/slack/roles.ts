@@ -1,9 +1,10 @@
+import { invoiceInstructions } from "./invoice-draft";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-export const clientBillingNotice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
+export const clientBillingNotice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수 내역은 1C 입금 단계에서 연결 예정입니다.";
 export const clientNameRequest = "조회할 거래처 이름을 두 글자 이상 알려 주세요.";
 export const missingChoiceNotice = "선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
 export const writeInstructions = `요청한 값이 도구의 선택지에 없으면 메모 등 다른 칸에 넣거나 쓰기 도구를 호출하지 마세요. "○○ ${missingChoiceNotice}"라고 답하고 ○○에 요청한 값을 넣으세요.
@@ -12,14 +13,16 @@ export const writeInstructions = `요청한 값이 도구의 선택지에 없으
 export const clientWrites = ["create_client", "update_client", "archive_client", "note_client",
   "create_site", "update_site", "archive_site", "note_site"] as const;
 export const channelWrites = ["update_channel", "note_channel"] as const;
-export type WriteTool = typeof clientWrites[number] | typeof channelWrites[number];
-export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites].some(tool => tool === name);
+export const billWrites = ["create_bill_draft","request_bill_approval"] as const;
+export type RecordWrite = typeof clientWrites[number] | typeof channelWrites[number];
+export type WriteTool = RecordWrite | typeof billWrites[number];
+export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites].some(tool => tool === name);
 
 export const roles = {
   ceo: {
     displayName: "CEO 비서",
     instructions: "",
-    tools: ["find_bills", "find_customers", "find_channels", "client_summary", ...clientWrites, ...channelWrites],
+    tools: ["find_bills", "find_customers", "find_channels", "client_summary", ...clientWrites, ...channelWrites, ...billWrites],
     requiresChannelLookup: false,
   },
   payments: {
@@ -27,9 +30,10 @@ export const roles = {
     instructions: `이 채널에서는 채널·결제 담당으로 답하세요. 판매 채널(simgo.kr, simda.me, dalgung.com, simda.kr)의 결제사, 정산 은행·주기·수수료, 환불 방법, 결제사·사이트 관리자 링크를 안내합니다.
 판매 채널 정보는 반드시 이번 요청의 find_channels 조회 결과로 확인한 내용만 답하세요. 조회가 실패했거나 값이 없으면 확인할 수 없다고 하세요. 청구를 물으면 find_bills로 조회하세요.
 정산 금액이나 매출을 물으면 "1C(입금·은행) 단계에서 연결 예정"이라고 안내하세요. 청구 금액으로 추정하지 마세요. 계좌번호는 절대 쓰지 마세요.`,
-    tools: ["find_channels", "find_bills", ...channelWrites],
+    tools: ["find_channels", "find_bills", ...channelWrites, ...billWrites],
     requiresChannelLookup: true,
   },
+  invoices: {displayName:"세금계산서 담당", instructions:invoiceInstructions,tools:["find_bills","find_customers",...billWrites],requiresChannelLookup:false},
   clients: {
     displayName: "거래처 담당",
     instructions: `이 채널에서는 거래처 담당으로 답하세요. 거래처·현장 정보는 반드시 이번 요청의 find_customers 조회 결과로만, 거래처 수는 client_summary 집계 결과로만 답하세요. 이전 대화에서 거래처명을 파악할 수 있지만 그 대화의 수치나 메모를 답의 근거로 쓰지 마세요. 보충할 판매 채널 정보는 find_channels로 확인하세요.

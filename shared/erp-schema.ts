@@ -1,3 +1,4 @@
+import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
 import { pgTable, uuid, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
 import { billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
@@ -99,10 +100,13 @@ export const erpBills = pgTable("erp_bills", {
   notionRequested: boolean("notion_requested"), notionInvoiced: boolean("notion_invoiced"), notionReference: text("notion_reference"),
   title: text("title"), billNo: text("bill_no").unique().default(sql`'ERP-' || nextval('public.erp_bill_number_seq')`),
   clientId: uuid("client_id").references(() => erpClients.id), siteId: uuid("site_id"),
-  itemName: text("item_name"), industry: text("industry"), supplyMonth: date("supply_month"), writtenOn: date("written_on"),
+  memo: text("memo"), itemName: text("item_name"), industry: text("industry"), supplyMonth: date("supply_month"), writtenOn: date("written_on"),
   taxType: text("tax_type", { enum: taxTypes }), supplyAmount: whole("supply_amount"),
-  taxAmount: whole("tax_amount").generatedAlwaysAs(sql`CASE WHEN tax_type = 'TAXABLE' THEN (supply_amount + 5) / 10 END`),
-  totalAmount: whole("total_amount").generatedAlwaysAs(sql`CASE tax_type WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount + (supply_amount + 5) / 10 END`),
+  lineItems: jsonb("line_items").$type<BillLine[]>(),
+  legacyTaxAmount: whole("tax_amount").generatedAlwaysAs(sql`CASE WHEN tax_type = 'TAXABLE' THEN (supply_amount + 5) / 10 END`),
+  legacyTotalAmount: whole("total_amount").generatedAlwaysAs(sql`CASE tax_type WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount + (supply_amount + 5) / 10 END`),
+  taxAmount: whole("invoice_tax_amount").generatedAlwaysAs(sql`CASE WHEN tax_type = 'TAXABLE' THEN public.erp_bill_line_tax(line_items,supply_amount) END`),
+  totalAmount: whole("invoice_total_amount").generatedAlwaysAs(sql`CASE tax_type WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount + public.erp_bill_line_tax(line_items,supply_amount) END`),
   status: text("status", { enum: billStatuses }).notNull().default("draft"),
   contentVersion: whole("content_version").notNull().default(1),
   boltaReference: text("bolta_reference").unique(), boltaKey: text("bolta_key").unique(), ntsTransactionId: text("nts_transaction_id").unique(),
@@ -116,6 +120,8 @@ export const erpBills = pgTable("erp_bills", {
   foreignKey({ columns: [t.id, t.boltaReference], foreignColumns: [erpBillIssueAttempts.billId, erpBillIssueAttempts.reference], name: "erp_bill_current_attempt_fk" }),
   check("erp_bill_site_client", sql`site_id IS NULL OR client_id IS NOT NULL`),
   check("erp_bill_amount", sql`supply_amount BETWEEN 1 AND 9007199254740991 AND total_amount <= 9007199254740991`),
+  check("erp_bill_lines", sql`line_items IS NULL OR public.erp_bill_items_valid(line_items,item_name,supply_amount)`),
+  check("erp_bill_invoice_total", sql`invoice_total_amount <= 9007199254740991`),
   check("erp_bill_month", sql`extract(day FROM supply_month) = 1`),
   check("erp_bill_type", sql`tax_type IN ('TAXABLE','TAX_FREE') AND (tax_type <> 'TAX_FREE' OR tax_amount IS NULL)`),
   check("erp_bill_status", sql`status IN ('draft','requested','approved','issuing','issued','failed','cancelled','review')`),
@@ -144,6 +150,8 @@ export const erpApprovals = pgTable("erp_approvals", {
   targetVersion: whole("target_version").notNull(), snapshot: jsonb("snapshot").notNull(), snapshotTotal: whole("snapshot_total").notNull(),
   state: text("state", { enum: approvalStates }).notNull(), decidedBy: uuid("decided_by").references(() => erpStaff.id),
   decidedAt: time("decided_at"), decisionReason: text("decision_reason"), closedAt: time("closed_at"), closedReason: text("closed_reason"),
+  decisionVia: text("decision_via", {enum: ["web", "slack"]}).notNull().default("web"),
+  slackRecipientId: text("slack_recipient_id"), slackDeliveryError: text("slack_delivery_error"),
   slackTeamId: text("slack_team_id"), slackDmChannel: text("slack_dm_channel"), slackDmTs: text("slack_dm_ts"),
   slackRenderedState: text("slack_rendered_state"), slackReceiptTs: text("slack_receipt_ts"),
 }, t => [
@@ -151,6 +159,7 @@ export const erpApprovals = pgTable("erp_approvals", {
   unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
   uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
   index("erp_approval_inbox_idx").on(t.assignedTo, t.state, t.requestedAt, t.id),
+  check("erp_approval_decision_via", sql`decision_via IN ('web','slack')`),
   check("erp_approval_dm", sql`num_nonnulls(slack_team_id,slack_dm_channel,slack_dm_ts) IN (0,3)`),
   check("erp_approval_request", sql`kind = 'tax_invoice_issue' AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
   check("erp_approval_state", sql`state IN ('pending','approved','rejected','closed','consumed')`),

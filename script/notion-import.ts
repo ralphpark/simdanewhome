@@ -55,6 +55,7 @@ async function main() {
       const totals = new Map<string, { count: number; missing: number; sum: bigint }>();
       for (const step of steps) {
         counts[step.action]++;
+        for (const warning of step.warnings) console.warn(`이관 경고 · 청구 ${step.sourceId} · ${warning}`);
         const key = [step.writtenOn?.slice(0,7) ?? "작성월 미상",billStatusLabels[step.status]].join(" · ");
         const group = totals.get(key) ?? { count: 0, missing: 0, sum: BigInt(0) };
         group.count++;

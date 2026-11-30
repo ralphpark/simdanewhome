@@ -18,9 +18,9 @@ export const settlementBanks = ["국민은행", "농협은행", "없음"] as con
 export const staffRoles = ["owner", "member"] as const;
 export const roleLabels = { owner: "대표", member: "직원" } as const;
 export const activityEntities = ["client", "site", "channel", "staff", "auth", "bill", "approval"] as const;
-export const activityActions = ["create", "update", "archive", "restore", "note", "import", "login", "login_failed", "password", "unlock",
+export const activityActions = ["read", "create", "update", "archive", "restore", "note", "import", "login", "login_failed", "password", "unlock",
   "request_approval", "approve", "reject", "close_approval", "withdraw", "cancel", "reopen", "issue", "reconcile", "resolve_review"] as const;
-export const actionLabels = { create: "생성", update: "수정", archive: "보관", restore: "복원", note: "메모", import: "가져오기", login: "로그인", login_failed: "로그인 실패", password: "비밀번호 변경", unlock: "잠금 해제",
+export const actionLabels = { read: "조회", create: "생성", update: "수정", archive: "보관", restore: "복원", note: "메모", import: "가져오기", login: "로그인", login_failed: "로그인 실패", password: "비밀번호 변경", unlock: "잠금 해제",
   request_approval: "승인 요청", approve: "승인", reject: "반려", close_approval: "결재 종료", withdraw: "철회",
   cancel: "취소", reopen: "초안 복귀", issue: "발행", reconcile: "대조", resolve_review: "이관 확인" } as const;
 

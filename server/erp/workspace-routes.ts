@@ -1,3 +1,5 @@
+import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
+import { deliveryInput, snapshotSummary } from "./slack-billing";
 import { createBillInput, patchBillInput, requestInput, decisionInput, actionInput, reviewInput } from "./billing-domain";
 import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
@@ -118,11 +120,76 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string }
     }
     next();
   });
+  async function linked(value: unknown, owner = false) {
+    const user = slackUserId.safeParse(value);
+    const staff = user.success && await store.linkedStaff(user.data);
+    if (!staff) throw new ErpStoreError(403, "연결된 활성 ERP 직원만 이용할 수 있습니다.");
+    if (owner && staff.role !== "owner") throw new ErpStoreError(403, "지정된 대표만 처리할 수 있습니다.");
+    return staff;
+  }
+  const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
   router.get("/bot/bills", handle(async (req, res) => {
-    const user = slackUserId.safeParse(req.get("X-ERP-Slack-User-Id"));
-    if (!user.success || !await store.linkedStaff(user.data)) throw new ErpStoreError(403, "연결된 활성 ERP 직원만 조회할 수 있습니다.");
-    res.json(await store.botBills(botBillsQuery.parse(req.query)));
+    const staff = await readStaff(req);
+    res.json(await store.botBills(botBillsQuery.parse(req.query),staff.id));
   }));
+  router.get("/bot/billing/customer", handle(async (req,res) => {
+    await readStaff(req);
+    res.json(await store.billing.billingCustomer(z.string().trim().min(1).max(100).parse(req.query.name)));
+  }));
+  router.post("/bot/bills/draft-preview",handle(async(req,res)=>{
+    const staff = await linked(req.body?.slackUserId);
+    const {slackUserId:user,requestApproval,...input} = draftPreviewInput.extend({slackUserId,requestApproval:z.boolean().optional()}).parse(req.body);
+    res.json({staffId:staff.id,...await store.billing.draftPreview(staff.id,user,input,requestApproval)});
+  }));
+  router.post("/bot/bills",handle(async(req,res)=>{
+    const staff = await linked(req.body?.slackUserId);
+    const {slackUserId:user,expectedStaffId,fingerprint,...input} = draftPreviewInput.extend({slackUserId,expectedStaffId:uuid,fingerprint:z.string().regex(/^[0-9a-f]{64}$/)}).parse(req.body);
+    if (expectedStaffId !== staff.id) throw new ErpStoreError(409,"직원 연결이 바뀌었습니다. 새 제안을 받아 주세요.");
+    await store.billing.create(staff.id,input,{user,fingerprint});
+    res.json({success:true});
+  }));
+  router.post("/bot/bills/create-and-request",handle(async(req,res)=>{
+    const staff=await linked(req.body?.slackUserId);
+    const {slackUserId:user,expectedStaffId,fingerprint,duplicateIds,...input}=draftPreviewInput.extend({
+      slackUserId,expectedStaffId:uuid,fingerprint:z.string().regex(/^[0-9a-f]{64}$/),duplicateIds:z.array(uuid),
+    }).parse(req.body);
+    if (expectedStaffId !== staff.id) throw new ErpStoreError(409,"직원 연결이 바뀌었습니다. 새 제안을 받아 주세요.");
+    await store.billing.createAndRequest(staff.id,input,{user,fingerprint},duplicateIds);
+    res.json({success:true});
+  }));
+  router.get("/bot/bills/:id/approval-preview",handle(async(req,res)=>{
+    const staff = await readStaff(req);
+    const {snapshot,duplicates} = await store.billing.preview(uuid.parse(req.params.id),staff.id);
+    res.json({staffId:staff.id,version:snapshot.version, summary:snapshotSummary(snapshot),duplicates});
+  }));
+  router.post("/bot/bills/:id/request-approval",handle(async(req,res)=>{
+    const staff = await linked(req.body?.slackUserId);
+    const {slackUserId:user,expectedStaffId,...input} = requestInput.omit({assignedTo:true}).extend({slackUserId,expectedStaffId:uuid}).parse(req.body);
+    if (expectedStaffId !== staff.id) throw new ErpStoreError(409,"직원 연결이 바뀌었습니다. 새 제안을 받아 주세요.");
+    await store.billing.request(uuid.parse(req.params.id),staff.id,input,user);
+    res.json({success:true});
+  }));
+  // 서비스 간 송달 경로. 승인 권한과 결재 상태를 변경할 수 없다.
+  router.get("/bot/approval-notices",handle(async(req,res)=>{
+    res.json(await store.billing.delivery.queue(uuid.optional().parse(req.query.after)));
+  }));
+  router.get("/bot/approval-notices/:id",handle(async(req,res)=>{
+    res.json(await store.billing.delivery.read(uuid.parse(req.params.id)));
+  }));
+  router.post("/bot/approval-notices/:id",handle(async(req,res)=>{
+    res.json(await store.billing.delivery.record(uuid.parse(req.params.id),deliveryInput.parse(req.body)));
+  }));
+  router.post("/bot/approvals/:id/interaction",handle(async(req,res)=>{
+    const staff = await linked(req.body?.slackUserId,true);
+    res.json(await store.billing.slackInteraction(uuid.parse(req.params.id),staff.id,interactionInput.parse(req.body)));
+  }));
+  for (const decision of ["approve","reject"] as const) {
+    router.post("/bot/approvals/:id/"+decision,handle(async(req,res)=>{
+      const staff = await linked(req.body?.slackUserId,true);
+      const {reason,reconfirmed,...click} = interactionInput.merge(decisionInput).strict().parse(req.body);
+      res.json(await store.billing.decide(uuid.parse(req.params.id),staff.id,decision,{expectedVersion:click.expectedVersion,reason,reconfirmed},click));
+    }));
+  }
   router.get("/bot/clients", handle(async (req, res) => {
     const { q } = z.object({ q: z.string().trim().min(2).max(100) }).strict().parse(req.query);
     res.json(await store.botClients(q));

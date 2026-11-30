@@ -17,7 +17,7 @@ test("payments는 먼저 find_channels로 확인하고 허용된 조회·쓰기 
   const requests: ModelRequest[] = [];
   const answer = await answerQuestion([], "판매 채널의 관리자 링크와 청구를 확인해 주세요.", async request => {
     requests.push(structuredClone(request));
-    assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["find_bills", "find_channels", ...channelWriteNames].sort());
+    assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["find_bills", "find_channels", ...channelWriteNames,"create_bill_draft","request_bill_approval"].sort());
     for (const instruction of ["채널·결제 담당", "simgo.kr", "simda.me", "dalgung.com", "simda.kr",
       "반드시 이번 요청의 find_channels", "수수료", "환불 방법", "관리자 링크", "1C(입금·은행) 단계에서 연결 예정",
       "계좌번호는 절대 쓰지", "선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요", "메모 등 다른 칸에 넣거나 쓰기 도구를 호출하지",
@@ -48,7 +48,7 @@ test("거래처 담당은 현장·집계를 조회하고 청구는 예정 안내
     const calls: string[] = [];
     const answer = await answerQuestion([], question, async request => {
       assert.deepEqual(request.tools?.map(t => "name" in t && t.name).sort(), ["client_summary", "find_channels", "find_customers", ...clientWriteNames].sort());
-      for (const instruction of ["거래처 담당", "사전 연락", "주차·출입 요령", "관리 유의사항", "ERP에", "1B·1C 단계에서 연결 예정"]) {
+      for (const instruction of ["거래처 담당", "사전 연락", "주차·출입 요령", "관리 유의사항", "ERP에", "ERP 청구 앱"]) {
         assert.ok(String(request.system).includes(instruction));
       }
       if (!calls.length) return { route: "primary", reply: { stop_reason: "tool_use", content: [
@@ -68,7 +68,7 @@ test("거래처 담당은 현장·집계를 조회하고 청구는 예정 안내
   const direct = (question: string, reply: string) => answerQuestion(["이전 대화에 나온 거래처 수는 999개"], question,
     async () => ({ route: "primary", reply: { stop_reason: "end_turn", content: [text(reply)] } }), neverExecute, "clients");
   assert.equal(await direct("몇 곳?", "999곳입니다."), "ERP 조회 결과를 확인하지 못했습니다.");
-  const notice = "청구·미수는 1B·1C 단계에서 연결 예정입니다.";
+  const notice = "청구는 ERP 청구 앱에서 확인해 주세요. 미수 내역은 1C 입금 단계에서 연결 예정입니다.";
   assert.equal(await direct("미수가 얼마인가요?", notice), notice);
   const unavailable = "조경설계 선택지가 없습니다. ERP 관리자에게 선택지 추가를 요청해 주세요";
   assert.equal(await direct("거래처 구분에 조경설계도 추가해 주세요", unavailable), unavailable);
@@ -96,7 +96,7 @@ test("맥락·요청을 조립하고 여러 도구 결과를 원래 ID와 순서
     assert.equal(request.max_tokens, 8000);
     assert.deepEqual(Object.keys(request).sort(), ["max_tokens", "messages", "system", "tools"]);
     assert.equal(typeof request.system, "string");
-    assert.deepEqual(request.tools?.map(t => "name" in t && t.name), ["find_bills", "find_customers", "find_channels", "client_summary", ...clientWriteNames, ...channelWriteNames]);
+    assert.deepEqual(request.tools?.map(t => "name" in t && t.name), ["find_bills", "find_customers", "find_channels", "client_summary", ...clientWriteNames, ...channelWriteNames,"create_bill_draft","request_bill_approval"]);
   }
   assert.match(String(requests[0].messages[0].content), /대표: 지난 요청\n심다비서: 이전 답[\s\S]*박근수: 이번 요청/);
   const results = requests[1].messages[2];

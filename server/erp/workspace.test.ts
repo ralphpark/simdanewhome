@@ -580,7 +580,7 @@ test("청구 목록은 월·거래처·상태·검색을 SQL에서 적용하고 
   assert.deepEqual(result.groups, [{ key: null, label: "날짜 없음", ids: [member.id] }]);
 });
 test("봇 청구는 양 끝 날짜와 미발행·미결 필터를 먼저 적용하며 키·승인번호·스냅숏을 내보내지 않는다", async () => {
-  const row = ["ERP-1", ["거래처", null], "한 품목", 10005, "2026-11-30", "TAX_FREE", null, 10005, "draft", false];
+  const row = ["ERP-1", ["거래처", null], "한 품목", 10005, "2026-11-30", "TAX_FREE", null, 10005, "draft", false, member.id, 1, null, null];
   const { store, calls } = recordingStore(() => [row, row]);
   const result = await store.botBills({ customer: "거래", from: "2026-11-01", to: "2026-11-30", status: "미요청", workflowStatus: "draft", unissued: "true", limit: 1 });
   const [{ sql, params }] = calls;
@@ -594,14 +594,14 @@ test("봇 청구는 양 끝 날짜와 미발행·미결 필터를 먼저 적용�
   assert.deepEqual(result, {
     hasMore: true, items: [{
       billNo: "ERP-1", customerNames: ["거래처", null], itemName: "한 품목", supplyAmount: 10005,
-      writtenOn: "2026-11-30", taxType: "TAX_FREE", taxAmount: null, totalAmount: 10005, workflowStatus: "draft", hasApprovalNumber: false, status: "미요청"
+      writtenOn: "2026-11-30", taxType: "TAX_FREE", taxAmount: null, totalAmount: 10005, workflowStatus: "draft", id:member.id, contentVersion:1,lastApprovalState:null,lineItems:null,hasApprovalNumber: false, status: "미요청"
     }]
   });
 });
 test("청구 상세는 같은 읽기 트랜잭션에서 현장·세 금액·최근 결재·현재 발행 시도만 가져온다", async () => {
   const { store, calls } = recordingStore(sql => {
     if (sql.includes('from "erp_bills"')) return [[member.id, "ERP-1", "정기 관리", member.id, "거래처", "관리",
-      "2026-11-30", "2026-11-01", "TAXABLE", "10005", "1001", "11006", "issued", ["거래처"], member.id, "본 현장", "정기 식물관리",
+      "2026-11-30", "2026-11-01", "TAXABLE", "10005", "1001", "11006", "issued", null, "청구 메모", ["거래처"], member.id, "본 현장", "정기 식물관리",
       1, true, "발행 완료", true, "NTS-1", null, true, null, null]];
     if (sql.includes('from "erp_approvals"')) return [[member.id, "consumed", member.id, "2026-11-28", member.id, member.id, "2026-11-29", "확인", null, null]];
     if (sql.includes('from "erp_bill_issue_attempts"')) return [["completed", "erp", "2026-11-29", "2026-11-30"]];
@@ -677,4 +677,38 @@ test("대조·재시도 웹 경로는 대표 요청에도 임의 참조번호나
       assert.equal(result.status,400);
     }
   }
+});
+
+test("봇 결재 HTTP 경로에서 미연결·member를 403으로 거절하고 운영자용 발행 경로를 열지 않는다",async()=>{
+  const api=createErpRouter(fixtureStore({async linkedStaff(user){return user==="U12345678"?member:undefined;}}),{ERP_BOT_TOKEN:"fixture"});
+  const post=(path:string,slackUserId:string,header="Bearer fixture")=>request(api,{path,method:"POST",header,body:{slackUserId}});
+  for(const op of ["interaction","approve","reject"]) {
+    const path="/bot/approvals/"+owner.id+"/"+op;
+    for(const user of ["U12345678","U00000000"]) assert.equal((await post(path,user)).status,403);
+    assert.equal((await post(path,"U12345678","Bearer 다른토큰")).status,401);
+  }
+  for (const op of ["retry-now","reconcile","resolve-review"]) assert.equal((await post("/bot/bills/"+member.id+"/"+op,"U12345678")).status,404);
+});
+
+test("ERP 송달 조회는 웹에서 닫힌 결재의 실제 상태와 원 DM을 복구하고 민감한 스냅숏은 제외한다",async()=>{
+  const {erpApprovals}=await import("../../shared/erp-schema");
+  const snapshot={clientName:"정원",supplyMonth:"2026-11-01",supplyAmount:10005,taxAmount:1001,totalAmount:11006,
+    invoice:{date:"2026-11-30",taxType:"TAXABLE",items:[{name:"관리"}],supplied:{organizationName:"정원상회",
+      identificationNumber:"민감한 사업자번호",managers:[{email:"bill@example.invalid"}]}}};
+  const approval:Record<string,unknown>={id:member.id,state:"closed",targetVersion:1,snapshot,assignedTo:owner.id,
+    requestedBy:member.id,closedReason:"거래처 발행정보 변경",slackTeamId:"T123",slackDmChannel:"D123",slackDmTs:"123.456",slackRecipientId:"U12345678"};
+  const {store,calls}=recordingStore(sql=>{
+    if(sql.includes("order by")) return Array.from({length:51},()=>[member.id]);
+    return [[...Object.keys(getTableColumns(erpApprovals)).map(key=>approval[key]??null),"ERP-1","draft",2,
+      "대표","U12345678",true,true,"closed/draft/2","직원"]];
+  });
+  const {ids,after}=await store.billing.delivery.queue();
+  assert.equal(ids.length,50);assert.equal(after,member.id);
+  assert.match(calls[0].sql,/"slack_rendered_state" is distinct from/);
+  assert.match(calls[0].sql,/"slack_receipt_ts" is null/);
+  const n=await store.billing.delivery.read(member.id);
+  assert.equal(n.pending,false);assert.equal(n.state,"내용 변경됨");
+  assert.deepEqual(n.location,{team:"T123",channel:"D123",ts:"123.456",user:"U12345678"});
+  assert.equal(n.requester,"직원");assert.equal(n.receiptNeeded,false);
+  assert.doesNotMatch(JSON.stringify(n),/민감한 사업자번호|identificationNumber|snapshot/);
 });

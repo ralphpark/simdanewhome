@@ -844,3 +844,125 @@ for (const [status, detail, expected] of [
     assert.equal(attempt().state, "completed");
     same();
   });
+
+function linkedApprovalFixture(mode = "erp") {
+  const f = setup(mode);
+  const user = "U12345678", memberUser = "U98765432";
+  f.rows(erpStaff).find(r => r.id === f.owner)!.slackUserId = user;
+  f.rows(erpStaff).find(r => r.id === f.member)!.slackUserId = memberUser;
+  const click = {slackUserId:user, team:"T100", channel:"D100", ts:"123.456", expectedVersion:1};
+  const make = async (self = false) => {
+    const bill = await f.make(), id = await f.request(bill,self ? f.owner : f.member);
+    await f.service.delivery.record(id,{action:"bind",user,version:1,team:click.team,channel:click.channel,ts:click.ts});
+    return {id,bill};
+  };
+  return {...f,makeApproval:make,click,user,memberUser};
+}
+test("슬랙 결재는 원 DM·워크스페이스·버전·활성 owner 연결을 재검사한다",async()=>{
+  const f = linkedApprovalFixture(), {id,bill} = await f.makeApproval();
+  for (const patch of [{team:"T200"}, {channel:"D200"}, {ts:"123.457"}, {slackUserId:f.memberUser}]) {
+    await assert.rejects(f.service.decide(id,f.owner,"approve",{expectedVersion:1},{...f.click,...patch}),{status:403});
+  }
+  await assert.rejects(f.service.decide(id,f.member,"approve",{expectedVersion:1},{...f.click,slackUserId:f.memberUser}),{status:403});
+  await assert.rejects(f.service.slackInteraction(id,f.owner,{...f.click,expectedVersion:2}),{status:409});
+  const owner = f.rows(erpStaff).find(r=>r.id===f.owner)!;
+  owner.lockedUntil="2099-01-01";
+  await assert.rejects(f.service.slackInteraction(id,f.owner,f.click),{status:403});
+  owner.lockedUntil=null;
+  await f.service.patch(bill,f.member,{itemName:"수정 품목",expectedVersion:1,expectedStatus:"requested"});
+  await assert.rejects(f.service.decide(id,f.owner,"approve",{expectedVersion:1},f.click),{status:409});
+  assert.equal(f.posts().length,0);
+});
+test("슬랙 자기승인과 반려는 사유가 필요하며 승인 기록에 직원·버전·경로·자기승인 여부가 남는다",async()=>{
+  const f = linkedApprovalFixture("notion"), {id} = await f.makeApproval(true);
+  for (const decision of ["approve","reject"] as const)
+    await assert.rejects(f.service.decide(id,f.owner,decision,{expectedVersion:1,reconfirmed:true},f.click),{status:400});
+  const result = await f.service.decide(id,f.owner,"approve",{expectedVersion:1,reconfirmed:true,reason:"요청서와 수신처 대조"},f.click);
+  assert.equal(result.status,"approved");
+  const audit = f.rows(erpActivity).find(r=>r.entityId===id && r.action==="approve")!;
+  assert.equal(audit.staffId,f.owner);
+  assert.deepEqual(audit.changes.version,[null,1]);
+  assert.match(audit.note,/via: slack[\s\S]*자기승인[\s\S]*수신처/);
+  assert.equal(f.approval(id).decisionVia,"slack");
+  assert.equal(f.posts().length,0);
+});
+for (const source of ["슬랙 중복 클릭","웹·슬랙 경합"] as const) test(source+"은 결정과 발행을 각각 1회만 기록한다",async()=>{
+  const f=linkedApprovalFixture(), {id}=await f.makeApproval();
+  const decide=(slack:boolean)=>f.service.decide(id,f.owner,"approve",{expectedVersion:1},slack ? f.click : undefined);
+  const results=await Promise.allSettled([decide(true),decide(source==="슬랙 중복 클릭")]);
+  assert.ok(results.some(r=>r.status==="fulfilled"));
+  assert.equal(f.rows(erpActivity).filter(r=>r.entityId===id && r.action==="approve").length,1);
+  assert.equal(f.rows(erpBillIssueAttempts).length,1);
+  assert.equal(f.posts().length,1);
+  await assert.rejects(decide(true),{status:409});
+  assert.equal(f.posts().length,1);
+});
+test("슬랙 초안 등록은 확인 후 변경된 수신처·중복 건을 재검사하고 같은 등록 키를 한 번만 저장한다",async()=>{
+  const f=linkedApprovalFixture("notion");
+  const input={...f.input,itemName:"관리"};
+  const preview=()=>f.service.draftPreview(f.member,f.memberUser,input);
+  const save=(fingerprint:string)=>f.service.create(f.member,input,{user:f.memberUser,fingerprint});
+  const original=await preview();
+  assert.deepEqual([original.summary.supplyAmount,original.summary.taxAmount,original.summary.totalAmount],[10005,1001,11006]);
+  f.rows(erpClients)[0].invoiceEmail="new@example.invalid";
+  await assert.rejects(save(original.fingerprint),{status:409});
+  const beforeDuplicate=await preview();
+  const prior=await f.make();
+  Object.assign(f.bill(prior),{status:"issued",ntsTransactionId:"이전번호"});
+  await assert.rejects(save(beforeDuplicate.fingerprint),{status:409});
+  const current=await preview();
+  assert.deepEqual(current.duplicates.map(r=>r.id),[prior]);
+  const [first, repeated] = await Promise.all([save(current.fingerprint),save(current.fingerprint)]);
+  assert.deepEqual(first,repeated);
+  assert.equal(f.rows(erpBills).length,2);
+});
+
+test("두 품목 초안과 승인 요청을 한 번에 커밋하고 실제 슬랙 버튼 경로에서 두 줄 본문을 한 번만 발행한다",async()=>{
+  const {createApprovalBot}=await import("../slack/approvals");
+  const f=linkedApprovalFixture();
+  const {itemName:_name,supplyAmount:_supply,...fields}=f.input;
+  const lines=[{name:"정원작업",supplyAmount:18000},{name:"정원 부자재 (돌, 나무 등)",supplyAmount:18000}];
+  const draft={...fields,lineItems:lines};
+  const preview=await f.service.draftPreview(f.member,f.memberUser,draft,true);
+  const context={user:f.memberUser,fingerprint:preview.fingerprint};
+  const saved=await f.service.createAndRequest(f.member,draft,context,[]);
+  assert.deepEqual(await f.service.createAndRequest(f.member,draft,context,[]),saved);
+  const {id,approvalId}=saved;
+  assert.equal(f.bill(id).itemName,lines[0].name);assert.equal(f.bill(id).supplyAmount,36000);
+  assert.equal(f.bill(id).status,"requested");assert.equal(f.posts().length,0);
+  const {team,channel,ts}=f.click;
+  await f.service.delivery.record(approvalId,{action:"bind",team,channel,ts,user:f.user,version:1});
+  const web={chat:{async update(){return {ok:true};},async postEphemeral(){return {ok:true};}}};
+  const bot=createApprovalBot(web as never,team,{
+    async decide(approval,decision,click,reason){await f.service.decide(approval,f.owner,decision,{expectedVersion:click.expectedVersion,reason},click);},
+    async notice(){return {id:approvalId,version:1,pending:false,state:"승인",user:f.user,self:false,owner:"대표",requester:"직원",
+      summary:preview.summary,rendered:null,location:{team,channel,ts,user:f.user},key:"consumed/issuing/1",issueStatus:"발행 중"} as never;},
+    async record(){},async inspect(){throw Error();},async queue(){return {ids:[],after:null};},
+  });
+  const click=()=>bot.interact({async ack(){},body:{type:"block_actions",team:{id:team},user:{id:f.user},channel:{id:channel},message:{ts},
+    actions:[{action_id:"erp_bill_approve",value:JSON.stringify({id:approvalId,version:1,self:false})}]}});
+  await Promise.all([click(),click()]);
+  assert.equal(f.posts().length,1);assert.deepEqual(f.posts()[0].body.items.map((i:any)=>[i.name,i.supplyCost,i.tax]),
+    lines.map(l=>[l.name,18000,1800]));
+  assert.equal(f.approval(approvalId).snapshotTotal,39600);assert.deepEqual(f.posts()[0].body,f.approval(approvalId).snapshot.invoice);
+});
+test("최대 16줄 및 양의 정수 검사, 줄별 반올림, 같은 합계의 품목 수정도 결재를 닫는다",async()=>{
+  const f=setup("off"), {itemName,supplyAmount,...fields}=f.input;
+  for (const lineItems of [[],Array(17).fill({name:"작업",supplyAmount:10}),[{name:"작업",supplyAmount:0}],[{name:"작업",supplyAmount:-1}]])
+    await assert.rejects(f.service.create(f.member,{...fields,lineItems}));
+  const lineItems=[{name:"작업",supplyAmount:5},{name:"부자재",supplyAmount:5}];
+  const {id}=await f.service.create(f.member,{...fields,lineItems});
+  assert.equal(f.bill(id).taxAmount,2);assert.equal(f.bill(id).totalAmount,12);
+  const a=await f.request(id);await f.service.patch(id,f.member,{lineItems:lineItems.map(l=>({...l})),expectedStatus:"requested",expectedVersion:1});
+  assert.equal(f.bill(id).contentVersion,1);
+  await f.service.patch(id,f.member,{lineItems:[...lineItems].reverse(),expectedStatus:"requested",expectedVersion:1});
+  assert.equal(f.bill(id).contentVersion,2);assert.equal(f.approval(a).state,"closed");
+});
+test("한 번에 등록·승인 요청 중 결재가 실패하면 초안·활동도 롤백한다",async()=>{
+  const f=linkedApprovalFixture(), draft={...f.input};
+  const preview=await f.service.draftPreview(f.member,f.memberUser,draft,true);
+  await assert.rejects(f.service.createAndRequest(f.member,draft,{user:f.memberUser,fingerprint:preview.fingerprint},[randomUUID()]),{status:409});
+  assert.equal(f.rows(erpBills).length,0);assert.equal(f.rows(erpActivity).length,0);
+  f.rows(erpClients)[0].businessNumber=null;
+  await assert.rejects(f.service.draftPreview(f.member,f.memberUser,draft,true),/사업자번호/);
+});

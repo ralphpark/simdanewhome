@@ -20,6 +20,15 @@ export const BILL = {
   number: "청구 번호",
 } as const;
 
+// 원본 공식은 비교만 하며 ERP 금액이나 입금 상태를 덮어쓰지 않는다.
+export const billFormulaTypes = { 합계: "formula", 부가세: "formula", 미수금: "formula", "입금 상태": "formula" } as const;
+export const ignoredBillTypes = {
+  담당: "people", // 직원 매핑은 1C 이후. 원본 사람 ID는 저장하지 않는다.
+  입금액: "number", "입금 기한": "date", 입금일: "date", "입금 내역": "relation", // 1C 입금
+  계약: "relation", "포함 방문": "relation", // 2A 계약 · 2B 방문
+} as const;
+export const extraBillTypes = { 메모: "rich_text", "청구 월": "date", ...billFormulaTypes, ...ignoredBillTypes } as const;
+
 export const CUSTOMER = {
   title: "거래처명",
   company: "상호(법인명)",

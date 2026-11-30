@@ -182,3 +182,10 @@
 .billing-head > * {
   min-width: 0;
 }
+
+.billing-lines {min-width:0;margin:16px 0;padding:12px;border:1px solid var(--erp-line);border-radius:8px;}
+.billing-line {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto auto;align-items:end;gap:10px;margin-bottom:12px;}
+@media (max-width:700px) {
+  .billing-line {grid-template-columns:minmax(0,1fr) auto;padding-bottom:10px;border-bottom:1px solid var(--erp-line);}
+  .billing-line .billing-field {grid-column:1/-1;}
+}

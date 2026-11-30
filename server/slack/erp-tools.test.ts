@@ -1,38 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BILL, BILLING_DATA_SOURCE_ID, CUSTOMER, STATUS } from "../erp/notion-schema";
-import { billRow, createToolExecutor, parseToolInput, prepareWrite, tools, type TargetRecords } from "./erp-tools";
-
-const parts = (...strings: string[]) => strings.map(plain_text => ({ plain_text }));
-const customerPath = "/v1/data_sources/4220808e-1338-811b-9195-000bc9660c71/query";
-const billsPath = `/v1/data_sources/${BILLING_DATA_SOURCE_ID}/query`;
-const customer = { id: "c", properties: {
-  [CUSTOMER.title]: { title: parts("심다", " 꽃집") }, [CUSTOMER.company]: { rich_text: parts("심다상회") },
-  [CUSTOMER.businessNumber]: { rich_text: parts("123-45-67890") }, [CUSTOMER.representative]: { rich_text: parts("김대표") },
-  [CUSTOMER.businessType]: { rich_text: parts("도매") }, [CUSTOMER.businessItem]: { rich_text: parts("화훼") },
-  [CUSTOMER.email]: { email: "billing@example.com" }, [CUSTOMER.address]: { rich_text: parts("제외할 주소") },
-} };
-const bill = { id: "b", properties: { [BILL.number]: { unique_id: { prefix: "B", number: 7 } },
-  [BILL.customer]: { relation: [{ id: "c" }] }, [BILL.item]: { rich_text: parts("조경 ", "관리") },
-  [BILL.supplyCost]: { number: 0 }, [BILL.date]: { date: { start: "2026-11-29" } },
-  [BILL.status]: { select: { name: STATUS.pending } }, [BILL.approval]: { rich_text: parts("승인번호 원문") },
-} };
-const list = (results: unknown[], cursor?: string) =>
-  Response.json({ results, has_more: Boolean(cursor), next_cursor: cursor ?? null });
-
-test("청구 속성을 요청된 칸만으로 변환하고 빈 값과 실제 0을 구분한다", () => {
-  assert.deepEqual(billRow(bill, new Map([["c", "심다 꽃집"]])), { "청구 번호": "B-7", 거래처명: ["심다 꽃집"],
-    품목: "조경 관리", 공급가액: 0, "계산서 발행일": "2026-11-29", "발행 상태": STATUS.pending, "승인번호 있음": true });
-  assert.deepEqual(billRow({ id: "empty", properties: {} }, new Map()), { "청구 번호": null, 거래처명: [],
-    품목: null, 공급가액: null, "계산서 발행일": null, "발행 상태": null, "승인번호 있음": false });
-});
-
+import { createToolExecutor, parseToolInput, prepareWrite, tools, type TargetRecords } from "./erp-tools";
+const user = "U12345678";
 test("입력 길이, 허용 상태, 실제 달력 날짜·범위와 limit을 검사한 후에만 조회한다", async () => {
   assert.deepEqual(parseToolInput("find_bills", {}).args, { limit: 20 });
   assert.deepEqual(parseToolInput("find_bills", { from: "2028-02-29", to: "2028-02-29", limit: 50 }).args,
     { from: "2028-02-29", to: "2028-02-29", limit: 50 });
   let calls = 0;
-  const execute = createToolExecutor("fixture", async () => { calls++; return list([]); });
+  const execute = createToolExecutor(user, async () => { calls++; return Response.json({items:[],hasMore:false}); });
   const invalid: [string, unknown[]][] = [
     ["find_bills", [null, [], { unknown: 1 }, { status: "발행" }, { customer: "  " }, { customer: "가".repeat(101) },
       { limit: 0 }, { limit: 51 }, { limit: 1.5 }, { limit: "5" }, { from: "2025-02-29" }, { to: "2026-4-01" },
@@ -50,80 +25,29 @@ test("입력 길이, 허용 상태, 실제 달력 날짜·범위와 limit을 검
   assert.equal(calls, 0);
 });
 
-test("거래처명의 다음 페이지까지 검색해 청구 relation·상태·발행일 필터를 결합한다", async () => {
-  const calls: string[] = [];
-  const execute = createToolExecutor("fixture", async (url, init) => {
-    const path = new URL(String(url)).pathname;
-    calls.push(path);
-    assert.equal(init?.method, "POST");
-    const headers = new Headers(init.headers);
-    assert.equal(headers.get("Notion-Version"), "2025-09-03");
-    assert.equal(headers.get("Authorization"), "Bearer fixture");
-    const body = JSON.parse(String(init.body));
-    if (path === customerPath) {
-      assert.ok(!("sorts" in body));
-      assert.deepEqual(body.filter, { property: CUSTOMER.title, title: { contains: "심다" } });
-      return body.start_cursor ? list([customer]) : list([{ ...customer, id: "first" }], "next");
-    }
-    assert.equal(path, billsPath);
-    assert.deepEqual(body.sorts, [{ property: BILL.date, direction: "descending" }]);
-    assert.equal(body.page_size, 1);
-    const id = calls.length === 2 ? "first" : "c";
-    assert.deepEqual(body.filter.and, [
-      { property: BILL.status, select: { equals: STATUS.pending } },
-      { property: BILL.date, date: { on_or_after: "2026-11-01" } },
-      { property: BILL.date, date: { on_or_before: "2026-11-30" } },
-      { or: [{ property: BILL.customer, relation: { contains: id } }] },
-    ]);
-    return id === "first" ? list([]) : list([bill]);
-  });
-  const result = await execute({ id: "b", name: "find_bills", input: { customer: " 심다 ", status: STATUS.pending,
-    from: "2026-11-01", to: "2026-11-30", limit: 1 } });
-  assert.equal(result.is_error, undefined);
-  assert.deepEqual(JSON.parse(String(result.content)), { 청구: [billRow(bill, new Map([["c", "심다 꽃집"]]))], 추가결과: false });
-  assert.deepEqual(calls, [customerPath, billsPath, customerPath, billsPath]);
-});
-
-test("거래처가 여러 페이지이면 각 청구 조회의 결과를 합쳐 발행일 최신순으로 제한한다", async () => {
-  const datedBill = (date: string) => ({ ...bill, id: date, properties: {
-    ...bill.properties, [BILL.date]: { date: { start: date } },
-  } });
-  const execute = createToolExecutor("fixture", async (url, init) => {
-    const body = JSON.parse(String(init?.body));
-    if (new URL(String(url)).pathname === customerPath) {
-      assert.ok(!("sorts" in body));
-      return body.start_cursor ? list([{ ...customer, id: "second" }]) : list([customer], "next");
-    }
-    assert.deepEqual(body.sorts, [{ property: BILL.date, direction: "descending" }]);
-    if (body.filter.or[0].relation.contains === "second") return list([datedBill("2026-11-30")]);
-    return body.start_cursor ? list([datedBill("2026-11-01")]) : list([datedBill("2026-11-10"), datedBill("2026-11-05")], "bills-2");
-  });
-  const result = await execute({ id: "b", name: "find_bills", input: { customer: "심다", limit: 2 } });
-  const rows = JSON.parse(String(result.content));
-  assert.deepEqual(rows.청구.map((row: Record<string, unknown>) => row["계산서 발행일"]), ["2026-11-30", "2026-11-10"]);
-  assert.equal(rows.추가결과, true);
-});
-
-test("관계 페이지 중복·404를 캐시하고 한 호출에서 최대 20개만 읽는다", async () => {
-  const ids = Array.from({ length: 22 }, (_, i) => String(i));
-  const relatedBill = { ...bill, properties: { ...bill.properties, [BILL.customer]: { relation: ids.map(id => ({ id })) } } };
-  const reads: string[] = [];
-  const execute = createToolExecutor("fixture", async (url, init) => {
-    const path = new URL(String(url)).pathname;
-    if (path === billsPath) {
-      assert.deepEqual(JSON.parse(String(init?.body)).sorts, [{ property: BILL.date, direction: "descending" }]);
-      return list([relatedBill, { ...relatedBill, id: "b2" }]);
-    }
-    assert.equal(init?.method, "GET");
-    reads.push(path);
-    return path === "/v1/pages/2" ? new Response(null, { status: 404 }) : Response.json(customer);
-  });
-  const result = await execute({ id: "b", name: "find_bills", input: {} });
-  const rows = JSON.parse(String(result.content)).청구;
-  assert.equal(rows.length, 2);
-  assert.deepEqual(rows[0].거래처명, ids.map((id, i) => id === "2" || i >= 20 ? null : "심다 꽃집"));
-  assert.deepEqual(rows[0], rows[1]);
-  assert.deepEqual(reads, ids.slice(0, 20).map(id => `/v1/pages/${id}`));
+test("find_bills는 연결 헤더와 모든 조건을 ERP로 보내고 승인번호·키·사업자번호·이메일을 제외한다", async () => {
+  const id = "00000000-0000-4000-8000-000000000007";
+  const input = {customer:"심다", status:"미요청",workflowStatus:"draft",unissued:true,from:"2026-11-01",to:"2026-11-30",limit:20};
+  const targets: TargetRecords = new Map();
+  const read = createToolExecutor(user,async (url,init)=>{
+    const path = new URL(String(url));
+    assert.equal(path.pathname,"/api/erp/bot/bills");
+    for (const [k,v] of Object.entries(input)) assert.equal(path.searchParams.get(k),String(v));
+    assert.equal(init?.method,"GET");
+    assert.equal(new Headers(init?.headers).get("X-ERP-Slack-User-Id"),user);
+    return Response.json({items:[{id,contentVersion:4,billNo:"ERP-7",customerNames:["심다",null],itemName:"식물",
+      supplyAmount:10005,writtenOn:"2026-11-30",taxType:"TAX_FREE",taxAmount:null,totalAmount:10005,workflowStatus:"draft",
+      lastApprovalState:"rejected",status:"미요청",hasApprovalNumber:false,ntsTransactionId:"승인번호 원문",boltaKey:"발행키",
+      businessNumber:"사업자번호",email:"이메일"}],hasMore:true});
+  },{baseUrl:"https://erp.example",token:"fixture"},targets);
+  const result = await read({id:"read",name:"find_bills",input});
+  assert.doesNotMatch(String(result.content),/승인번호 원문|발행키|사업자번호|이메일/);
+  const {청구,추가결과} = JSON.parse(String(result.content));
+  assert.equal(추가결과,true);
+  assert.deepEqual([청구[0].세액,청구[0].합계,청구[0]["최근 결재"],청구[0].거래처명],[null,10005,"반려",["심다",null]]);
+  assert.equal(targets.get("bill/"+id)?.fields.contentVersion,4);
+  const denied = createToolExecutor(user,async()=>new Response(null,{status:403}),{baseUrl:"https://erp.example",token:"fixture"});
+  assert.match(String((await denied({id:"bad",name:"find_bills",input:{}})).content),/연결.*403/);
 });
 
 test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 칸, 한도 표시, HTTP 상태만 반환한다", async () => {
@@ -135,7 +59,7 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
     payerNames: "심다", contactPerson: "김담당", phone: "02-123-4567", email: null, address: "꽃길 1",
     ownerStaffName: "박담당", memo: "가림", login: "excluded", sites: [{ id: siteId, name: "본관", address: "꽃길 2", visitCycle: "월 1회",
       preContact: "먼저 전화", accessNotes: "후문 주차", careNotes: "가림", contactPerson: "이담당", phone: null, sourceId: "excluded" }] };
-  const execute = createToolExecutor("notion-fixture", async (url, init) => {
+  const execute = createToolExecutor(user, async (url, init) => {
     const request = new URL(String(url));
     assert.equal(request.origin, "https://erp.example");
     assert.equal(request.pathname, "/api/erp/bot/clients");
@@ -171,7 +95,7 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
 test("client_summary는 ERP 인증 GET으로 집계를 조회하고 정해진 수치만 전달한다", async () => {
   const summary = { total: 21, byStatus: { 진행중: 20, 일시중지: 0, 종료: 1 },
     byCategory: { 정기관리: 2 }, byVisitCycle: { "월 1회": 0 }, internal: "excluded" };
-  const execute = createToolExecutor("notion", async (url, init) => {
+  const execute = createToolExecutor(user, async (url, init) => {
     assert.equal(String(url), "https://erp.example/api/erp/bot/clients/summary");
     assert.equal(init?.method, "GET");
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture");
@@ -199,7 +123,7 @@ test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 �
     }], hasMore: false });
   };
   const tool = { id: "channel", name: "find_channels", input: {} };
-  const execute = createToolExecutor("notion", fetchErp, { baseUrl: "https://erp.example", token: "fixture" }, targets);
+  const execute = createToolExecutor(user, fetchErp, { baseUrl: "https://erp.example", token: "fixture" }, targets);
   const result = await execute(tool);
   const content = JSON.parse(String(result.content));
   assert.equal(content.채널[0]["정산 계좌 별칭"], "주거래");
@@ -213,7 +137,7 @@ test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 �
   assert.deepEqual(JSON.parse(String((await execute(tool)).content)).채널[0].결제사, pg);
   pg = null;
   assert.deepEqual(JSON.parse(String((await execute(tool)).content)).채널[0].결제사, []);
-  const missing = await createToolExecutor("notion", () => { throw new Error("unexpected"); },
+  const missing = await createToolExecutor(user, () => { throw new Error("unexpected"); },
     { baseUrl: "https://erp.example", token: undefined })(tool);
   assert.equal(missing.content, "ERP_BOT_TOKEN 설정이 필요합니다.");
 });

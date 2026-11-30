@@ -4,7 +4,7 @@
 
 ## 1. 목표
 - 대표와 박근수가 슬랙 채널에서 `@심다비서` 를 부르거나 DM 을 보내면, 회사 CEO 비서가 답한다.
-- 답은 ERP 데이터(지금은 노션 청구·거래처, 나중에 수파베이스 ERP 표)를 **읽어서** 근거 있게 한다. 1단계는 읽기 전용이다. 쓰기(발행 승인 등)는 넣지 않는다.
+- 거래처·현장·채널·청구는 ERP에서 조회한다. 등록 제안은 요청자가 확인하며 청구 발행은 지정된 ERP 대표가 결정한다.
 - 봇은 99 서버(`ssh proxy-server`, macOS 12, Intel)에서 **슬랙 소켓 모드**로 상시 실행한다. 공개 주소·포트 개방이 필요 없다.
 - 모델 호출은 **Claude API 키 우선, 크레딧 오류 때만 99 서버 프록시로 비상 전환**(사용자 결정 11-29).
 
@@ -12,17 +12,16 @@
 | 파일 | 내용 |
 |---|---|
 | `server/slack/model.ts` | 모델 호출 라우터: 기본(API 키)·비상(프록시) 두 클라이언트, 크레딧 오류 판별, 30분 비상 유지 후 복귀 |
-| `server/slack/erp-tools.ts` | 도구 정의(`Anthropic.Tool[]`)와 실행. ERP 거래처·채널과 노션 청구 조회 |
+| `server/slack/erp-tools.ts` | 도구 정의(`Anthropic.Tool[]`)와 실행. ERP 거래처·채널·청구 조회와 변경 제안 |
 | `server/slack/assistant.ts` | 시스템 프롬프트, 대화 맥락 → Claude 도구 루프 → 최종 글 |
 | `server/slack/confirmations.ts` | 직원 연결 확인, 등록 제안·만료, 소켓 모드 버튼 처리 |
+| `server/slack/approvals.ts` | 지정 대표 DM, 승인·반려 모달과 확인 DM 송달 |
 | `server/slack/roles.ts` | 역할별 지시·도구와 채널 설정 파일 읽기 |
 | `server/slack/bot.ts` | 실행 진입점. `@slack/socket-mode` 소켓 모드 + `@slack/web-api`, 이벤트 처리, 허용 목록, 중복 제거, 자리표시 글 → 답으로 교체 |
 | `server/slack/*.test.ts` | `node:test` 단위 테스트(기존 `server/erp/tax-invoice-sync.test.ts` 방식). `npx tsx --test server/slack/*.test.ts` |
 | `script/build-slack-bot.mjs` | esbuild 로 `server/slack/bot.ts` 를 `dist/slack-bot.mjs` 한 파일로 묶는다(node22, esm, 외부 의존 없이 전부 포함) |
 | `docs/erp/slack-app-manifest.yml` | 슬랙 앱 생성용 매니페스트 |
 | `package.json` | `@slack/socket-mode` 3.2.0, `@slack/web-api` 8.4.0 **설치 완료(정확한 버전)**. Bolt 는 Express 5 타입을 요구해 이 프로젝트(Express 4)와 충돌하므로 쓰지 않는다. `@anthropic-ai/sdk` 는 이미 있음(1.6.0) |
-
-새 파일 수는 이 표를 넘기지 않는다. 기존 `server/erp/notion-client.ts` 의 노션 요청 방식(Notion-Version `2025-09-03`, `/v1/data_sources/{id}/query`, 429 재시도)을 재사용한다. 필요하면 요청 함수만 내보내고 새로 만들지 않는다.
 
 ## 3. 슬랙 쪽 동작 (`bot.ts`)
 - `new App({ token: SLACK_BOT_TOKEN, appToken: SLACK_APP_TOKEN, socketMode: true })`.
@@ -40,17 +39,19 @@
 
 ```json
 {
+  "C0CMV1KV4RY": {"role": "invoices", "autoReply": false},
   "C0123ABC": {"role": "payments", "autoReply": false},
   "C0456DEF": {"role": "clients", "autoReply": false}
 }
 ```
 
 - `ceo`는 기존 CEO 비서다. 설정 파일이 없거나 등록되지 않은 채널과 DM에서는 이 역할로 답한다.
+- `invoices`는 세금계산서 담당이다. 거래처·청구 조회, 초안 등록과 승인 요청을 제공한다. 발행 요청은 한 번의 등록 확인으로 초안과 승인 요청을 함께 저장한다. 공급가액과 부가세 포함 금액이 불분명하면 줄별 계산 결과를 비교하고, 거래처·과세유형·작성일을 확인한다. 입금 내역은 1C에서 연결한다.
 - `payments`는 채널·결제 담당이다. `find_channels`로 판매 채널의 결제·정산·환불 정보와 관리자 링크를 확인하며 `find_bills`로 청구도 조회할 수 있다.
-- `clients`는 거래처 담당이다. 위 예시의 `C0456DEF`를 ‘거래처’ 채널 ID로 바꿔 등록한다. ERP에서 거래처와 현장을 조회하며 방문 질문에는 사전 연락, 주차·출입 요령, 관리 유의사항을 먼저 안내한다. 청구·미수는 “1B·1C 단계에서 연결 예정”이라고 답한다.
+- `clients`는 거래처 담당이다. 위 예시의 `C0456DEF`를 ‘거래처’ 채널 ID로 바꿔 등록한다. ERP에서 거래처와 현장을 조회하며 방문 질문에는 사전 연락, 주차·출입 요령, 관리 유의사항을 먼저 안내한다. 청구는 ERP 청구 앱으로 안내하고 미수는 1C 입금 단계로 안내한다.
 - `autoReply`가 `false`이면 채널에서 멘션할 때 답한다. `true`이면 허용된 사용자의 최상위 새 글에도 답한다. 스레드에서는 멘션해야 답한다.
 
-설정을 바꾼 뒤에는 봇을 재시작한다. 자동 응답 이벤트를 받으려면 변경된 매니페스트를 적용하고 Slack 앱을 워크스페이스에 재설치한다.
+채널 설정을 저장한 뒤 봇을 재시작한다. 현재 매니페스트에는 채널 메시지와 멘션 이벤트가 등록되어 있어 이번 역할 추가에는 앱 재설치가 필요 없다.
 
 ## 4. 모델 라우터 (`model.ts`)
 - 기본: `new Anthropic({ apiKey: ANTHROPIC_API_KEY })`, 모델 `SLACK_BOT_MODEL`(기본 `claude-opus-5-5`).
@@ -73,19 +74,22 @@
   - 숫자·거래처·청구는 반드시 도구로 확인하고 답한다. 모르면 모른다고 한다. 지어내지 않는다.
   - 슬랙 서식(mrkdwn)으로 쓴다: 굵게 `*글*`, 목록 `•`, 표 대신 줄바꿈 목록.
   - 회사 고정 정보: 판매 채널과 결제·정산 — simgo.kr(카페24 쇼핑몰, 토스페이먼츠, 국민은행), simda.me(판매 플랫폼, 페이플, 국민은행), dalgung.com(운세, 나이스페이, 농협), simda.kr(공식 홈페이지, 결제 없음). 국민은행 계좌는 1개. **계좌번호는 절대 쓰지 않는다.**
-  - 세금계산서는 볼타로 발행되며, 노션 청구의 '발행 요청'을 켜면 매일 오전 9시에 발행된다.
+  - 지정 대표가 승인하면 ERP 서버가 발행 모드를 확인한다. `ERP_TAX_ISSUE_MODE=erp`에서 발행을 시도하며, 다른 모드에서는 승인된 청구가 발행 대기로 남는다.
 - 시스템 프롬프트에 `cache_control` 은 넣지 않는다(짧음).
 
 ## 6. ERP 조회 도구 (`erp-tools.ts`)
-1. `find_bills` — 청구 조회. 입력: `status?`(미요청|발행 중|발행 완료|실패), `customer?`(거래처명 일부), `from?`/`to?`(YYYY-MM-DD, 계산서 발행일), `limit?`(기본 20, 최대 50). 출력: 청구 번호, 거래처명, 품목, 공급가액, 계산서 발행일, 발행 상태, 승인번호 있음/없음. 청구 데이터 소스 `BILLING_DATA_SOURCE_ID`, 칸 이름은 `server/erp/notion-schema.ts` 의 `BILL`.
+1. `find_bills`는 `GET /api/erp/bot/bills`를 호출한다. `X-ERP-Slack-User-Id`에는 Slack 이벤트의 사용자 ID가 들어간다. 거래처명·작성일 범위·발행 상태·업무 상태·미발행 여부와 건수(기본 20, 최대 50)로 조회한다. 결과에는 세 금액, 과세유형, 발행·업무 상태, 최근 결재 상태와 승인번호 유무가 포함된다.
 2. `find_customers`는 거래처명 일부(2~100자)로 ERP에서 최대 20곳을 찾는다. 사업자 정보, 상태와 구분, 청구 방식과 월 관리비, 입금자명, 담당자와 연락처, 주소, 메모, 현장별 방문 정보를 반환한다. 보관된 거래처와 현장은 제외한다.
 3. `client_summary`는 입력 없이 전체 거래처 수와 상태별·구분별·방문 주기별 거래처 수를 조회한다. CEO 비서와 거래처 담당이 사용할 수 있다. 거래처가 여러 구분이나 방문 주기에 해당하면 각 항목에 한 번씩 센다. 구분이나 주기가 없는 거래처도 전체 수에 포함된다.
 4. `find_channels`는 ERP의 판매 채널 정보를 조회한다. ERP 조회에는 `ERP_BOT_TOKEN`을 쓰고 서버 주소는 `ERP_BASE_URL`로 지정할 수 있다.
-- 거래처 관계 이름은 청구의 거래처 relation id 로 페이지를 읽어 채운다(한 번 부를 때 최대 20개, 캐시).
-- 결과는 짧은 JSON 문자열로 돌려준다. 노션 오류는 메시지만 담아 `is_error` 로 돌려준다(토큰 노출 금지).
+- 청구 도구는 연결된 직원의 DM과 역할 설정에 등록된 비공개 `ceo`·`payments`·`invoices` 채널에서 사용한다. 초안과 승인 요청은 거래처·수신처·유형·세 금액·중복 경고를 확인한 뒤 10분 안에 등록한다.
+- 웹이나 슬랙에서 결재를 요청하면 봇이 시작 시점과 15초 간격으로 미송달 목록을 조회한다. 지정 대표의 DM 위치를 ERP에 기록한 뒤 결정 버튼을 붙인다. 반려와 자기승인은 사유를 입력한다. 승인 확인 DM과 웹 승인함의 송달 상태는 재시작 뒤에도 ERP 원장을 기준으로 복구한다.
 
-## 7. 환경 변수 (99 서버 `~/simda-slack/.env`, 권한 600)
-`SLACK_BOT_TOKEN`(xoxb-), `SLACK_APP_TOKEN`(xapp-, connections:write), `ANTHROPIC_API_KEY`, `SLACK_BOT_MODEL`(선택), `PROXY_BASE_URL`·`PROXY_API_KEY`·`SLACK_BOT_FALLBACK_MODEL`(선택), `NOTION_TOKEN`, `SLACK_ALLOWED_USER_IDS`(선택).
+## 7. 99 서버 환경 변수
+
+필수 값은 `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`(connections:write), `ANTHROPIC_API_KEY`, ERP 웹 서버와 같은 `ERP_BOT_TOKEN`이다. `ERP_BASE_URL`의 기본값은 `https://simda.kr`이다. `NOTION_TOKEN`은 99 서버 봇에서 제거할 수 있다. 노션 이관기·기존 노션 발행 작업은 자체 설정을 사용한다.
+
+기존 선택 설정은 `SLACK_ALLOWED_USER_IDS`, `SLACK_CHANNEL_ROLES_FILE`, `SLACK_BOT_MODEL`, `PROXY_BASE_URL`, `PROXY_API_KEY`, `SLACK_BOT_FALLBACK_MODEL`이다. 허용 목록을 사용하면 요청 직원과 지정 대표를 포함한다.
 - 시작할 때 필수 값이 없으면 어떤 값이 빠졌는지만 말하고 종료한다(값은 출력하지 않는다).
 - 로그에는 메시지 본문·토큰을 남기지 않는다. 남기는 것: 이벤트 종류, 사용자 ID, 사용한 경로(기본/비상), 모델, 입력·출력 토큰 수, 걸린 시간, 오류 종류.
 
@@ -100,12 +104,9 @@
 3. 비밀값은 사용자가 99 서버에서 `read -s` 로 직접 넣는다(대화창에 붙이지 않음).
 4. launchd `com.simda.slack-bot`(KeepAlive, 로그 `~/Library/Logs/simda-slack-bot.log`).
 
-## 10. 하지 않는 것 (1단계)
-- 쓰기 도구(청구 수정·발행 승인), 슬랙 버튼·승인 흐름, 대화 저장 DB, 여러 에이전트 분담, 웹훅 방식(버셀) — 필요해지면 2단계에서.
-
 ## 봇이 ERP 에 쓰기 (구현됨)
 
 - 거래처 담당은 거래처·현장의 추가, 수정, 보관과 활동 메모를 제안한다. 채널·결제 담당은 채널 정보 수정과 활동 메모를 제안한다. CEO 비서는 두 범위를 모두 사용할 수 있다.
 - 봇이 연결된 직원과 변경 내용을 확인 메시지에 표시한다. 요청자가 10분 안에 **등록**을 눌러야 저장한다. **취소**하면 제안을 폐기한다. 중복 클릭은 한 번만 처리하며 봇을 재시작하면 대기 중인 제안은 만료된다.
 - ERP는 저장 시 봇 토큰과 직원 연결·활성·잠금 상태를 확인한다. 웹과 같은 입력 검사와 저장 함수를 거치며 활동 기록에는 직원과 `via: slack`이 남는다.
-- 운영 SQL 적용 후 Slack 앱 설정에서 `slack-app-manifest.yml`로 매니페스트를 갱신하고 앱을 워크스페이스에 재설치한다. ERP 대표가 **설정 › 직원**에서 각 직원의 슬랙 프로필에 있는 멤버 ID를 연결한다.
+- 1B 교체 순서는 운영 `PHASE1B-03.sql` 적용, ERP 서버 반영, 99 서버 봇 교체·재시작이다. 운영 앱에서 저장소 매니페스트의 Socket Mode·Interactivity·기존 권한을 확인하고 ERP **설정 › 직원**에서 요청자와 지정 대표의 Slack 멤버 ID를 연결한다.

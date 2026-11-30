@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { WebAPIPlatformError } from "@slack/web-api";
-import { allowedUsers, classifyEvent, createEventHandler, splitReply } from "./bot";
+import { allowedUsers, classifyEvent, createEventHandler, splitReply, startBot, missingBotSettings } from "./bot";
 import { loadChannelRoles, type ChannelRoles } from "./roles";
 
 const mention = { type: "app_mention", channel: "C1", user: "U1", text: "<@SELF> 요청", ts: "9" };
@@ -281,6 +281,28 @@ test("멘션 없는 채널 ID나 추가 문구는 일반 질문으로 처리한�
   f.web.conversations.replies = async () => ({ ok: true, messages: [] });
   const message = { ...mention, type: "message", channel_type: "channel", text: "채널 ID" };
   await f.send(message);
-  await f.send({ ...mention, ts: "10", text: "<@SELF> 채널 ID 알려주세요", thread_ts: "1" }, "longer");
+  await f.send({ ...mention, type:"message", channel_type:"channel", ts: "10", text: "<@SELF> 채널 ID 알려주세요", thread_ts: "1" }, "longer");
   assert.deepEqual(f.edits.map(edit => edit.text), ["대표: 채널 ID", "대표: 채널 ID 알려주세요"]);
+});
+
+test("노션 토큰 없이 시작해 소켓 이벤트를 등록하고 ERP 미송달 목록을 읽는다",async()=>{
+  const env = {SLACK_APP_TOKEN:"가상",SLACK_BOT_TOKEN:"가상",ANTHROPIC_API_KEY:"가상",ERP_BOT_TOKEN:"가상",
+    ERP_BASE_URL:"https://erp.invalid",SLACK_CHANNEL_ROLES_FILE:"/nonexistent-test-directory/roles.json"};
+  assert.deepEqual(missingBotSettings(env),[]);
+  const events:string[]=[];
+  let started = false, polls = 0;
+  const stop = await startBot(env,{web:{auth:{async test(){return {user_id:"U12345678",team_id:"T123"};}},chat:{}} as never,
+    socket:{on(name:string){events.push(name);},async start(){started=true;}} as never,
+    fetch:async url=>{assert.equal(String(url),"https://erp.invalid/api/erp/bot/approval-notices");polls++;return Response.json({ids:[],after:null});}});
+  stop?.();
+  assert.equal(started,true);
+  assert.deepEqual(events,["interactive","app_mention","message","error"]);
+  assert.equal(polls,1);
+});
+test("청구 도구는 DM과 지정된 비공개 채널의 유형을 확인하며 공개·미지정 채널에서는 숨긴다",()=>{
+  for (const [event,expected] of [[dm,true],[{...mention,type:"message",channel_type:"group"},true],
+    [{...mention,type:"message",channel_type:"channel"},false],[{...mention,channel:"G9",channel_type:"group"},false]] as const) {
+    const result = classifyEvent(event,"SELF",allow,channelRoles);
+    assert.equal(result.kind,"answer");assert.equal(result.billingChannel,expected);
+  }
 });

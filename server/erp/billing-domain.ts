@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { billIndustries, billAmounts, monthEnd, type Deadline } from "../../shared/erp-billing";
+import { billIndustries, lineAmounts, singleLine, monthEnd, type Deadline } from "../../shared/erp-billing";
 import { billStatuses, taxTypes } from "../../shared/erp-options";
 import type { ErpBill, ErpClient, ErpSite } from "../../shared/erp-schema";
-import { safeNote, isBusinessNumber } from "../../shared/erp-validation";
+import { billLinesInput, safeNote, isBusinessNumber } from "../../shared/erp-validation";
 import type { BoltaClient, TaxInvoiceEnvironment } from "../bolta-client";
 import { ErpStoreError } from "./error";
 import { supplierForIndustry } from "./supplier";
@@ -34,6 +34,7 @@ const fields = z
     taxType: z.enum(taxTypes).nullable(),
     supplyAmount: z.number().int().safe().positive().nullable(),
     itemName: shortText.nullable(),
+    lineItems: billLinesInput,
   })
   .strict();
 export const createBillInput = fields.partial().extend({ title: shortText, requestKey: id }).strict();
@@ -62,10 +63,27 @@ export const reviewInput = z
 export type RequestInput = z.infer<typeof requestInput>;
 export type DecisionInput = z.infer<typeof decisionInput>;
 export type ReviewInput = z.infer<typeof reviewInput>;
+type LineFields = {itemName?: string | null; supplyAmount?:number | null; lineItems?: ErpBill["lineItems"]};
+export function normalizedLines(fields:LineFields, previous?:LineFields) {
+  if (fields.lineItems && (fields.itemName !== undefined || fields.supplyAmount !== undefined))
+    throw new ErpStoreError(400,"줄 품목과 단일 품목 입력을 함께 보낼 수 없습니다.");
+  if (previous && !fields.lineItems && fields.itemName === undefined && fields.supplyAmount === undefined) return {};
+  if (previous?.lineItems && previous.lineItems.length>1 && !fields.lineItems)
+    throw conflict("여러 줄 청구는 전체 품목 목록으로 수정해 주세요.");
+  const lines=fields.lineItems ?? singleLine(fields.itemName === undefined ? previous?.itemName : fields.itemName,
+    fields.supplyAmount === undefined ? previous?.supplyAmount : fields.supplyAmount);
+  if (!lines) {
+    if (previous && !previous.lineItems) return {lineItems:null}; // 미완성 과거 자료
+    throw new ErpStoreError(400,"품목명과 공급가액을 입력해 주세요.");
+  }
+  const valid=billLinesInput.parse(lines), amounts=lineAmounts(valid,null);
+  if (amounts.supply === null) throw new ErpStoreError(400,"공급가액 합계 범위를 확인해 주세요.");
+  return {lineItems:valid,itemName:valid[0].name,supplyAmount:amounts.supply};
+}
 export function defaults(input: z.infer<typeof createBillInput>) {
   const { requestKey, ...data } = input;
   return {
-    ...data,
+    ...data, ...normalizedLines(data),
     writtenOn: data.writtenOn === undefined && data.supplyMonth ? monthEnd(data.supplyMonth.slice(0, 7)) : data.writtenOn,
     industry: data.industry ?? "정기 식물관리",
   };
@@ -90,17 +108,12 @@ export async function deadline(bolta: BoltaClient | null, date: string | null, n
   }
 }
 export type BillContext = { bill: ErpBill; client?: ErpClient; site?: ErpSite };
-export function snapshot({ bill: b, client, site }: BillContext, environment: TaxInvoiceEnvironment) {
-  const invalid = (message: string): never => {
-    throw new ErpStoreError(400, message);
-  };
-  if (!client || client.archivedAt || client.id !== b.clientId)
-    throw new ErpStoreError(400, "사용 중인 거래처를 선택해 주세요.");
+export function validInvoiceClient(client: ErpClient) {
+  const invalid = (message:string):never=>{throw new ErpStoreError(400,message);};
   if (client.status !== "진행중") invalid("진행중인 거래처만 발행을 요청할 수 있습니다.");
-  if (b.siteId && (!site || site.archivedAt || site.clientId !== client.id))
-    invalid("거래처에 속한 사용 중인 현장을 선택해 주세요.");
   if (!client.invoiceEmail)
     invalid("거래처에 계산서 수신 이메일이 없습니다. 거래처 상세에서 이메일을 등록한 뒤 다시 요청해 주세요.");
+  if (!client.businessNumber?.trim()) invalid("거래처에 사업자번호가 없습니다. 거래처 상세에서 등록한 뒤 승인 요청해 주세요.");
   const number = client.businessNumber?.replace(/[-\s]/g, "") ?? "";
   if (
     !isBusinessNumber(number) ||
@@ -110,6 +123,17 @@ export function snapshot({ bill: b, client, site }: BillContext, environment: Ta
   ) {
     invalid("거래처의 사업자번호·상호·대표자·계산서 이메일을 확인해 주세요.");
   }
+  return number;
+}
+export function snapshot({ bill: b, client, site }: BillContext, environment: TaxInvoiceEnvironment) {
+  const invalid = (message: string): never => {
+    throw new ErpStoreError(400, message);
+  };
+  if (!client || client.archivedAt || client.id !== b.clientId)
+    throw new ErpStoreError(400, "사용 중인 거래처를 선택해 주세요.");
+  const number=validInvoiceClient(client);
+  if (b.siteId && (!site || site.archivedAt || site.clientId !== client.id))
+    invalid("거래처에 속한 사용 중인 현장을 선택해 주세요.");
   if (
     !shortText.safeParse(b.title).success ||
     !shortText.safeParse(b.itemName).success ||
@@ -118,8 +142,9 @@ export function snapshot({ bill: b, client, site }: BillContext, environment: Ta
     !z.enum(billIndustries).safeParse(b.industry).success
   )
     invalid("제목·품목·공급월·작성일·업종을 확인해 주세요.");
-  const { tax, total } = billAmounts(b.supplyAmount, b.taxType);
-  if (total === null || total !== b.totalAmount || tax !== b.taxAmount) invalid("금액과 과세유형을 확인해 주세요.");
+  const lines = billLinesInput.parse(b.lineItems ?? singleLine(b.itemName,b.supplyAmount));
+  const { supply, tax, total } = lineAmounts(lines, b.taxType);
+  if (supply !== b.supplyAmount || total === null || total !== b.totalAmount || tax !== b.taxAmount) invalid("금액과 과세유형을 확인해 주세요.");
   const invoice = {
     date: b.writtenOn!,
     purpose: "CLAIM",
@@ -137,17 +162,10 @@ export function snapshot({ bill: b, client, site }: BillContext, environment: Ta
       businessItem: client.businessItem || null,
       managers: [{ email: client.invoiceEmail! }],
     },
-    items: [
-      {
-        date: b.writtenOn!,
-        name: b.itemName!,
-        unitPrice: null,
-        quantity: null,
-        supplyCost: b.supplyAmount!,
-        tax,
-        description: null,
-      },
-    ],
+    items: lines.map(line=>({
+      date:b.writtenOn!,name:line.name,unitPrice:null,quantity:null,supplyCost:line.supplyAmount,
+      tax:lineAmounts([line],b.taxType).tax,description:null,
+    })),
   };
   return {
     schemaVersion: 1,

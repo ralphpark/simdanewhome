@@ -48,7 +48,7 @@ export interface ErpStore {
   billing: BillingService;
   listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
   billDetail(id: string): Promise<NonNullable<Awaited<ReturnType<typeof billDetail>>>>;
-  botBills(query: Parameters<typeof botBills>[1]): ReturnType<typeof botBills>;
+  botBills(query: Parameters<typeof botBills>[1], staffId?: string): ReturnType<typeof botBills>;
   linkedStaff(slackUserId: string): Promise<ErpStaff | undefined>;
   getStaff(id: string): Promise<ErpStaff | undefined>;
   authenticate(login: string, password: string, ip: string | null): Promise<ErpStaff | undefined>;
@@ -189,7 +189,12 @@ export class DrizzleErpStore implements ErpStore {
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) { this.billing = new BillingService(db); }
   listBills(query: Parameters<typeof listBills>[1]) { return listBills(this.db,query); }
   async billDetail(id: string) { return requireRow(await billDetail(this.db,id)); }
-  botBills(query: Parameters<typeof botBills>[1]) { return botBills(this.db,query); }
+  botBills(query: Parameters<typeof botBills>[1], staffId?: string) {
+    return botBills(this.db,query).then(async result => {
+      if (staffId) await this.db.insert(erpActivity).values({entity:"bill",action:"read",staffId,note:"find_bills · " + result.items.length + "건"});
+      return result;
+    });
+  }
   async getStaff(id: string) { return (await this.db.select(publicStaff).from(erpStaff).where(eq(erpStaff.id, id)))[0]; }
   async linkedStaff(user: string) {
     return (await this.db.select(publicStaff).from(erpStaff).where(linkedStaffCondition(user)))[0];

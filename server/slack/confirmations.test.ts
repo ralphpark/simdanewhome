@@ -134,3 +134,45 @@ test("빈 메모에는 새 내용만 저장하고 빈 덧붙임·누락된 스�
   assert.throws(() => append({}, "새 내용"), /기존 값/);
   assert.throws(() => append({ memo: "가".repeat(5000) }, "나"), /5,000자/);
 });
+
+test("청구 등록·승인 요청은 ERP에서 읽은 수신처·세 금액·유형·중복 건을 제시하고 같은 등록 키로 한 번만 쓴다",async()=>{
+  const staffId="00000000-0000-4000-8000-000000000002", duplicateId="00000000-0000-4000-8000-000000000003";
+  const draft={customer:"정원",title:"관리 청구",itemName:"관리",supplyMonth:"2026-11-01",supplyAmount:10005,taxType:"TAXABLE",amountBasis:"supply"};
+  const snapshot={clientName:"정원",recipient:"billing@example.invalid",itemName:"관리",supplyMonth:draft.supplyMonth,writtenOn:"2026-11-30",
+    taxType:"TAXABLE",supplyAmount:10005,taxAmount:1001,totalAmount:11006};
+  for(const name of ["create_bill_draft","request_bill_approval"]) {
+    const posts:any[]=[],saves:any[]=[],edits:any[]=[];
+    const api=createBotWriteApi(async(url,init)=>{
+      const path=new URL(String(url)).pathname;
+      if(path.includes("by-slack")) return Response.json({name:"직원",role:"member"});
+      if(path.endsWith("/customer")) {
+        assert.equal(new Headers(init?.headers).get("X-ERP-Slack-User-Id"),user);
+        return Response.json({id,name:"정원"});
+      }
+      if(path.endsWith("preview")) return Response.json({staffId,version:3,fingerprint:"a".repeat(64),summary:snapshot,duplicates:[{id:duplicateId,billNo:"ERP-9"}]});
+      saves.push(JSON.parse(String(init?.body)));
+      return Response.json({success:true});
+    },{baseUrl:"https://erp.invalid",token:"fixture"});
+    const app=createConfirmations({async postMessage(p){posts.push(p);return {ok:true};},async update(p){edits.push(p);return {ok:true};},
+      async postEphemeral(){return {ok:true};}},api);
+    const rows:TargetRecords=new Map([["bill/"+id,{name:"ERP-11",fields:{workflowStatus:"draft",contentVersion:3}}]]);
+    const input=name==="create_bill_draft"?draft:{id};
+    if(name==="request_bill_approval") {
+      assert.match(await app.propose(user,target,{name,input},new Map()),/먼저 조회/);
+      assert.match(await app.propose(user,target,{name,input},new Map([["bill/"+id,{name:"ERP-11",fields:{workflowStatus:"draft",contentVersion:2}}]])),/다시 조회/);
+    }
+    await app.propose(user,target,{name,input},rows);
+    assert.equal(posts.length,1);
+    const blocks=posts[0].blocks;
+    assert.equal(blocks[0].text.type,"plain_text");
+    for(const value of ["정원","관리","2026-11-30","과세","10,005원","1,001원","11,006원","billing@example.invalid","중복 경고","ERP-9"]) assert.ok(blocks[0].text.text.includes(value));
+    assert.equal(saves.length,0);
+    const click=()=>app.interact({async ack(){},body:{type:"block_actions",user:{id:user},channel:{id:target.channel},message:{ts:"2.01"},
+      actions:[{action_id:"erp_register",value:blocks.at(-1).elements[0].value}]}});
+    await Promise.all([click(),click()]);
+    assert.equal(saves.length,1);assert.equal(edits.length,2);
+    assert.equal(saves[0].expectedStaffId,staffId);assert.equal(saves[0].slackUserId,user);assert.match(saves[0].requestKey,/^[a-f0-9-]{36}$/);
+    if(name==="request_bill_approval"){assert.equal(saves[0].expectedVersion,3);assert.deepEqual(saves[0].duplicateIds,[duplicateId]);}
+    else assert.equal(saves[0].clientId,id);
+  }
+});

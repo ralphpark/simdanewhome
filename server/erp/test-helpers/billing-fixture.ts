@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { billAmounts } from "../../../shared/erp-billing";
+import { billAmounts, lineAmounts } from "../../../shared/erp-billing";
 import {
   erpActivity,
   erpApprovals,
@@ -154,7 +154,7 @@ export function fixtureDatabase() {
                   } else if (v !== undefined) r[k] = structuredClone(v);
                 }
                 if (table === erpBills) {
-                  const { tax, total } = billAmounts(r.supplyAmount, r.taxType);
+                  const { tax, total } = r.lineItems ? lineAmounts(r.lineItems,r.taxType) : billAmounts(r.supplyAmount, r.taxType);
                   Object.assign(r, { taxAmount: tax, totalAmount: total });
                 }
               }

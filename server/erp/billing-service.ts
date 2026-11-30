@@ -2,13 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  erpClients,
   erpBills as b,
   erpApprovals as a,
   erpBillIssueAttempts as t,
   erpStaff as s,
   type ErpBill,
 } from "../../shared/erp-schema";
-import { billAmounts } from "../../shared/erp-billing";
+import { billAmounts, lineAmounts } from "../../shared/erp-billing";
 import { getBoltaClient } from "../bolta-client";
 import {
   actor,
@@ -27,7 +28,7 @@ import {
   actionInput,
   createBillInput,
   patchBillInput,
-  defaults,
+  defaults, normalizedLines,
   snapshot,
   snapshotMatches,
   approvalView,
@@ -54,6 +55,8 @@ import {
   type Runtime,
 } from "./bill-issue";
 import { hasOriginalIssueEvidence, legacyBillReference } from "./notion-schema";
+import { draftPreviewInput, type SlackInteraction } from "../../shared/erp-slack-billing";
+import { ApprovalDelivery, checkDm, previewDraft, snapshotSummary } from "./slack-billing";
 import { ErpStoreError } from "./error";
 
 const nextVersion = sql`content_version + 1`;
@@ -122,11 +125,13 @@ async function reviewSource(tx: BillingTx, id: string, staffId: string, input: R
   };
 }
 export class BillingService {
+  readonly delivery: ApprovalDelivery;
   private ledger: DbIssueLedger;
   constructor(
     private db: BillingDb,
     private rt: Runtime = systemRuntime,
   ) {
+    this.delivery = new ApprovalDelivery(db);
     this.ledger = new DbIssueLedger(db, rt);
   }
   private bolta() {
@@ -142,48 +147,72 @@ export class BillingService {
   async due(id: string) {
     return deadline(this.rt.bolta(), (await this.bill(id)).writtenOn, this.rt.now);
   }
-  async create(staffId: string, input: z.infer<typeof createBillInput>) {
-    return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
+  async billingCustomer(name: string) {
+    const rows = await this.db.select({ id: erpClients.id, name: erpClients.name }).from(erpClients)
+      .where(and(eq(erpClients.name, name),isNull(erpClients.archivedAt))).limit(2);
+    if (rows.length !== 1) throw conflict("거래처를 특정할 수 없습니다. ERP에 등록된 정확한 거래처명을 확인해 주세요.");
+    return rows[0];
+  }
+  async draftPreview(staffId:string, user:string, input:z.infer<typeof draftPreviewInput>,requestApproval=false) {
+    return this.db.transaction(async tx => {
+      await actor(tx,staffId,false,user);
+      return previewDraft(tx,input,requestApproval);
+    });
+  }
+  async create(staffId: string, input: z.infer<typeof createBillInput>, slack?: {user:string; fingerprint:string}) {
+    return this.db.transaction(tx=>this.createIn(tx,staffId,input,slack));
+  }
+  async createAndRequest(staffId:string,input:z.infer<typeof draftPreviewInput>,slack:{user:string;fingerprint:string},duplicateIds:string[]) {
+    return this.db.transaction(async tx=>{
+      const bill=await this.createIn(tx,staffId,input,{...slack,requestApproval:true});
+      const approval=await this.requestIn(tx,bill.id,staffId,{requestKey:input.requestKey,expectedVersion:1,duplicateIds},slack.user);
+      return {id:bill.id,approvalId:approval.id};
+    });
+  }
+  private async createIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string;requestApproval?:boolean}) {
+      const creationInput=slack?.requestApproval ? {...input,requestApproval:true} : input;
+      await actor(tx, staffId, false, slack?.user);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
       const [existing] = await tx
         .select()
         .from(b)
         .where(and(eq(b.createdBy, staffId), eq(b.creationKey, input.requestKey)));
       if (existing) {
-        if (!isDeepStrictEqual(existing.creationInput, input)) throw conflict("같은 요청 키에 다른 청구 내용이 있습니다.");
+        if (!isDeepStrictEqual(existing.creationInput, creationInput)) throw conflict("같은 요청 키에 다른 청구 내용이 있습니다.");
         return { id: existing.id };
       }
+      if (slack && (await previewDraft(tx,draftPreviewInput.parse(input),slack.requestApproval)).fingerprint !== slack.fingerprint)
+        throw conflict("거래처·수신처 또는 중복 건이 바뀌었습니다. 새 등록 제안을 받아 주세요.");
       const data = defaults(input);
       validParties(data.clientId, data.siteId, await lockParties(tx, [data.clientId], [data.siteId]));
       validateAmount(data);
       const [row] = await tx
         .insert(b)
-        .values({ ...data, createdBy: staffId, creationKey: input.requestKey, creationInput: input })
+        .values({ ...data, createdBy: staffId, creationKey: input.requestKey, creationInput })
         .returning({ id: b.id });
-      await logBill(tx, row.id, staffId, "청구 초안 등록", "create");
+      await logBill(tx, row.id, staffId, (slack ? "via: slack\n" : "") + "청구 초안 등록", "create");
       return row;
-    });
   }
   async patch(id: string, staffId: string, input: z.infer<typeof patchBillInput>) {
-    const { expectedVersion, expectedStatus, ...fields } = input;
+    const { expectedVersion, expectedStatus, ...patch } = input;
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
-      const ctx = await lockBill(tx, id, fields),
+      const ctx = await lockBill(tx, id, patch),
         bill = ctx.bill;
       checkVersion(bill, expectedVersion);
       if (!["draft", "requested", "approved"].includes(bill.status) || bill.status !== expectedStatus) throw conflict();
+      const fields = {...patch,...normalizedLines(patch,bill)};
       const updated = { ...bill, ...fields };
       validParties(updated.clientId, updated.siteId, ctx);
       validateAmount(updated);
-      if (!Object.entries(fields).some(([k, v]) => bill[k as keyof ErpBill] !== v)) return { id };
+      if (!Object.entries(fields).some(([k, v]) => !isDeepStrictEqual(bill[k as keyof ErpBill],v))) return { id };
       await closeApproval(tx, id, staffId, "청구 내용 변경");
       await tx
         .update(b)
         .set({ ...fields, status: "draft", contentVersion: nextVersion, updatedAt: now })
         .where(eq(b.id, id));
-      const oldAmounts = billAmounts(bill.supplyAmount, bill.taxType);
-      const newAmounts = billAmounts(updated.supplyAmount, updated.taxType);
+      const oldAmounts = amountsFor(bill);
+      const newAmounts = amountsFor(updated);
       await logBill(tx, id, staffId, "청구 내용 변경", "update", "bill", {
         ...(bill.supplyAmount !== updated.supplyAmount && { supplyAmount: [bill.supplyAmount, updated.supplyAmount] }),
         ...(oldAmounts.tax !== newAmounts.tax && { taxAmount: [oldAmounts.tax, newAmounts.tax] }),
@@ -201,9 +230,11 @@ export class BillingService {
       return { snapshot: approvalView(snapshot(ctx, bolta.environment)), duplicates: await duplicates(tx, ctx.bill) };
     });
   }
-  async request(id: string, staffId: string, input: RequestInput) {
-    return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
+  async request(id: string, staffId: string, input: RequestInput, slackUser?: string) {
+    return this.db.transaction(tx=>this.requestIn(tx,id,staffId,input,slackUser));
+  }
+  private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string) {
+      await actor(tx, staffId, false, slackUser);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
       const [prior] = await tx
         .select()
@@ -260,14 +291,13 @@ export class BillingService {
         })
         .returning({ id: a.id });
       await tx.update(b).set({ status: "requested", updatedAt: now }).where(eq(b.id, id));
-      const message = "계산서 발행 승인 요청" + (matches.length ? ` · 유사 완료 건 ${matches.length}건 확인` : "");
+      const message = (slackUser ? "via: slack\n" : "") + "계산서 발행 승인 요청" + (matches.length ? ` · 유사 완료 건 ${matches.length}건 확인` : "");
       await logBill(tx, id, staffId, message, "request_approval", "bill", {
         approvalId: [null, approval.id],
         status: ["draft", "requested"],
       });
       await logBill(tx, approval.id, staffId, message, "request_approval", "approval");
       return approval;
-    });
   }
   async approvals(staffId: string) {
     return this.db.transaction(async (tx) => {
@@ -281,6 +311,10 @@ export class BillingService {
           requestedAt: a.requestedAt,
           requester: s.name,
           total: a.snapshotTotal,
+          delivery: sql<string>`CASE WHEN ${a.slackDeliveryError} is not null THEN ${a.slackDeliveryError}
+            WHEN ${a.slackDmTs} is not null THEN '승인 DM 송달'
+            WHEN NOT EXISTS (SELECT 1 FROM erp_staff owner_staff WHERE owner_staff.id = ${a.assignedTo} AND owner_staff.slack_user_id IS NOT NULL)
+              THEN '슬랙 직원 연결 필요' WHEN ${a.state} = 'pending' THEN '승인 DM 송달 대기' ELSE '승인 DM 미송달' END`,
           title: sql<string>`${a.snapshot}->>'title'`,
           clientName: sql<string>`${a.snapshot}->>'clientName'`,
           writtenOn: sql<string>`${a.snapshot}->'invoice'->>'date'`,
@@ -339,21 +373,37 @@ export class BillingService {
       { isolationLevel: "repeatable read" },
     );
   }
-  async decide(id: string, staffId: string, decision: "approve" | "reject", input: DecisionInput) {
+  async slackInteraction(id:string, staffId:string, click:SlackInteraction) {
+    return this.db.transaction(async tx => {
+      await actor(tx,staffId,true,click.slackUserId);
+      const [initial] = await tx.select().from(a).where(eq(a.id,id));
+      if (!initial) throw missing();
+      if (initial.assignedTo !== staffId) throw denied();
+      const {bill} = await lockBill(tx,initial.billId);
+      const [row] = await tx.select().from(a).where(eq(a.id,id)).for("update");
+      checkDm(row,click);
+      if (row.state !== "pending" || bill.status !== "requested" || row.targetVersion !== click.expectedVersion ||
+        bill.contentVersion !== click.expectedVersion) throw conflict("결재 상태나 내용이 변경되었습니다.");
+      return {self:row.requestedBy === staffId, summary:snapshotSummary(row.snapshot as Submission)};
+    });
+  }
+  async decide(id: string, staffId: string, decision: "approve" | "reject", input: DecisionInput, click?: SlackInteraction) {
     const [initial] = await this.db.select().from(a).where(eq(a.id, id));
     if (!initial) throw missing();
     if (initial.assignedTo !== staffId) throw denied();
+    if (click) await this.slackInteraction(id,staffId,click);
     const pre = initial.snapshot as Submission;
     const due =
       decision === "approve" && initial.state === "pending"
         ? await deadline(this.rt.bolta(), pre.invoice.date, this.rt.now)
         : null;
     const result = await this.db.transaction(async (tx) => {
-      await actor(tx, staffId, true);
+      await actor(tx, staffId, true, click?.slackUserId);
       const ctx = await lockBill(tx, initial.billId),
         bill = ctx.bill;
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (row.assignedTo !== staffId) throw denied();
+      if (click) checkDm(row,click);
       const self = row.requestedBy === staffId;
       if (((decision === "reject" || self) && !input.reason) || (decision === "approve" && self && !input.reconfirmed))
         throw new ErpStoreError(400, "내용을 재확인하고 사유를 입력해 주세요.");
@@ -378,12 +428,13 @@ export class BillingService {
         return { error: message, send: false };
       }
       const approved = decision === "approve",
-        message = (approved ? (self ? "자기승인" : "발행 승인") : "반려") + noteReason(input.reason);
+        message = (click ? "via: slack\n" : "") + (approved ? (self ? "자기승인" : "발행 승인") : "반려") + noteReason(input.reason);
       await tx
         .update(a)
         .set({
           state: approved ? "approved" : "rejected",
           decidedBy: staffId,
+          decisionVia: click ? "slack" : "web",
           decidedAt: now,
           decisionReason: input.reason ?? null,
         })
@@ -396,7 +447,7 @@ export class BillingService {
         approvalId: [null, id],
         status: ["requested", approved ? "approved" : "draft"],
       });
-      await logBill(tx, id, staffId, message, decision, "approval");
+      await logBill(tx, id, staffId, message, decision, "approval", { version: [null,row.targetVersion], selfApproval: [null,approved && self] });
       return { send: approved };
     });
     if (result.error) throw conflict(result.error);
@@ -627,7 +678,11 @@ export class BillingService {
     return result;
   }
 }
-function validateAmount(fields: { supplyAmount?: number | null; taxType?: ErpBill["taxType"] }) {
-  if (fields.supplyAmount && fields.taxType && billAmounts(fields.supplyAmount, fields.taxType).total === null)
-    throw new ErpStoreError(400, "합계가 입력 가능한 금액 범위를 벗어났습니다.");
+type AmountFields = {supplyAmount?:number|null; taxType?:ErpBill["taxType"]; lineItems?:ErpBill["lineItems"]};
+function amountsFor(fields:AmountFields) {
+  return fields.lineItems ? lineAmounts(fields.lineItems,fields.taxType??null) : billAmounts(fields.supplyAmount??null,fields.taxType??null);
+}
+function validateAmount(fields:AmountFields) {
+  if (fields.supplyAmount && fields.taxType && amountsFor(fields).total === null)
+    throw new ErpStoreError(400,"합계가 입력 가능한 금액 범위를 벗어났습니다.");
 }

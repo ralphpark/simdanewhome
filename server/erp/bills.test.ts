@@ -8,7 +8,7 @@ import * as schema from "../../shared/schema";
 import { erpBills, erpApprovals, erpBillIssueAttempts, erpSites } from "../../shared/erp-schema";
 import { checkedAmounts } from "./bill-reads";
 import { BILL, BILLING_DATA_SOURCE_ID, STATUS } from "./notion-schema";
-import { convertBill, importedBillStatus } from "./notion-bills";
+import { convertBill, formulaWarnings, importedBillStatus } from "./notion-bills";
 import { readSource } from "./notion-import";
 import { importBills } from "./notion-bill-store";
 
@@ -17,6 +17,10 @@ const clientPage = "00000000-0000-4000-8000-000000000003", clientId = "00000000-
 const rich = (s?: string) => ({ rich_text: s ? [{ plain_text: s }] : [] });
 const select = (name: string | null) => ({ select: name ? { name } : null });
 const properties = {
+  합계: { formula: { number: 11006 } }, 부가세: { formula: { number: 1001 } }, 미수금: { formula: { number: 500 } },
+  "입금 상태": { formula: { string: "부분 입금" } }, 입금액: { number: 123 }, "입금 기한": { date: null }, 입금일: { date: null },
+  "청구 월": { date: { start: "2026-10-31" } }, 담당: { people: [{ id: "사람" }] }, 메모: rich("월말 청구"),
+  "입금 내역": { relation: [], has_more: false }, 계약: { relation: [] }, "포함 방문": { relation: [] },
   청구: { title: [{ plain_text: "식물" }, { plain_text: " 관리" }] }, 거래처: { relation: [{ id: clientPage }] },
   품목: rich("식물, 화분\n관리"), 공급가액: { number: 10005 }, "계산서 발행일": { date: { start: "2026-11-30T23:00:00-09:00" } },
   "발행 요청": { checkbox: true }, "발행 상태": select(STATUS.ready), 승인번호: rich(), "발행 오류": rich("수신처 qa@example.com"),
@@ -28,10 +32,11 @@ const make = (overrides: Record<string, unknown> = {}) => convertBill({
   properties: { ...properties, ...overrides }
 });
 
-test("청구 14칸, 작성일의 원래 달력 날짜, 한 품목, 정제한 오류, 미상 자료를 보존한다", () => {
-  assert.equal(Object.keys(BILL).length, 14);
+test("청구 27칸, 작성일의 원래 달력 날짜, 한 품목, 정제한 오류, 미상 자료를 보존한다", () => {
+  assert.equal(Object.keys(properties).length, 27);
   assert.deepEqual(make(), {
-    sourceId, notionEditedAt: "2026-11-30T00:00:00.000Z", title: "식물 관리", billNo: "B-17",
+    lineItems:[{name:"식물, 화분\n관리",supplyAmount:10005}], memo: "월말 청구", supplyMonth: "2026-10-01", formulas: { total: 11006, tax: 1001, balance: 500, payment: "부분 입금" },
+    sourceId, sourceWarnings: [], notionEditedAt: "2026-11-30T00:00:00.000Z", title: "식물 관리", billNo: "B-17",
     notionCustomerIds: [clientPage], itemName: "식물, 화분\n관리", supplyAmount: 10005, writtenOn: "2026-11-30", notionRequested: true,
     notionStatus: STATUS.ready, ntsTransactionId: null, issueError: "수신처 [이메일 제거]", boltaKey: null, notionReference: null,
     boltaReference: null, industry: "정기 식물관리", notionInvoiced: false
@@ -82,8 +87,10 @@ test("원본 증거 우선순위와 구형 참조 복원을 적용하며 결재�
 
 test("DB 원 단위 산식과 API 정수 검증이 1·4·5·10,005원, 면세 NULL, 과세유형 미상을 구분한다", () => {
   const expr = (col: typeof erpBills.taxAmount) => new PgDialect().sqlToQuery(col.generated!.as as any).sql;
-  assert.match(expr(erpBills.taxAmount), /WHEN tax_type = 'TAXABLE' THEN \(supply_amount \+ 5\) \/ 10 END/);
-  assert.match(expr(erpBills.totalAmount), /WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount \+ \(supply_amount \+ 5\) \/ 10/);
+  assert.match(expr(erpBills.taxAmount), /erp_bill_line_tax/);
+  assert.match(expr(erpBills.totalAmount), /erp_bill_line_tax/);
+  assert.match(expr(erpBills.legacyTaxAmount), /WHEN tax_type = 'TAXABLE' THEN \(supply_amount \+ 5\) \/ 10 END/);
+  assert.match(expr(erpBills.legacyTotalAmount), /WHEN 'TAX_FREE' THEN supply_amount WHEN 'TAXABLE' THEN supply_amount \+ \(supply_amount \+ 5\) \/ 10/);
   for (const [s, t] of [[1, 0], [4, 0], [5, 1], [10005, 1001]]) {
     checkedAmounts({ taxType: "TAXABLE", supplyAmount: s, taxAmount: t, totalAmount: s + t });
     checkedAmounts({ taxType: "TAX_FREE", supplyAmount: s, taxAmount: null, totalAmount: s });
@@ -114,6 +121,21 @@ function recordingDB(existing: Record<string, unknown>[] = [], history: string[]
   };
   return { calls, db: drizzle(pg as unknown as Client, { schema }) };
 }
+test("입금 내역·계약·포함 방문의 잘림은 각각 미리보기에 경고하고 실제 이관 전체를 쓰기 전에 중단한다", async () => {
+  for (const field of ["입금 내역", "계약", "포함 방문"]) {
+    const incomplete = make({ [field]: { relation: [{ id: clientPage }], has_more: true } });
+    const rows = [{ ...make(), sourceId: other, billNo: "B-16" }, incomplete];
+    const preview = recordingDB();
+    const { steps } = await importBills(preview.db, rows, true, null);
+    assert.equal(steps.length, 2);
+    assert.ok(steps[1].warnings.some(warning => warning.startsWith(field + " · 원본 관계가 잘렸습니다.")));
+    assert.ok(!steps[0].warnings.some(warning => warning.includes("잘렸습니다")));
+    assert.ok(!preview.calls.some(q => /^(insert|update|delete)|setval\(/i.test(q.text)));
+    const apply = recordingDB();
+    await assert.rejects(importBills(apply.db, rows, false, null), new RegExp(sourceId + " · " + field + " · 원본 관계가 잘렸습니다"));
+    assert.equal(apply.calls.length, 0);
+  }
+});
 test("청구 원본 ID 재실행은 추가 행·활동 0, 미리보기는 읽기 전용, 발행 증거와 ERP 편집은 보호한다", async () => {
   const row = make({ 승인번호: rich("NTS-1"), "볼타 발행키": rich("key-1"), "발행 참조번호": rich("r-1") });
   const initial = recordingDB();
@@ -298,4 +320,17 @@ test("시퀀스 범위 초과 및 이관·지연 제약 실패 시 setval 호출
     assert.ok(!calls.some(q => q.text.includes("setval(")));
     assert.equal(calls.at(-1)?.text, "rollback");
   }
+});
+
+test("운영 27칸 빈 원본의 미리보기가 성공하고 공식 1원 차이와 1C 미대조를 구별한다", async () => {
+  const source = await readSource(async method => Response.json(method === "GET" ? {
+    properties: Object.fromEntries(Object.entries(properties).map(([k, v]) => [k, {type: Object.keys(v)[0]}])),
+  } : {results: [], has_more: false, next_cursor: null}), BILLING_DATA_SOURCE_ID, "bill");
+  assert.deepEqual(source, {pages: [], issues: []});
+  assert.deepEqual((await importBills(recordingDB().db, [], true, null)).steps, []);
+  const values = make().formulas;
+  assert.deepEqual(formulaWarnings(values, {total: 11005, tax: 1000}).map(w => w.split(" · ")[0]), ["합계", "부가세", "미수금", "입금 상태"]);
+  assert.match(formulaWarnings(values, {total: 11006, tax: 1000})[0], /차이 1원/);
+  assert.deepEqual(formulaWarnings({...values,balance:null,payment:null}, {total:11006,tax:1001}), []);
+  assert.throws(() => make({추가칸: rich()}));
 });

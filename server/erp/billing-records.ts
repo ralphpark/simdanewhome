@@ -19,13 +19,14 @@ import { ErpStoreError } from "./error";
 export type BillingDb = typeof appDb;
 export type BillingTx = Parameters<Parameters<BillingDb["transaction"]>[0]>[0];
 export type Approval = typeof a.$inferSelect;
-export async function actor(tx: BillingTx, id: string, owner = false) {
+export async function actor(tx: BillingTx, id: string, owner = false, slackUserId?: string) {
   const [staff] = await tx
     .select({ id: erpStaff.id, role: erpStaff.role })
     .from(erpStaff)
     .where(
       and(
         eq(erpStaff.id, id),
+        slackUserId ? eq(erpStaff.slackUserId, slackUserId) : undefined,
         eq(erpStaff.active, true),
         isNull(erpStaff.archivedAt),
         or(isNull(erpStaff.lockedUntil), sql`${erpStaff.lockedUntil} <= now()`),
@@ -176,14 +177,14 @@ export async function invalidateOwnerBills(tx: BillingTx, ownerId: string, staff
     await logBill(tx, row.id, staffId, reason, "update");
   }
 }
-export async function duplicates(tx: BillingTx, bill: ErpBill) {
+export async function duplicates(tx: BillingTx, bill: Pick<ErpBill, "clientId" | "supplyMonth" | "supplyAmount" | "totalAmount"> & {id?:string}) {
   if (!bill.clientId || !bill.supplyMonth || bill.supplyAmount === null) return [];
   return tx
     .select({ id: b.id, billNo: b.billNo, writtenOn: b.writtenOn, supplyAmount: b.supplyAmount, totalAmount: b.totalAmount })
     .from(b)
     .where(
       and(
-        ne(b.id, bill.id),
+        bill.id ? ne(b.id, bill.id) : undefined,
         eq(b.status, "issued"),
         eq(b.clientId, bill.clientId),
         eq(b.supplyMonth, bill.supplyMonth),

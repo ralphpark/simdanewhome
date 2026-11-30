@@ -6,7 +6,8 @@ import type { TaxInvoiceEnvironment } from "../bolta-client";
 import { importDecision, ImportProblem } from "./notion-import";
 import { lockImport } from "./notion-import-store";
 import { hasOriginalIssueEvidence } from "./notion-schema";
-import { importedBillStatus, type ImportedBill } from "./notion-bills";
+import { billAmounts, lineAmounts } from "../../shared/erp-billing";
+import { formulaWarnings, importedBillStatus, type ImportedBill } from "./notion-bills";
 
 const uniqueFields = { billNo: "청구 번호", ntsTransactionId: "승인번호", boltaKey: "볼타 발행키", boltaReference: "발행 참조번호" } as const;
 type UniqueField = keyof typeof uniqueFields;
@@ -67,6 +68,10 @@ async function planBillSequence(tx: ImportTx, sourceMaximum: bigint) {
 }
 
 export async function importBills(db: Pick<typeof appDb, "transaction">, incoming: ImportedBill[], dryRun: boolean, environment: TaxInvoiceEnvironment | null) {
+  if (!dryRun) {
+    const issues = incoming.flatMap(row => row.sourceWarnings.map(warning => `청구 ${row.sourceId} · ${warning}`));
+    if (issues.length) throw new ImportProblem(issues.join("\n"));
+  }
   return db.transaction(async tx => {
     await lockImport(tx, dryRun);
     const sourceMaximum = maximumSourceNumber(incoming);
@@ -113,7 +118,8 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
       const knownEnvironment = attempt?.environment ?? environment;
       const clientId = row.notionCustomerIds.length === 1 ? clientBySource.get(relationKey(row.notionCustomerIds[0])) ?? null : null;
       const status = importedBillStatus(row, knownEnvironment);
-      const data = { ...row, clientId, status };
+      const { formulas, sourceWarnings, ...source } = row;
+      const data = { ...source, clientId, status };
       const before = old && { ...old, notionEditedAt: old.notionEditedAt && new Date(old.notionEditedAt).toISOString() };
       const correctedReview = old?.status === "review" && !hasOriginalIssueEvidence(row) && (status === "draft" || status === "failed");
       const evidenceLost = old && (old.boltaReference && old.boltaReference !== row.boltaReference
@@ -127,7 +133,9 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
         throw new ImportProblem(`청구 ${row.sourceId} · 보호된 ERP 행과 원본의 발행 증거가 다릅니다. 전환 전 대조해 주세요.`);
       }
       const final = action === "protected" && old ? old : data;
-      steps.push({ sourceId: row.sourceId, action, status: final.status, writtenOn: final.writtenOn, supplyAmount: final.supplyAmount, clientId: final.clientId });
+      const amounts = final.lineItems ? lineAmounts(final.lineItems,old?.taxType ?? null) : billAmounts(final.supplyAmount, old?.taxType ?? null);
+      const warnings = [...sourceWarnings, ...formulaWarnings(formulas, amounts)];
+      steps.push({ warnings, sourceId: row.sourceId, action, status: final.status, writtenOn: final.writtenOn, supplyAmount: final.supplyAmount, clientId: final.clientId });
       if (dryRun || action === "unchanged" || action === "protected") continue;
       const id = old?.id ?? randomUUID();
       // The header's current-attempt FK is deferred until commit. The reverse FK is immediate.

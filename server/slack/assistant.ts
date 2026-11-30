@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { paymentNotice } from "./invoice-draft";
 import { tools } from "./erp-tools";
 import type { ModelCall, ModelRoute } from "./model";
 import { clientBillingNotice, clientNameRequest, isWriteTool, missingChoiceNotice, roles, writeInstructions, type RoleName } from "./roles";
@@ -11,7 +12,7 @@ const system = `당신은 주식회사 에스아이엠지오(브랜드 심다·�
 현재 요청자가 변경을 요청하면 쓰기 도구로 확인을 제안하세요. 기존 항목은 이번 요청에서 조회한 번호로 지정하고, 대상이 모호하면 먼저 물어보세요. 실제 저장은 요청자가 등록 버튼을 눌러야 합니다.
 ${writeInstructions}
 판매 채널과 결제사·정산 은행·환불 정보는 find_channels로 확인하세요. 계좌번호는 절대 쓰지 마세요.
-세금계산서는 볼타로 발행합니다. 노션 청구의 '발행 요청'을 켜면 매일 오전 9시에 발행합니다.`;
+세금계산서는 볼타로 발행합니다. ERP에서 청구 초안을 등록하고 지정된 대표에게 승인을 요청하세요. 승인 뒤 ERP 발행 모드에서 발행을 시도합니다. 실제 발행 상태는 청구 조회로 확인하세요.`;
 
 type Execute = (tool: Pick<Anthropic.ToolUseBlock, "id" | "name" | "input">) => Promise<Anthropic.ToolResultBlockParam>;
 
@@ -33,9 +34,13 @@ export class AssistantError extends Error {
 }
 
 export async function answerQuestion(context: string[], question: string, call: ModelCall, execute: Execute, role: RoleName = "ceo",
-  propose?: (tool: Pick<Anthropic.ToolUseBlock, "name" | "input">) => Promise<string>) {
-  const { instructions, tools: allowedNames, requiresChannelLookup } = roles[role];
-  const roleSystem = instructions ? system + "\n" + instructions : system;
+  propose?: (tool: Pick<Anthropic.ToolUseBlock, "name" | "input">) => Promise<string>, billingEnabled = true) {
+  if (role==="invoices" && !billingEnabled) return "연결된 활성 ERP 직원의 DM 또는 지정된 비공개 업무 채널에서 요청해 주세요.";
+  const asksAboutPayment = role === "invoices" && /입금/.test(question);
+  if (asksAboutPayment && !/계산서|발행|발급|청구/.test(question)) return paymentNotice;
+  const { instructions, tools: roleTools, requiresChannelLookup } = roles[role];
+  const allowedNames = roleTools.filter(n => billingEnabled || !["find_bills","create_bill_draft","request_bill_approval"].includes(n));
+  const roleSystem = [system,instructions,...(!billingEnabled ? ["청구 도구를 이용하려면 활성 ERP 직원과 슬랙 계정을 연결하고 DM 또는 지정 비공개 업무 채널에서 요청해 주세요."] : [])].filter(Boolean).join("\n");
   const availableTools = tools.filter(tool => allowedNames.includes(tool.name));
   const lines = context.length ? ["이전 대화", ...context, ""] : [];
   if (requiresChannelLookup) {
@@ -86,7 +91,9 @@ export async function answerQuestion(context: string[], question: string, call: 
           if (!allowedNames.includes(tool.name)) {
             results.push({ type: "tool_result", tool_use_id: tool.id, is_error: true, content: "이 역할에서 사용할 수 없는 도구입니다." });
           } else if (isWriteTool(tool.name)) {
-            confirmations.push(propose ? await propose(tool) : "등록 제안을 준비할 수 없습니다.");
+            const suggestion = asksAboutPayment && tool.name==="create_bill_draft" && tool.input && typeof tool.input==="object" ?
+              {...tool,input:{...tool.input,paymentMentioned:true}} : tool;
+            confirmations.push(propose ? await propose(suggestion) : "등록 제안을 준비할 수 없습니다.");
           } else {
             const result = await execute(tool);
             results.push(result);

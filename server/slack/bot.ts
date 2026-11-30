@@ -4,12 +4,14 @@ import { WebAPIPlatformError, WebClient } from "@slack/web-api";
 import { answerQuestion, AssistantError } from "./assistant";
 import { createConfirmations, type Interaction } from "./confirmations";
 import { createBotWriteApi, createToolExecutor, type TargetRecords } from "./erp-tools";
+import { approvalApi, createApprovalBot, isApprovalEvent, type ApprovalEvent } from "./approvals";
+import { createErpRequest } from "./erp-api";
 import { createModelRouter } from "./model";
 import { loadChannelRoles, roles, type ChannelRoles, type RoleName } from "./roles";
 
 const placeholder = "_확인 중…_";
 const failure = "지금 답을 만들지 못했습니다. 잠시 뒤 다시 불러 주세요.";
-const required = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ANTHROPIC_API_KEY", "NOTION_TOKEN"] as const;
+const required = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ANTHROPIC_API_KEY", "ERP_BOT_TOKEN"] as const;
 
 type SlackEvent = {
   type: string; channel_type?: string; user?: string; bot_id?: string; subtype?: string;
@@ -30,11 +32,16 @@ export function classifyEvent(event: SlackEvent, self: string, allow: ReadonlySe
   const dm = event.channel_type === "im";
   const config = dm ? undefined : channelRoles?.get(event.channel);
   const thread = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
+  // app_mention은 C로 시작하는 비공개 채널의 유형을 생략한다. 같은 글의 message.groups /
+  // message.channels 이벤트에 담긴 실제 유형을 사용한다 (매니페스트에서 둘 다 구독).
+  if (config && event.type === "app_mention" && !event.channel_type && event.channel.startsWith("C"))
+    return {kind:"ignore"} as const;
+  const channelMention = config && ["group","channel"].includes(event.channel_type ?? "") && event.text.includes("<@"+self+">");
   const autoReply = config?.autoReply && !thread && (event.channel_type === "channel" || event.channel_type === "group");
-  if (event.type !== "app_mention" && !(event.type === "message" && (dm || autoReply))) return { kind: "ignore" } as const;
+  if (event.type !== "app_mention" && !(event.type === "message" && (dm || autoReply || channelMention))) return { kind: "ignore" } as const;
   if (allow.size && !allow.has(event.user)) return { kind: "denied" } as const;
   const target = { channel: event.channel, ...(thread && { thread_ts: thread }) };
-  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text, role: config?.role ?? "ceo" } as const;
+  return { kind: "answer", target, user: event.user, ts: event.ts, text: event.text, billingChannel: dm || !!config && (event.channel_type === "group" || (!event.channel_type && event.channel.startsWith("G"))), role: config?.role ?? "ceo" } as const;
 }
 type Incoming = Extract<ReturnType<typeof classifyEvent>, { kind: "answer" }>;
 
@@ -166,8 +173,9 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
   };
 }
 
-async function main(env: NodeJS.ProcessEnv) {
-  const missing = required.filter(key => !env[key]?.trim());
+export function missingBotSettings(env:NodeJS.ProcessEnv) { return required.filter(key=>!env[key]?.trim()); }
+export async function startBot(env: NodeJS.ProcessEnv, runtime?:{web:WebClient;socket:Pick<SocketModeClient,"on"|"start">;fetch:typeof fetch}) {
+  const missing = missingBotSettings(env);
   if (missing.length) {
     console.error(missing.join("\n"));
     process.exitCode = 1;
@@ -176,31 +184,40 @@ async function main(env: NodeJS.ProcessEnv) {
   // SDK 자체 로그에는 수신 envelope 또는 HTTP 본문이 들어갈 수 있다.
   const logger: Logger = { getLevel: () => LogLevel.ERROR, setLevel() {}, setName() {},
     debug() {}, info() {}, warn() {}, error() {} };
-  const web = new WebClient(env.SLACK_BOT_TOKEN, { logger });
-  const socket = new SocketModeClient({ appToken: env.SLACK_APP_TOKEN!, logger });
-  const { user_id: self } = await web.auth.test();
-  if (!self) throw new AssistantError("MissingBotUserId");
+  const web = runtime?.web ?? new WebClient(env.SLACK_BOT_TOKEN, { logger });
+  const socket = runtime?.socket ?? new SocketModeClient({ appToken: env.SLACK_APP_TOKEN!, logger });
+  const { user_id: self, team_id: team } = await web.auth.test();
+  if (!self || !team) throw new AssistantError("MissingBotUserId");
   const call = createModelRouter(env);
-  const confirmations = createConfirmations(web.chat, createBotWriteApi());
+  const erp = {token:env.ERP_BOT_TOKEN,baseUrl:env.ERP_BASE_URL || "https://simda.kr"};
+  const api = createBotWriteApi(runtime?.fetch,erp);
+  const confirmations = createConfirmations(web.chat, api);
+  const approvals = createApprovalBot(web, team, approvalApi(createErpRequest(runtime?.fetch,erp)), allowedUsers(env.SLACK_ALLOWED_USER_IDS));
   const channelRoles = await loadChannelRoles(env.SLACK_CHANNEL_ROLES_FILE);
   const handle = createEventHandler(web, self, allowedUsers(env.SLACK_ALLOWED_USER_IDS),
-    (context, question, role, { user, target }) => {
+    async (context, question, role, { user, target, billingChannel }) => {
       const targets: TargetRecords = new Map();
-      const read = createToolExecutor(env.NOTION_TOKEN!, fetch, undefined, targets);
-      return answerQuestion(context, question, call, read, role, tool => confirmations.propose(user, target, tool, targets));
+      const read = createToolExecutor(user, runtime?.fetch, erp, targets);
+      const billing = billingChannel && role !== "clients" && !!await api.linkedStaff(user);
+      return answerQuestion(context, question, call, read, role, tool => confirmations.propose(user, target, tool, targets), billing);
     }, channelRoles);
-  socket.on("interactive", (envelope: Interaction) => {
-    void confirmations.interact(envelope).catch(error => logError("slack_interactive", error));
+  socket.on("interactive", (envelope: ApprovalEvent & Interaction) => {
+    const task = isApprovalEvent(envelope.body) ? approvals.interact(envelope) : confirmations.interact(envelope);
+    void task.catch(error => logError("slack_interactive", error));
   });
   for (const type of ["app_mention", "message"]) {
     socket.on(type, (envelope: Envelope) => { void handle(envelope).catch(error => logError("slack_event_error", error)); });
   }
   socket.on("error", error => logError("slack_socket", error));
   await socket.start();
+  const poll = () => { void approvals.poll().catch(e => logError("slack_approval_poll",e)); };
+  poll();
+  const timer = setInterval(poll,15_000).unref();
+  return () => clearInterval(timer);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void main(process.env).catch(error => {
+  void startBot(process.env).catch(error => {
     logError("slack_start", error);
     process.exitCode = 1;
   });

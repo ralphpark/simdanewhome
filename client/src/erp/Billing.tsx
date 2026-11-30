@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cloneElement, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 import type { ClientDetail, ErpClient, ErpStaff } from "@shared/erp-schema";
 import { approvalStateLabels, billStatuses, billStatusLabels, taxTypeLabels, taxTypes } from "@shared/erp-options";
-import { billAmounts, billIndustries, deadlineLabel, monthEnd, type Deadline, type TaxType } from "@shared/erp-billing";
+import { billAmounts, lineAmounts, singleLine, billIndustries, deadlineLabel, monthEnd, type Deadline, type TaxType } from "@shared/erp-billing";
 import type { BillingService } from "../../../server/erp/billing-service";
 import type { billDetail, listBills } from "../../../server/erp/bill-reads";
 import { Busy, Chatter, Breadcrumbs, Failure } from "./components";
@@ -253,11 +253,18 @@ export function BillForm({ bill, onDone }: { bill?: Detail; onDone?(): void }) {
     siteId: bill?.siteId ?? "",
     supplyMonth: initialMonth,
     writtenOn: bill ? (bill.writtenOn ?? "") : monthEnd(initialMonth),
-    itemName: bill?.itemName ?? "",
+
     industry: bill?.industry ?? "정기 식물관리",
     taxType: bill?.taxType ?? "",
-    supplyAmount: String(bill?.supplyAmount ?? ""),
+
   });
+  const [lines,setLines]=useState(()=> (bill?.lineItems ?? singleLine(bill?.itemName,bill?.supplyAmount) ??
+    [{name:bill?.itemName ?? "",supplyAmount:bill?.supplyAmount ?? null}]).map(line=>({
+      key:crypto.randomUUID(),name:line.name,amount:line.supplyAmount == null ? "" : String(line.supplyAmount)})));
+  function editLine(key:string,fields:{name?:string;amount?:string}) {
+    setDirty(true);
+    setLines(rows=>rows.map(row=>row.key===key?{...row,...fields}:row));
+  }
   const [base] = useState(() => bill && { expectedVersion: bill.contentVersion, expectedStatus: bill.status });
   const [key] = useState(() => crypto.randomUUID()),
     [dirty, setDirty] = useState(false);
@@ -275,9 +282,9 @@ export function BillForm({ bill, onDone }: { bill?: Detail; onDone?(): void }) {
         (!form.writtenOn || form.writtenOn === monthEnd(form.supplyMonth)) && { writtenOn: monthEnd(v) }),
     });
   }
-  const supply = form.supplyAmount ? Number(form.supplyAmount) : null,
-    type = (form.taxType || null) as TaxType | null;
-  const { tax, total } = billAmounts(supply, type);
+  const type=(form.taxType || null) as TaxType|null;
+  const lineItems=lines.map(row=>({name:row.name.trim(),supplyAmount:Number(row.amount)}));
+  const {supply,tax,total}=lineAmounts(lineItems,type);
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
@@ -285,8 +292,7 @@ export function BillForm({ bill, onDone }: { bill?: Detail; onDone?(): void }) {
         ...form,
         clientId: form.clientId || null,
         siteId: form.siteId || null,
-        itemName: form.itemName.trim() || null,
-        supplyAmount: supply,
+        lineItems,
         taxType: type,
         writtenOn: form.writtenOn || null,
         supplyMonth: form.supplyMonth ? form.supplyMonth + "-01" : null,
@@ -334,9 +340,6 @@ export function BillForm({ bill, onDone }: { bill?: Detail; onDone?(): void }) {
         <Field name="작성일">
           <input type="date" value={form.writtenOn} onChange={(e) => change("writtenOn", e.target.value)} />
         </Field>
-        <Field name="품목">
-          <input value={form.itemName} onChange={(e) => change("itemName", e.target.value)} />
-        </Field>
         <Field name="계산서 업종">
           <select value={form.industry} onChange={(e) => change("industry", e.target.value)}>
             {billIndustries.map((i) => (
@@ -354,17 +357,19 @@ export function BillForm({ bill, onDone }: { bill?: Detail; onDone?(): void }) {
             ))}
           </select>
         </Field>
-        <Field name="공급가액 (원)">
-          <input
-            type="number"
-            inputMode="numeric"
-            min="1"
-            step="1"
-            value={form.supplyAmount}
-            onChange={(e) => change("supplyAmount", e.target.value)}
-          />
-        </Field>
       </div>
+      <fieldset className="billing-lines">
+        <legend>품목</legend>
+        {lines.map((row,i)=><div className="billing-line" key={row.key}>
+          <Field name={`품목 ${i+1} 이름`}><input required maxLength={200} value={row.name} onChange={e=>editLine(row.key,{name:e.target.value})}/></Field>
+          <Field name={`품목 ${i+1} 공급가액 (원)`}><input required type="number" min="1" max={Number.MAX_SAFE_INTEGER} step="1" inputMode="numeric"
+            value={row.amount} onChange={e=>editLine(row.key,{amount:e.target.value})}/></Field>
+          <span>세액 {type==="TAX_FREE"?"해당 없음":money(billAmounts(Number(row.amount),type).tax)}</span>
+          <button type="button" aria-label={`품목 ${i+1} 삭제`} disabled={lines.length===1}
+            onClick={()=>{setDirty(true);setLines(rows=>rows.filter(l=>l.key!==row.key));}}>삭제</button>
+        </div>)}
+        <button type="button" disabled={lines.length>=16} onClick={()=>{setDirty(true);setLines(rows=>[...rows,{key:crypto.randomUUID(),name:"",amount:""}]);}}>품목 추가</button>
+      </fieldset>
       <p>과세·면세 구분은 세무사 확인 권장</p>
       <Amounts supply={supply} tax={tax} total={total} type={type} />
       {feedback}
@@ -423,7 +428,8 @@ function SnapshotView({ value }: { value: Snap }) {
         </dd>
         <dt>품목 / 유형</dt>
         <dd>
-          {v.items[0].name} · {taxLabel(v.taxType)}
+          {taxLabel(v.taxType)}
+          <ol>{v.items.map((line,i)=><li key={i}>{line.name} · 공급가액 {money(line.supplyCost)} · 세액 {v.taxType==="TAX_FREE"?"해당 없음":money(line.tax)}</li>)}</ol>
         </dd>
       </dl>
       <Amounts supply={value.supplyAmount} tax={value.taxAmount} total={value.totalAmount} type={v.taxType} />
@@ -599,9 +605,11 @@ export function BillPage({ id, me }: { id: string; me: ErpStaff }) {
               <dd>
                 <Due id={id} enabled={!!bill.writtenOn} />
               </dd>
+              {bill.memo && <><dt>청구 메모</dt><dd>{bill.memo}</dd></>}
               <dt>품목 / 유형</dt>
               <dd>
-                {bill.itemName ?? "미입력"} · {taxLabel(bill.taxType)}
+                {taxLabel(bill.taxType)}
+                {bill.lineItems?.length ? <ol>{bill.lineItems.map((line,i)=><li key={i}>{line.name} · 공급가액 {money(line.supplyAmount)} · 세액 {bill.taxType==="TAX_FREE"?"해당 없음":money(billAmounts(line.supplyAmount,bill.taxType).tax)}</li>)}</ol> : bill.itemName ?? "미입력"}
               </dd>
               <dt>업종</dt>
               <dd>{bill.industry ?? "미선택"}</dd>
@@ -715,7 +723,7 @@ export function ApprovalInbox() {
                   </span>
                   <span>
                     {money(r.total)}
-                    <small>{approvalStateLabels[r.state]}</small>
+                    <small>{approvalStateLabels[r.state]} · {r.delivery}</small>
                   </span>
                 </ErpLink>
               </li>

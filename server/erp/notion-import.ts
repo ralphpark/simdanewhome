@@ -4,7 +4,7 @@ import { z } from "zod";
 import { channelInput, clientInput, siteInput, type ChannelInput, type ClientInput, type SiteInput } from "../../shared/erp-validation";
 import type { ActivityChanges, ErpChannel, ErpClient, ErpSite } from "../../shared/erp-schema";
 import type { createNotionRequest } from "./notion-client";
-import { BILL, CUSTOMER, CUSTOMER_DATA_SOURCE_ID } from "./notion-schema";
+import { BILL, extraBillTypes, CUSTOMER, CUSTOMER_DATA_SOURCE_ID } from "./notion-schema";
 import { activityDiff } from "./store";
 
 const sourceUuid = z.string().uuid();
@@ -131,7 +131,7 @@ function readValue(input: unknown, key: string): unknown {
 export type ImportIssue = { entity: Entity | "bill"; sourceId: string; field: string; reason: string };
 function billMappingIssues(sourceId: string, properties: Record<string, unknown>): ImportIssue[] {
   const fields = Object.keys(properties);
-  const known: readonly string[] = Object.values(BILL);
+  const known: readonly string[] = [...Object.values(BILL), ...Object.keys(extraBillTypes)];
   const missing = known.filter(field => !fields.includes(field));
   const extra = fields.filter(field => !known.includes(field));
   const issues: ImportIssue[] = [...missing, ...extra].map(field => ({ entity: "bill", sourceId, field,
@@ -142,7 +142,7 @@ function billMappingIssues(sourceId: string, properties: Record<string, unknown>
     [BILL.error]: ["rich_text"], [BILL.key]: ["rich_text"], [BILL.reference]: ["rich_text"], [BILL.industry]: ["select"],
     [BILL.invoiced]: ["checkbox"], [BILL.number]: ["unique_id","number","formula","rich_text"],
   };
-  for (const [field, allowed] of Object.entries(types)) {
+  for (const [field, allowed] of Object.entries({ ...types, ...Object.fromEntries(Object.entries(extraBillTypes).map(([name, type]) => [name, [type]])) })) {
     if (!Object.hasOwn(properties, field)) continue;
     const type = z.object({ type: z.string() }).safeParse(properties[field]);
     if (!type.success || !allowed.includes(type.data.type)) issues.push({ entity: "bill", sourceId, field, reason: "원본 칸의 자료형을 확인해 주세요." });

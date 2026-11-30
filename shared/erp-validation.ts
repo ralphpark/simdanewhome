@@ -115,3 +115,8 @@ export const channelPatch = channelInput.partial();
 export type ClientInput = z.infer<typeof clientInput>;
 export type SiteInput = z.infer<typeof siteInput>;
 export type ChannelInput = z.infer<typeof channelInput>;
+
+export const billLinesInput = z.array(z.object({
+  name:z.string().trim().min(1,"품목명을 입력해 주세요.").max(200).pipe(safeNote),
+  supplyAmount:z.number().int().safe().positive("품목 공급가액은 1원 이상이어야 합니다."),
+}).strict()).min(1,"품목을 입력해 주세요.").max(16,"품목은 최대 16줄입니다.");
