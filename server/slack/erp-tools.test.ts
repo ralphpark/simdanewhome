@@ -118,7 +118,7 @@ test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 �
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture");
     return Response.json({ items: [{
       id, site: "예시몰", url: null, purpose: "쇼핑몰", platform: null, pg, paymentMethods: null,
-      fee: null, settlementCycle: null, settlementBank: "국민은행", settlementAccountAlias: "주거래",
+      fee: "이전 수수료 확인 //example.test", settlementCycle: null, settlementBank: "국민은행", settlementAccountAlias: "주거래",
       refundMethod: null, pgSupport: null, pgAdminUrl: null, siteAdminUrl: null, memo: "제외",
     }], hasMore: false });
   };
@@ -128,6 +128,10 @@ test("채널 조회는 허용된 정산 정보만 전달하고, ERP 설정이 �
   const content = JSON.parse(String(result.content));
   assert.equal(content.채널[0]["정산 계좌 별칭"], "주거래");
   assert.equal(content.채널[0]["정산 주기"], null);
+  assert.equal(content.채널[0]["수수료"], "가림");
+  const feeChange = prepareWrite("update_channel", { id, data: { fee: "2%" } }, targets);
+  assert.match(feeChange.summary, /가림 → 2%/);
+  assert.doesNotMatch(feeChange.summary, /example\.test/);
   assert.equal(content.추가결과, false);
   assert.doesNotMatch(String(result.content), /제외/);
   assert.deepEqual(content.채널[0].결제사, ["토스페이먼츠"]);
@@ -153,4 +157,15 @@ test("쓰기 도구는 결제사와 구분을 배열 선택지로 제공하고 �
     assert.equal(fields.memo.type, "string");
     assert.equal(fields.memo.description, "기존 메모에 덧붙일 내용");
   }
+});
+
+test("슬랙 청구 자유문자에도 비밀번호 문맥과 스킴 없는 링크의 전체 가림을 적용한다",async()=>{
+  const id="00000000-0000-4000-8000-000000000001";
+  const row={id,billNo:"ERP-1",contentVersion:1,itemName:"현관 1234",customerNames:["담당은 host.example/erp 참조"],
+    writtenOn:"2026-11-30",supplyAmount:1,taxAmount:0,totalAmount:1,taxType:"TAX_FREE",workflowStatus:"issued",status:"발행 완료",
+    lineItems:[{name:"키패드 5360",supplyAmount:1}],lastApprovalState:null,hasApprovalNumber:true};
+  const exec=createToolExecutor(user,async()=>Response.json({items:[row],hasMore:false}),{baseUrl:"https://erp.example",token:"fixture"});
+  const r=await exec({id:"read",name:"find_bills",input:{}});
+  const bill=JSON.parse(String(r.content)).청구[0];assert.equal(bill.품목,"가림");
+  assert.deepEqual(bill.거래처명,["가림"]);assert.deepEqual(bill.품목목록,[{name:"가림",supplyAmount:1}]);
 });

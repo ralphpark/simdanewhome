@@ -18,11 +18,14 @@ import express, {
 
 import { registerRoutes } from "./routes";
 import { registerTaxInvoiceRoutes } from "./erp/routes";
-import { db } from "./db";
+import { McpAccess } from "./erp/mcp/access";
+import { mcpRoutes, mcpError } from "./erp/mcp/routes";
+import { db, pool } from "./db";
 import { DrizzleErpStore } from "./erp/store";
 import { createErpRouter, workspaceError } from "./erp/workspace-routes";
 
-import { installBodyParsers, isErpPath } from "./body-parsers";
+import { apiLogger } from "./api-logging";
+import { installBodyParsers } from "./body-parsers";
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -41,41 +44,14 @@ registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.syn
 
 installBodyParsers(app);
 
-app.use((req, res, next) => {
-  // ERP responses can carry one-time passwords and financial/contact data.
-  if (isErpPath(req.path)) return next();
-  const start = Date.now();
-  const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      log(logLine);
-    }
-  });
-
-  next();
-});
+app.use(apiLogger(log));
 
 // 라우트와 에러 처리까지 붙인 앱. Vercel 함수(server/vercel.ts)와 로컬 서버가 같이 쓴다
 export async function setupApp(): Promise<Server> {
   const server = await registerRoutes(app);
+  const secret = process.env.SESSION_SECRET!;
+  app.use(mcpRoutes(new McpAccess(pool,secret),erpStore,secret));
+  app.use(["/api/mcp","/api/oauth","/api/erp/me/claude-connections"],mcpError);
   app.use("/api/erp", createErpRouter(erpStore));
   // Also handles malformed JSON rejected before the workspace router.
   app.use("/api/erp", workspaceError);

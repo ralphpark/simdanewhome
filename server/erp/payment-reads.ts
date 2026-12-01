@@ -106,7 +106,7 @@ export async function finance(tx: Reader, month: string, clientId?: string) {
     : [];
   return financeReport(list, active, people, (await config(tx)).startOn, await coverage(tx), month);
 }
-export async function deposits(tx: Reader, role: "owner" | "member", q: DepositQuery) {
+export async function deposits(tx: Reader, role: "owner" | "member", q: DepositQuery, offset = (q.page - 1) * q.limit) {
   if (q.direction === "out" && role !== "owner") {
     throw new ErpStoreError(403, "출금 내역은 대표만 조회할 수 있습니다.");
   }
@@ -149,12 +149,12 @@ export async function deposits(tx: Reader, role: "owner" | "member", q: DepositQ
       desc(bank.tradedOn),
       desc(bank.tradedTime),
       desc(bank.id),
-    ).limit(q.limit).offset((q.page - 1) * q.limit);
+    ).limit(q.limit).offset(offset);
   return {
     items,
     total: stats.total,
     count: stats.count,
-    hasMore: q.page * q.limit < stats.count,
+    hasMore: offset + q.limit < stats.count,
     lastTradedOn: await coverage(tx),
     hasStatement: !!(await tx.select({id:imports.id}).from(imports).where(and(
       q.from ? gte(imports.periodTo,q.from) : undefined, q.to ? lte(imports.periodFrom,q.to) : undefined

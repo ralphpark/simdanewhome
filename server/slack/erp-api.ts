@@ -34,6 +34,7 @@ export function createErpRequest(fetchImpl: typeof fetch = fetch, erp?: ErpConfi
       headers: {
         Authorization: "Bearer " + token,
         ...(erp?.team && { "X-ERP-Slack-Team-Id": erp.team }),
+        ...(["clients","clients/summary","channels"].includes(path) && { "X-ERP-Read-Version": "staff-v1" }),
         ...(user && { "X-ERP-Slack-User-Id": user }),
         ...(body && { "Content-Type": "application/json" }),
       },

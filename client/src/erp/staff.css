@@ -94,3 +94,10 @@
   .erp-staff-fields :is(input, select), .erp-password input { font-size: 16px; height: 44px; }
   .erp-staff-page .hover-elevate { min-height: 44px; }
 }
+
+.erp-claude { width: 100%; max-width: 44rem; box-sizing: border-box; padding: clamp(1rem, 4vw, 2rem); overflow-wrap: anywhere; }
+.erp-claude h2 { margin-top: 1.5rem; }
+.erp-claude input { display: block; width: 100%; max-width: 26rem; box-sizing: border-box; padding: .6rem; }
+.erp-claude ul { list-style: none; padding: 0; }
+.erp-claude li { padding: .75rem 0; border-bottom: 1px solid #d4d7d5; }
+.erp-claude button { min-height: 44px; text-decoration: underline; }

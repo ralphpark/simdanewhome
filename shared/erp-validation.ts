@@ -40,6 +40,29 @@ const memoText = z.string().max(5000, "5,000자까지 입력할 수 있습니다
 export const storedNote = withoutAccount(memoText)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
 export const safeNote = z.string().trim().pipe(storedNote);
+const domainName = new RegExp(String.raw`(?:[\p{L}\d](?:[\p{L}\d-]{0,62})\.)+(?:[\p{L}]{2,63}|xn--[a-z0-9-]{2,59})(?![\p{L}\d-])|(?:\d{1,3}\.){3}\d{1,3}`, "iu");
+const controlCharacters = new RegExp(String.raw`[\p{Cc}\p{Cf}]`, "gu");
+function filteredText(raw: string, keepSource: boolean) {
+  if (raw.length > 5000) return "가림";
+  const normalized = raw.normalize("NFKC").replace(/\s+/g, " ").replace(controlCharacters, "");
+  if (/비\s*밀\s*번\s*호|패스\s*(?:워드|코드)|pass\s*(?:word|wd|code)|pwd|비\s*번|현관|도어[락록]|출입\s*번호/i.test(normalized) ||
+      (/\d{4,}/.test(normalized) && /출입|잠금|키패드|열쇠|누르|눌러|공동문|해제|암호|pin|entry|keypad|unlock/i.test(normalized))) return "가림";
+  const value = normalized.replace(/[^\s<>()[\],;:"\\@]+@[^\s<>()[\],;:"\\@]+\.[^\s<>()[\],;:"\\@]+/g,"[이메일 가림]");
+  if (value.includes("@") || value.includes("//") || domainName.test(value) ||
+      /(?:https?|ftp|file|javascript|data):|www\.|<[^>]+>|\]\s*\(|승인번호|발행키|인증키|계좌번호|출금|예치금|잔액|잔고|\d(?:[ .-]*\d){8,}/i.test(value)) return "가림";
+  if (!safeNote.safeParse(value).success) return "가림";
+  if (keepSource) {
+    // Slack uses the original safe note for its append-only optimistic update.
+    return value === normalized && raw.replace(/[\n\r\t]/g, "").search(controlCharacters) === -1 ? raw : "가림";
+  }
+  return Array.from(value).slice(0, 200).join("");
+}
+export function publicText(raw: string) {
+  return filteredText(raw, false);
+}
+export function botNote(value: string | null) {
+  return value === null ? null : filteredText(value, true);
+}
 export const activityNoteInput = safeNote.refine(value => value.length > 0, "메모를 입력해 주세요.");
 const aliasText = z.string().trim().pipe(memoText).refine(value => !containsAccountNumber(value, "alias"), accountMessage)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");

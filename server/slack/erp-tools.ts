@@ -1,3 +1,4 @@
+import { billReadRow, customerName, jsonFields, statuses } from "../../shared/erp-tool-contracts";
 import { depositSource, type DepositSource } from "../../shared/erp-slack-bank";
 import { financeQuery } from "../../shared/erp-payments";
 import { invoiceToolProperties, prepareInvoiceInput, paymentNotice } from "./invoice-draft";
@@ -10,18 +11,11 @@ import { createErpRequest, checkedJson, ToolError, type ErpConfig } from "./erp-
 export { ToolError } from "./erp-api";
 import { billPreview, draftFields, summaryText } from "../../shared/erp-slack-billing";
 import { billIndustries } from "../../shared/erp-billing";
-import { billStatuses, billStatusLabels, taxTypes, taxTypeLabels, approvalStates, approvalStateLabels } from "../../shared/erp-options";
+import { billStatuses, billStatusLabels, taxTypes, taxTypeLabels, approvalStateLabels } from "../../shared/erp-options";
 
-import { activityNoteInput, channelPatch, clientInput, clientPatch, siteInput, sitePatch, storedNote } from "../../shared/erp-validation";
+import { publicText, activityNoteInput, channelPatch, clientInput, clientPatch, siteInput, sitePatch, storedNote } from "../../shared/erp-validation";
 import { channelWrites, clientWrites, type RecordWrite } from "./roles";
 
-const statuses = ["미요청", "발행 중", "발행 완료", "실패"] as const;
-function customerName(min: number) {
-  return z.string().trim().refine(value => {
-    const length = Array.from(value).length;
-    return length >= min && length <= 100;
-  });
-}
 const customersInput = z.object({ name: customerName(2) }).strict();
 const emptyInput = z.object({}).strict();
 const billsInput = z.object({
@@ -33,17 +27,17 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
-  {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:{type:"string",format:"date"},to:{type:"string",format:"date"}}}},
-  {name:"find_receivables",description:"공급월별 거래처 미수 조회",input_schema:{type:"object",additionalProperties:false,properties:{month:{type:"string",description:"YYYY-MM"},clientId:{type:"string",format:"uuid"}}}},
+  {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:jsonFields.from,to:jsonFields.to}}},
+  {name:"find_receivables",description:"공급월별 거래처 미수 조회",input_schema:{type:"object",additionalProperties:false,properties:{month:jsonFields.month,clientId:jsonFields.clientId}}},
   { name: "find_bills", description: "ERP 청구 조회. from/to는 작성일 양 끝을 포함한다. 거래처명 배열의 null은 이름을 확인하지 못한 관계다.",
     input_schema: { type: "object", additionalProperties: false, properties: {
-      status: { type: "string", enum: statuses }, workflowStatus:{type:"string",enum:billStatuses}, unissued:{type:"boolean"},
+      status: jsonFields.status, workflowStatus:jsonFields.workflowStatus, unissued:jsonFields.unissued,
       customer: { type: "string", minLength: 1, maxLength: 100, description: "거래처명의 일부" },
-      from: { type: "string", format: "date" }, to: { type: "string", format: "date" },
+      from: jsonFields.from, to: jsonFields.to,
       limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
     } } },
   { name: "find_customers", description: "ERP에서 거래처명 일부로 보관되지 않은 거래처를 최대 20곳 검색한다. 상태·구분·청구 방식·월 관리비·입금자명·사업자 정보·담당자·연락처·주소·메모와 현장별 방문 주기·사전 연락·주차·출입·관리 유의사항을 확인한다.",
-    input_schema: { type: "object", properties: { name: { type: "string", minLength: 2, maxLength: 100 } },
+    input_schema: { type: "object", properties: { name: jsonFields.name },
       required: ["name"], additionalProperties: false } },
   { name: "find_channels", description: "ERP에서 사이트별 용도·결제사·정산·환불 방법을 조회한다.",
     input_schema: { type: "object", properties: {}, additionalProperties: false } },
@@ -199,7 +193,8 @@ export function prepareWrite(name: RecordWrite, input: unknown, targets: TargetR
         if (isMultiSelect(key) && Array.isArray(old) && Array.isArray(value) && !("replaceSelections" in args && args.replaceSelections)) {
           body[key] = Array.from(new Set([...old, ...value]));
         }
-        lines.push(labels[entity][key] + " · " + displayValue(old) + " → " + displayValue(body[key]));
+        const previousValue = freeReadFields.has(key) && typeof old === "string" ? publicText(old) : old;
+        lines.push(labels[entity][key] + " · " + displayValue(previousValue) + " → " + displayValue(body[key]));
       } else {
         const display = key === "clientId" ? target("client", String(value)).name + " (" + value + ")" : displayValue(value);
         lines.push(labels[entity][key] + " · " + display);
@@ -221,6 +216,7 @@ const clientSummary = z.object({
   byCategory: z.record(z.enum(clientCategories), countValue), byVisitCycle: z.record(z.enum(visitCycles), countValue),
 });
 // Project only the fields the assistant may see, including when the API adds new fields.
+const freeReadFields = new Set(["name","site","payerNames","memo","careNotes","accessNotes","preContact","fee","refundMethod","paymentMethods","settlementCycle"]);
 function textFields(item: Record<string, unknown>, labels: Record<string, string>) {
   return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = item[key];
@@ -228,14 +224,14 @@ function textFields(item: Record<string, unknown>, labels: Record<string, string
     if (key === "businessNumber" && typeof value === "string") {
       return [label, value.replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3")];
     }
-    return [label, value];
+    return [label, freeReadFields.has(key) && typeof value === "string" ? publicText(value) : value];
   }));
 }
 function targetNumber(entity: Entity, item: Record<string, unknown>, targets: TargetRecords, parent?: string) {
   if (typeof item.id !== "string" || !uuid.safeParse(item.id).success) return {};
-  const name = String(entity === "channel" ? item.site : item.name);
+  const name = publicText(String(entity === "channel" ? item.site : item.name));
   const fields = Object.fromEntries(Object.entries(item).filter(([key]) => Object.hasOwn(labels[entity], key)));
-  targets.set(entity + "/" + item.id, { name: parent ? parent + " / " + name : name, fields });
+  targets.set(entity + "/" + item.id, { name: parent ? publicText(parent) + " / " + name : name, fields });
   return { 번호: item.id };
 }
 function customerRow(item: Record<string, unknown>, targets: TargetRecords) {
@@ -244,13 +240,6 @@ function customerRow(item: Record<string, unknown>, targets: TargetRecords) {
     현장: sites.map(site => ({ ...textFields(site, siteLabels), ...targetNumber("site", site, targets, String(item.name)) })) };
 }
 
-const billReadRow = z.object({
-  id:uuid, contentVersion:z.number().int().positive(), billNo:z.string().nullable(), customerNames:z.array(z.string().nullable()).nullable(),
-  itemName:z.string().nullable(), supplyAmount:z.number().nullable(), writtenOn:z.string().nullable(), taxType:z.enum(taxTypes).nullable(),
-  taxAmount:z.number().nullable(), totalAmount:z.number().nullable(), status:z.string(), workflowStatus:z.enum(billStatuses),
-  lineItems:z.array(z.object({name:z.string(),supplyAmount:z.number()})).nullish(),
-  hasApprovalNumber:z.boolean(), lastApprovalState:z.enum(approvalStates).nullable(),
-});
 export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConfig) {
   const request = createErpRequest(fetchImpl, erp);
   return {
@@ -389,7 +378,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       return { "전체 거래처 수": total, 상태별: byStatus, 구분별: byCategory, "방문 주기별": byVisitCycle };
     }
     const { items, hasMore } = erpList.parse(payload);
-    if (financeOnly && entity==="clients") return {거래처:items.map(item=>({번호:uuid.parse(item.id),거래처명:z.string().parse(item.name)})),추가결과:hasMore};
+    if (financeOnly && entity==="clients") return {거래처:items.map(item=>({번호:uuid.parse(item.id),거래처명:publicText(z.string().parse(item.name))})),추가결과:hasMore};
     const found: TargetRecords = new Map();
     const rows = entity === "clients" ? { 거래처: items.map(item => customerRow(item, found)) } : { 채널: items.map(item => {
       const pg = selectionValues(z.union([z.array(z.string()), z.string(), z.null()]).parse(item.pg));
@@ -407,8 +396,8 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
     const {items,hasMore} = z.object({items:z.array(billReadRow),hasMore:z.boolean()}).parse(await response.json());
     return {청구:items.map(r=>{
       targets?.set("bill/"+r.id,{name:r.billNo ?? "번호 미상",fields:{contentVersion:r.contentVersion,workflowStatus:r.workflowStatus}});
-      return {번호:r.id,"청구 번호":r.billNo,거래처명:r.customerNames,품목:r.itemName,공급가액:r.supplyAmount,
-        품목목록:r.lineItems??null,작성일:r.writtenOn,과세유형:r.taxType && taxTypeLabels[r.taxType],세액:r.taxAmount,합계:r.totalAmount,
+      return {번호:r.id,"청구 번호":r.billNo,거래처명:r.customerNames?.map(name => name === null ? null : publicText(name))??null,품목:r.itemName === null ? null : publicText(r.itemName),공급가액:r.supplyAmount,
+        품목목록:r.lineItems?.map(i=>({...i,name:publicText(i.name)}))??null,작성일:r.writtenOn,과세유형:r.taxType && taxTypeLabels[r.taxType],세액:r.taxAmount,합계:r.totalAmount,
         "발행 상태":r.status,"업무 상태":billStatusLabels[r.workflowStatus],"최근 결재":r.lastApprovalState && approvalStateLabels[r.lastApprovalState],
         "승인번호 있음":r.hasApprovalNumber};
     }),추가결과:hasMore};
@@ -431,7 +420,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
                 id: uuid,
                 tradedOn: z.string(),
                 tradedTime: z.string().nullable(),
-                partyLabel: z.string().nullable(),
+                partyLabel: z.string().transform(publicText).nullable(),
                 amount: countValue,
                 bankVersion: countValue,
                 remaining: countValue,
@@ -485,7 +474,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
             total: countValue.nullable(),
             startOn: z.string().nullable(),
             lastTradedOn: z.string().nullable(),
-            clients: z.array(z.object({ id: uuid, name: z.string(), total: countValue, count: countValue })),
+            clients: z.array(z.object({ id: uuid, name: z.string().transform(publicText), total: countValue, count: countValue })),
             hasMore: z.boolean(),
             unknown: countValue,
           }).parse(await checkedJson(await erpRequest("receivables", "GET", undefined, parsed.args, user)));

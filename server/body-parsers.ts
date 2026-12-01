@@ -1,12 +1,14 @@
 import express, { type Express } from "express";
 
 export const isErpPath = (path: string) => /^\/api\/erp(?:\/|$)/i.test(path);
+export const isMcpPath = (path:string) => /^\/api\/(?:mcp|oauth)(?:[/?]|$)/i.test(path);
 declare module "http" {
   interface IncomingMessage {
     rawBody: unknown;
   }
 }
 export function installBodyParsers(app: Express) {
+  app.use(["/api/mcp","/api/oauth"], express.json({limit:"32kb"}), express.urlencoded({extended:false,limit:"32kb",parameterLimit:20}));
   app.post(
     /^\/api\/erp\/(?:bot\/)?bank(?:\/|$)/i,
     (req, res, next) => {
@@ -19,7 +21,7 @@ export function installBodyParsers(app: Express) {
     express.json({
       limit: "50mb",
       verify: (req, _res, buf) => {
-        if (!isErpPath(req.url ?? "")) req.rawBody = buf;
+        if (!isErpPath(req.url ?? "") && !isMcpPath(req.url ?? "")) req.rawBody = buf;
       },
     })
   );

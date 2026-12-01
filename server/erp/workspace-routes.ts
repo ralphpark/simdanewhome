@@ -1,3 +1,4 @@
+import { toolReads } from "./tool-reads";
 import { depositSource, slackBankPreview } from "../../shared/erp-slack-bank";
 import { paypleWebRoutes, paypleBotRoutes } from "./payple-routes";
 import {allocationInput,releaseInput,classifyInput,historyInput,settingsInput,depositQuery,financeQuery} from "../../shared/erp-payments";
@@ -5,7 +6,7 @@ import { bankFilters, bankInput, bankReviewChoices } from "../../shared/erp-bank
 import { draftPreviewInput, interactionInput } from "../../shared/erp-slack-billing";
 import { deliveryInput, snapshotSummary } from "./slack-billing";
 import { createBillInput, patchBillInput, requestInput, decisionInput, actionInput, reviewInput } from "./billing-domain";
-import { isIP } from "node:net";
+import { loginIp } from "./auth";
 import { randomBytes } from "node:crypto";
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler } from "express";
 import { z } from "zod";
@@ -91,16 +92,7 @@ export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
 };
 
 // IPv6 compression and IPv4-mapped forms must not create extra rate-limit buckets.
-export function loginIp(value: string | undefined) {
-  if (!value || !isIP(value)) return null;
-  if (isIP(value) === 4) return value;
-  const canonical = new URL("http://[" + value.split("%")[0] + "]").hostname.slice(1, -1);
-  const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(canonical);
-  if (!mapped) return canonical;
-  const high = parseInt(mapped[1], 16);
-  const low = parseInt(mapped[2], 16);
-  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
-}
+export { loginIp } from "./auth";
 
 function rotateSession(req: Request) {
   return new Promise<void>((resolve, reject) => req.session.regenerate(err => err ? reject(err) : resolve()));
@@ -111,6 +103,7 @@ function saveSession(req: Request) {
 
 export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; ERP_SLACK_TEAM_ID?:string } = { ERP_BOT_TOKEN: process.env.ERP_BOT_TOKEN, ERP_SLACK_TEAM_ID:process.env.ERP_SLACK_TEAM_ID }) {
   const router = Router();
+  const reads = toolReads(store);
   router.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.is("application/json")) {
@@ -178,18 +171,18 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   router.post("/bot/deposits",handle(async(req,res)=>{
     bankTeam(req);
     const staff=await readStaff(req);
-    res.json(await store.payments.deposits(staff.role,depositQuery.parse(req.body)));
+    res.json(await reads.deposits(staff.role,depositQuery.parse(req.body)));
   }));
   router.get("/bot/receivables",handle(async(req,res)=>{
     bankTeam(req);
     await readStaff(req);
     const {month,clientId}=financeQuery.parse(req.query);
-    const {bills,clients,...summary}=await store.payments.finance(month,clientId);
+    const {bills,clients,...summary}=await reads.finance(month,clientId);
     res.json({...summary,clients:clients.slice(0,20),hasMore:clients.length>20});
   }));
   router.get("/bot/bills", handle(async (req, res) => {
     const staff = await readStaff(req);
-    res.json(await store.botBills(botBillsQuery.parse(req.query),staff.id));
+    res.json(await reads.bills(botBillsQuery.parse(req.query),staff.id));
   }));
   router.get("/bot/billing/customer", handle(async (req,res) => {
     await readStaff(req);
@@ -253,10 +246,17 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   }
   router.get("/bot/clients", handle(async (req, res) => {
     const { q } = z.object({ q: z.string().trim().min(2).max(100) }).strict().parse(req.query);
-    res.json(await store.botClients(q));
+    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
+    res.json(await reads.customers(q));
   }));
-  router.get("/bot/channels", handle(async (_req, res) => res.json(await store.botChannels())));
-  router.get("/bot/clients/summary", handle(async (_req, res) => res.json(await store.botClientSummary())));
+  router.get("/bot/channels", handle(async (req, res) => {
+    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
+    res.json(await reads.channels());
+  }));
+  router.get("/bot/clients/summary", handle(async (req, res) => {
+    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
+    res.json(await store.botClientSummary());
+  }));
   router.get("/bot/staff/by-slack/:slackUserId", handle(async (req, res) => {
     const user = slackUserId.safeParse(req.params.slackUserId);
     const staff = user.success && await store.linkedStaff(user.data);
@@ -272,7 +272,10 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     const staff = await store.authenticate(login, password, ip);
     if (!staff) throw new ErpStoreError(401, "로그인 정보를 확인해 주세요. 5회 실패 시 15분간 잠깁니다.");
     const isAdmin = req.session.isAdmin;
+    const pending = Object.entries(req.session.mcpConsents ?? {}).filter(([,e])=>
+      e.until>Date.now() && (!e.staffId || e.staffId===staff.id));
     await rotateSession(req);
+    if(pending.length) req.session.mcpConsents=Object.fromEntries(pending);
     if (isAdmin) req.session.isAdmin = true;
     req.session.erpStaffId = staff.id;
     req.session.erpAt = Date.now();

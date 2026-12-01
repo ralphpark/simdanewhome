@@ -31,6 +31,7 @@ fs.writeFileSync(
   JSON.stringify({
     version: 3,
     routes: [
+      { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
       { src: "^/(api/.*|sitemap\\.xml)$", dest: "/api" },
       { handle: "filesystem" },
       { src: "/.*", dest: "/index.html" },

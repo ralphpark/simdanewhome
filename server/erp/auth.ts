@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { Request, RequestHandler } from "express";
@@ -93,4 +94,15 @@ export function regenerateForAdminLogin(req: Request, done: (error?: unknown) =>
     req.session.isAdmin = true;
     done();
   });
+}
+
+export function loginIp(value: string | undefined) {
+  if (!value || !isIP(value)) return null;
+  if (isIP(value) === 4) return value;
+  const canonical = new URL("http://[" + value.split("%")[0] + "]").hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(canonical);
+  if (!mapped) return canonical;
+  const high = parseInt(mapped[1], 16);
+  const low = parseInt(mapped[2], 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
 }

@@ -1,3 +1,4 @@
+import { ClaudeConnections, OAuthReturn } from "./ClaudeConnections";
 import { PayplePage } from "./Payple";
 import { ReceivablesPage } from "./Payments";
 import { BankPage } from "./Bank";
@@ -90,6 +91,8 @@ function Workspace({ current, logout, error, expired, onVerified }: {
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>
       <Route path="/erp/channels"><ErpList key="channels" kind="channels" /></Route>
       {(["clients", "channels", "sites"] as const).map(kind => <Route key={kind} path={`/erp/${kind}/:id` as const}>{params => <RecordPage key={location} id={params.id} kind={kind} />}</Route>)}
+      <Route path="/erp/oauth/:flow">{p=><OAuthReturn flow={p.flow}/>}</Route>
+      <Route path="/erp/settings/claude"><ClaudeConnections key={me.id+me.role} role={me.role}/></Route>
       <Route path="/erp/settings/staff/:id?">{params => me.role === "owner" ? <StaffPages id={params.id} selfId={me.id} /> : <Failure error={new ErpError(403, "직원 관리는 대표만 열 수 있습니다.")} />}</Route>
       <Route path="/erp/me"><MyProfile me={me} /></Route>
       <Route><div className="erp-empty panel"><Boxes /><h1>페이지를 찾을 수 없습니다</h1><ErpLink href="/erp">업무 공간으로</ErpLink></div></Route>

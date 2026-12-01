@@ -10,6 +10,7 @@ import type { ErpStaff } from "@shared/erp-schema";
 import { AppIcon, appIcons, type AppKey } from "./AppIcon";
 import { ErpLink, go } from "./navigation";
 
+const claudePath = "/erp/settings/claude";
 const staffPath = "/erp/settings/staff";
 const company = "주식회사 에스아이엠지오";
 const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }[] = [
@@ -64,14 +65,14 @@ export function Launcher({ me }: { me: ErpStaff }) {
       </form>
       <nav className="erp-app-grid" aria-label="앱">{visible.map(({ key, path, stage, mobileLabel }) => {
         const name = appIcons[key].label;
-        const reason = key === "settings" && me.role !== "owner" ? "대표 전용" : stage ? stage + " 예정" : "";
+        const reason = stage ? stage + " 예정" : "";
         const content = <>
           <AppIcon app={key} size={72} dim={Boolean(reason)} />
           {mobileLabel ? <><span className="erp-long-label">{name}</span><span className="erp-short-label">{mobileLabel}</span></> : <span>{name}</span>}
           {reason && <small>{reason}</small>}
         </>;
         return path && !reason
-          ? <ErpLink key={key} href={path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
+          ? <ErpLink key={key} href={key==="settings" && me.role!=="owner" ? claudePath : path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
       {!search && <TodayFinance/>}
@@ -85,7 +86,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
 type MenuItem = { label: string; path?: string; selected?: boolean; hint?: string };
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
-  const settings = { label: "설정", path: owner ? staffPath : undefined, hint: owner ? undefined : "대표 전용" };
+  const settings = { label: "설정", path: owner ? staffPath : claudePath };
   if (location.startsWith("/erp/receivables")) return {app:"receivables",name:"미수금",items:[{label:"공급월별 미수",path:"/erp/receivables",selected:true}]};
   if (location.startsWith("/erp/bank")) return { app: "bank", name: appIcons.bank.label, items: [
     { label: "은행 원장", path: "/erp/bank", selected: location === "/erp/bank" },
@@ -103,7 +104,8 @@ function appMenu(location: string, owner: boolean): { app: AppKey; name: string;
   if (location.startsWith("/erp/settings") || location === "/erp/me") {
     const profile = location === "/erp/me";
     return { app: "settings", name: profile ? "내 정보" : "설정", items: [
-      ...(owner ? [{ label: "직원 관리", path: staffPath, selected: !profile }] : []),
+      ...(owner ? [{ label: "직원 관리", path: staffPath, selected: location.startsWith(staffPath) }] : []),
+      { label: "Claude 연결", path: claudePath, selected: location===claudePath },
       { label: "내 정보", path: "/erp/me", selected: profile },
     ] };
   }

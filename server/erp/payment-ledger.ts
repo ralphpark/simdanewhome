@@ -104,8 +104,19 @@ export class PaymentService {
   finance(month = kstMonth(), clientId?: string) {
     return snapshotRead(this.db, (tx) => finance(tx, month, clientId));
   }
-  deposits(role: "owner" | "member", query: DepositQuery) {
-    return snapshotRead(this.db, (tx) => deposits(tx, role, query));
+  deposits(role: "owner" | "member", query: DepositQuery, offset?: number) {
+    return snapshotRead(this.db, (tx) => deposits(tx, role, query, offset));
+  }
+  today(dayKst: string) {
+    return snapshotRead(this.db, async tx => {
+      const query: DepositQuery = {from:dayKst,to:dayKst,limit:1,page:1,direction:"in",includeBalance:false};
+      const all = await deposits(tx, "member", query);
+      const review = await deposits(tx, "member", {...query,state:"확인 필요"});
+      const {month,total,included,historical,unknown} = await finance(tx,dayKst.slice(0,7));
+      return {dayKst,month,hasStatement:all.hasStatement,lastTradedOn:all.lastTradedOn,
+        depositCount:all.hasStatement ? all.count : null, depositTotal:all.hasStatement ? all.total : null,
+        needsCheckDepositCount:all.hasStatement ? review.count : null, receivableTotal:total,included,historical,unknown};
+    });
   }
   detail(id: string, role: "owner" | "member", search: string) {
     return snapshotRead(this.db, (tx) => matchDetail(tx, id, role, search));

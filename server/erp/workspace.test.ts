@@ -11,7 +11,7 @@ import session from "express-session";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableColumns } from "drizzle-orm";
-import { erpActivity, erpChannels, erpBankReviews,erpBills,erpBillBankMatches,erpClients,erpPaymentSettings } from "../../shared/erp-schema";
+import { erpStaff, erpActivity, erpChannels, erpBankReviews,erpBills,erpBillBankMatches,erpClients,erpPaymentSettings } from "../../shared/erp-schema";
 import * as appSchema from "../../shared/schema";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { hashPassword, verifyPassword, failedLoginState, temporarilyLocked, matchesBotToken, regenerateForAdminLogin } from "./auth";
@@ -270,7 +270,7 @@ test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용�
   assert.equal(first.body.hasMore, false);
   assert.equal(first.body.items.length, 20);
   assert.deepEqual(first.body.items[0], { id: "1", ...client, memo: "가림", sites: [
-    { ...site, accessNotes: "가림", careNotes: "가림" }, { ...site, name: "별관", accessNotes: "후문 주차", careNotes: "가림" },
+    { ...site, preContact: "가림", accessNotes: "가림", careNotes: "가림" }, { ...site, name: "별관", preContact: "가림", accessNotes: "후문 주차", careNotes: "가림" },
   ] });
   assert.deepEqual(first.body.items[1].sites, []);
   rows.push(row(21, noSite));
@@ -1031,5 +1031,37 @@ test("페이플 운영·테스트 잔액·조회·꺼내기·설정은 직원 40
   for(const path of ["/bot/payple/claim","/bot/payple/snapshots"]) {
     assert.equal((await request(router,{path,method:"POST"})).status,401);
     assert.equal((await request(router,{path,method:"POST",header:"Bearer fixture",body:{merchant:"unknown",environment:"live"}})).status,400);
+  }
+});
+
+test("내 비밀번호 변경과 대표 초기화는 직원 변경·MCP 폐기를 같이 커밋하고 폐기 실패 시 롤백한다", async () => {
+  const admin = { ...owner, id: "00000000-0000-4000-8000-000000000333" };
+  for (const reset of [false, true]) {
+    for (const failure of [false, true]) {
+      const full: Record<string, unknown> = { ...member, passwordHash: "fixture", active: true };
+      const { store, calls } = recordingStore(sql => {
+        if (sql.startsWith("UPDATE erp_mcp_connections")) {
+          if (failure) throw Error("revoke");
+          return [];
+        }
+        if (sql.startsWith("select") && sql.includes('from "erp_staff"') && sql.endsWith("for update")) {
+          if (reset) return [[admin.id, admin.name, admin.role, admin.login, true, null, null]];
+          return [Object.keys(getTableColumns(erpStaff)).map(key => full[key] ?? null)];
+        }
+        if (sql.includes('update "erp_staff"') && sql.includes("returning")) {
+          return [[member.id, member.name, member.role, member.login, true, null, null]];
+        }
+        return [];
+      }, async () => true);
+      const run = () => reset ? store.resetPassword(member.id, "changed", admin.id)
+        : store.changePassword(member.id, "fixture", "changed", "session");
+      if (failure) await assert.rejects(run(), /revoke/);
+      else await run();
+      const update = calls.findIndex(c => c.sql.startsWith('update "erp_staff"'));
+      const revoke = calls.findIndex(c => c.sql.startsWith("UPDATE erp_mcp_connections"));
+      assert.ok(update >= 0 && revoke > update);
+      assert.deepEqual(calls[revoke].params, [member.id]);
+      assert.equal(calls.at(-1)?.sql, failure ? "rollback" : "commit");
+    }
   }
 });

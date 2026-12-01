@@ -105,7 +105,7 @@ export async function billDetail(db: typeof appDb, id: string) {
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export async function botBills(db: typeof appDb, q: z.infer<typeof botBillsQuery>) {
+export async function botBills(db: typeof appDb, q: z.infer<typeof botBillsQuery>, offset = 0) {
   const rows = await db.select({
     billNo: b.billNo, customerNames: names, itemName: b.itemName, supplyAmount: b.supplyAmount,
     writtenOn: b.writtenOn, taxType: b.taxType, taxAmount: b.taxAmount, totalAmount: b.totalAmount, workflowStatus: b.status,
@@ -117,6 +117,6 @@ export async function botBills(db: typeof appDb, q: z.infer<typeof botBillsQuery
     q.workflowStatus && eq(b.status, q.workflowStatus), q.status && inArray(b.status, issueStates[q.status]),
     q.unissued === "true" ? and(inArray(b.status, ["draft", "requested", "approved", "failed"]), notExists(db.select({ one: sql`1` })
       .from(attempts).where(and(eq(attempts.billId, b.id), inArray(attempts.state, ["pending", "review"]))))) : undefined,
-  )).orderBy(newest, asc(b.id)).limit(q.limit + 1);
+  )).orderBy(newest, asc(b.id)).limit(q.limit + 1).offset(offset);
   return { items: rows.slice(0, q.limit).map(checkedAmounts).map(row => ({ ...row, status: issueLabel(row.workflowStatus) })), hasMore: rows.length > q.limit };
 }

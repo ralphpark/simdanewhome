@@ -14,7 +14,7 @@ import type { db as appDb } from "../db";
 import { erpBankImports, erpBills, erpActivity, erpChannels, erpClients, erpSites, erpStaff } from "../../shared/erp-schema";
 import type { ActivityChanges, ActivityEntry, BotChannel, BotClient, BotClientSummary, BotList, ClientDetail, ErpChannel, ErpClient, ErpSite, ErpStaff, StaffOption } from "../../shared/erp-schema";
 import { channelPurposes, clientCategories, clientStatuses, paymentProviders, visitCycles } from "../../shared/erp-options";
-import { containsAccountInField, containsPasswordAssignment, safeNote } from "../../shared/erp-validation";
+import { containsAccountInField, containsPasswordAssignment, botNote } from "../../shared/erp-validation";
 import { failedLoginState, temporarilyLocked, verifyPassword } from "./auth";
 
 const commonQuery = z.object({
@@ -48,7 +48,9 @@ type Entity = Exclude<ActivityEntry["entity"], "approval" | "bank_import" | "ban
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
+type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T>;
   payple: PaypleBalance;
   withdrawals: PaypleWithdrawals;
   payments: PaymentService;
@@ -56,7 +58,7 @@ export interface ErpStore {
   billing: BillingService;
   listBills(query: Parameters<typeof listBills>[1]): ReturnType<typeof listBills>;
   billDetail(id: string): Promise<NonNullable<Awaited<ReturnType<typeof billDetail>>>>;
-  botBills(query: Parameters<typeof botBills>[1], staffId?: string): ReturnType<typeof botBills>;
+  botBills(query: Parameters<typeof botBills>[1], staffId?: string, offset?: number): ReturnType<typeof botBills>;
   linkedStaff(slackUserId: string): Promise<ErpStaff | undefined>;
   getStaff(id: string): Promise<ErpStaff | undefined>;
   authenticate(login: string, password: string, ip: string | null): Promise<ErpStaff | undefined>;
@@ -75,9 +77,10 @@ export interface ErpStore {
   archiveRecord(entity: BusinessEntity, id: string, archived: boolean, actor: WriteActor): Promise<ErpRecord>;
   activity(entity: Entity | "bank_import", id: string): Promise<ActivityEntry[]>;
   note(entity: Exclude<Entity, "auth">, id: string, note: string, actor: WriteActor): Promise<void>;
-  botClients(q: string): Promise<BotList<BotClient>>;
+  botSites(name: string | undefined, clientId: string | undefined, page: ReadPage): ReturnType<DrizzleErpStore["botSites"]>;
+  botClients(q: string, page?: ReadPage): Promise<BotList<BotClient>>;
   botClientSummary(): Promise<BotClientSummary>;
-  botChannels(): Promise<BotList<BotChannel>>;
+  botChannels(page?: ReadPage, site?: string): Promise<BotList<BotChannel>>;
 }
 
 function requireRow<T>(row: T | undefined): T {
@@ -98,9 +101,6 @@ const botSite = {
   accessNotes: erpSites.accessNotes, careNotes: erpSites.careNotes, contactPerson: erpSites.contactPerson, phone: erpSites.phone,
 };
 const activeClientSite = and(eq(erpSites.clientId, erpClients.id), isNull(erpSites.archivedAt));
-function botNote(value: string | null) {
-  return value === null || safeNote.safeParse(value).success ? value : "가림";
-}
 function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
   return Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
 }
@@ -178,8 +178,9 @@ async function audit(tx: Tx, entity: Entity, entityId: string | null, action: Ac
   const note = viaSlack ? ["via: slack", extra.note].filter(Boolean).join("\n") : extra.note;
   await tx.insert(erpActivity).values({ entity, entityId, action, staffId, ...extra, note, createdAt: sql`clock_timestamp()` });
 }
-// A reset or deactivation removes only the ERP identity from the shared sessions table.
+// Preserve the homepage identity while revoking the employee’s ERP and Claude sessions.
 async function revokeSessions(tx: Tx, id: string, keep?: string) {
+  await tx.execute(sql`UPDATE erp_mcp_connections SET revoked_at=now() WHERE staff_id=${id} AND revoked_at IS NULL`);
   await tx.update(sessions).set({ sess: sql`(${sessions.sess}::jsonb - 'erpStaffId' - 'erpAt')` })
     .where(and(sql`${sessions.sess}->>'erpStaffId' = ${id}`, keep ? ne(sessions.sid, keep) : undefined));
 }
@@ -205,10 +206,18 @@ export class DrizzleErpStore implements ErpStore {
     this.bank = new BankStore(db);
     this.billing = new BillingService(db);
   }
+  withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T> {
+    return this.db.transaction(async tx=>{
+      await tx.execute(sql`set local statement_timeout = '8s'`);
+      // Existing payment/Payple transaction calls become savepoints inside this read-only snapshot.
+      const scoped = Object.assign(tx, {$client:this.db.$client});
+      return read(new DrizzleErpStore(scoped));
+    },{accessMode:"read only",isolationLevel:"repeatable read"});
+  }
   listBills(query: Parameters<typeof listBills>[1]) { return listBills(this.db,query); }
   async billDetail(id: string) { return requireRow(await billDetail(this.db,id)); }
-  botBills(query: Parameters<typeof botBills>[1], staffId?: string) {
-    return botBills(this.db,query).then(async result => {
+  botBills(query: Parameters<typeof botBills>[1], staffId?: string, offset = 0) {
+    return botBills(this.db,query,offset).then(async result => {
       if (staffId) await this.db.insert(erpActivity).values({entity:"bill",action:"read",staffId,note:"find_bills · " + result.items.length + "건"});
       return result;
     });
@@ -406,18 +415,27 @@ export class DrizzleErpStore implements ErpStore {
       await audit(tx, entity, id, "note", actor, { note });
     });
   }
-  async botClients(q: string) {
+  async botSites(name: string | undefined, clientId: string | undefined, page: ReadPage) {
+    const rows = await this.db.select({ id: erpSites.id, clientId: erpClients.id, clientName: erpClients.name,
+      name: erpSites.name, visitCycle: erpSites.visitCycle, preContact: erpSites.preContact, careNotes: erpSites.careNotes
+    }).from(erpSites).innerJoin(erpClients, activeClientSite).where(and(isNull(erpClients.archivedAt),
+      name ? ilike(erpSites.name, pattern(name)) : undefined, clientId ? eq(erpClients.id, clientId) : undefined))
+      .orderBy(asc(erpSites.name), asc(erpSites.id)).limit(page.limit + 1).offset(page.offset);
+    return { items: rows.slice(0,page.limit), hasMore: rows.length > page.limit };
+  }
+  async botClients(q: string, page?: ReadPage) {
+    const limit = page?.limit ?? 20;
     const orderedClients = [asc(erpClients.name), asc(erpClients.id)];
     const matched = this.db.select({ id: erpClients.id }).from(erpClients)
-      .where(and(isNull(erpClients.archivedAt), ilike(erpClients.name, pattern(q)))).orderBy(...orderedClients).limit(21);
+      .where(and(isNull(erpClients.archivedAt), ilike(erpClients.name, pattern(q)))).orderBy(...orderedClients).limit(limit + 1).offset(page?.offset ?? 0);
     const rows = await this.db.select({ id: erpClients.id, ...botClient, site: botSite }).from(erpClients)
-      .leftJoin(erpStaff, eq(erpStaff.id, erpClients.ownerStaffId)).leftJoin(erpSites, activeClientSite)
+      .leftJoin(erpStaff, eq(erpStaff.id, erpClients.ownerStaffId)).leftJoin(erpSites, page ? sql`false` : activeClientSite)
       .where(inArray(erpClients.id, matched)).orderBy(...orderedClients, asc(erpSites.name), asc(erpSites.id));
     const clients = new Map<string, BotClient>();
     for (const { id, site, ...fields } of rows) {
       let client = clients.get(id);
       if (!client) {
-        if (clients.size === 20) return { items: Array.from(clients.values()), hasMore: true };
+        if (clients.size === limit) return { items: Array.from(clients.values()), hasMore: true };
         client = { id, ...fields, memo: botNote(fields.memo), sites: [] };
         clients.set(id, client);
       }
@@ -441,8 +459,11 @@ export class DrizzleErpStore implements ErpStore {
     }
     return summary;
   }
-  async botChannels() {
-    const items = await this.db.select(botChannel).from(erpChannels).where(isNull(erpChannels.archivedAt)).orderBy(asc(erpChannels.site), asc(erpChannels.id));
-    return { items: items.map(item => ({ ...item, memo: botNote(item.memo) })), hasMore: false };
+  async botChannels(page?: ReadPage, site?: string) {
+    const query = this.db.select(botChannel).from(erpChannels).where(and(isNull(erpChannels.archivedAt),
+      site ? ilike(erpChannels.site,pattern(site)) : undefined)).orderBy(asc(erpChannels.site), asc(erpChannels.id));
+    const rows = await (page ? query.limit(page.limit + 1).offset(page.offset) : query);
+    const items = page ? rows.slice(0, page.limit) : rows;
+    return { items: items.map(item => ({ ...item, memo: botNote(item.memo) })), hasMore: rows.length > items.length };
   }
 }
