@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { botNote, publicText } from "../../../shared/erp-validation";
+import { botNote, publicLabel, publicText } from "../../../shared/erp-validation";
 import { readTool } from "../tool-reads";
 import type { ErpStore } from "../store";
 import { type Authority, supported } from "./oauth";
@@ -20,7 +20,9 @@ const date = new Date("2026-06-30T15:00:00Z"), day = "2026-07-01";
 const sensitive = {
   businessNumber: "PRIVATE",
   invoiceEmail: "PRIVATE",
-  settlementBank: "PRIVATE",
+  settlementAccountNumber: "PRIVATE",
+  pgAdminUrl: "PRIVATE",
+  siteAdminUrl: "PRIVATE",
   memo: "PRIVATE",
   balanceAfter: 88888,
   ntsTransactionId: "PRIVATE",
@@ -35,7 +37,7 @@ function data(result: Awaited<ReturnType<typeof run>>) {
   assert.deepEqual(body, JSON.parse(result.content[0].text));
   assert.doesNotMatch(
     result.content[0].text,
-    /PRIVATE|example\.invalid|balanceAfter|ntsTransactionId|settlementBank|paypleWithdrawal/,
+    /PRIVATE|example\.invalid|balanceAfter|ntsTransactionId|settlementAccountNumber|pgAdminUrl|siteAdminUrl|paypleWithdrawal/,
   );
   return body;
 }
@@ -72,12 +74,20 @@ test("공개 자유문자는 이메일·비밀번호·업무 번호·URL·제어
   assert.equal(botNote("담당 test@example.invalid"), "가림");
   assert.equal(botNote("출입 키패드 4629"), "가림");
 });
+test("식별 이름은 도메인을 보존하고 이메일·계좌·비밀번호를 가리며 자유문자에는 링크를 허용하지 않는다", () => {
+  assert.equal(publicLabel("  dalgung.\u200bcom  \t 지점  "), "dalgung.com 지점");
+  assert.equal(publicLabel("심다 info@simda.kr"), "심다 [이메일 가림]");
+  assert.equal(publicLabel("농협 301-1234-5678-90"), "가림");
+  assert.equal(publicLabel("정산 패스워드 2580"), "가림");
+  assert.equal(publicLabel("🌱".repeat(201)), "🌱".repeat(200));
+  for (const memo of ["//evil.example/x", "패스워드 2580", "문의 dalgung.com"]) assert.equal(publicText(memo), "가림");
+});
 test("동명 거래처 페이지와 커서·현장 이름 검색·채널 가림을 같은 조회 경로에서 검사한다", async () => {
   const rows = Array.from(
     { length: 22 },
     (_, i) => ({
       id: randomUUID(),
-      name: "정원",
+      name: "simda.kr",
       status: "진행중",
       categories: ["기타"],
       billingMethod: null,
@@ -98,8 +108,8 @@ test("동명 거래처 페이지와 커서·현장 이름 검색·채널 가림�
         items: [{
           id,
           clientId: id2,
-          clientName: "정원",
-          name,
+          clientName: "simda.kr",
+          name: "garden.kr",
           visitCycle: "월 1회",
           careNotes: "비밀번호:1234",
           preContact: "a@b.co",
@@ -111,7 +121,9 @@ test("동명 거래처 페이지와 커서·현장 이름 검색·채널 가림�
       hasMore: false,
       items: [{
         id,
-        site: "몰",
+        site: "dalgung.com",
+        settlementBank: "농협은행",
+        settlementAccountAlias: "dalgung.com 정산",
         purpose: null,
         platform: null,
         pg: [],
@@ -125,6 +137,7 @@ test("동명 거래처 페이지와 커서·현장 이름 검색·채널 가림�
   };
   const first = data(await run(store, "find_customers", { name: "정원" }));
   assert.equal(first.items.length, 20);
+  assert.equal(first.items[0].name, "simda.kr");
   assert.ok(first.hasMore);
   const second = data(await run(store, "find_customers", { name: "정원", cursor: first.nextCursor }));
   assert.equal(second.items.length, 2);
@@ -147,10 +160,25 @@ test("동명 거래처 페이지와 커서·현장 이름 검색·채널 가림�
   const site = data(await run(store, "find_sites", { name: "강남" })).items[0];
   assert.equal(site.preContact, "[이메일 가림]");
   assert.equal(site.careNotes, "가림");
-  assert.equal(site.clientName, "정원");
+  assert.equal(site.clientName, "simda.kr");
+  assert.equal(site.name, "garden.kr");
   const channel = data(await run(store, "find_channels")).items[0];
+  assert.equal(channel.site, "dalgung.com");
+  assert.equal(channel.settlementBank, "농협은행");
+  assert.equal(channel.settlementAccountAlias, "dalgung.com 정산");
   assert.equal(channel.fee, "[이메일 가림]");
   assert.equal(channel.refundMethod, "가림");
+  const withBank = (bank: string | null, alias: string | null) => ({
+    botChannels: async () => ({
+      items: [{ ...channel, settlementBank: bank, settlementAccountAlias: alias }], hasMore: false,
+    }),
+  });
+  const empty = data(await run(withBank(null, null), "find_channels")).items[0];
+  assert.equal(empty.settlementBank, null);
+  assert.equal(empty.settlementAccountAlias, null);
+  const protectedAlias = data(await run(withBank("농협은행", "농협 301-1234-5678-90"), "find_channels")).items[0];
+  assert.equal(protectedAlias.settlementAccountAlias, "가림");
+  await assert.rejects(run(withBank("등록되지 않은 은행", null), "find_channels"));
 });
 test("청구 원문 제외·이름 미확인 보존·바이트 기준 페이지 절단과 단일 행 제한", async () => {
   const row = {
@@ -258,7 +286,7 @@ test("입금은 대표도 입금 전용·오늘 KST, 자료 없음과 실제 0�
               amount: 10,
               remaining: 0,
               state: "수동 연결",
-              partyLabel: "문의 a@b.co",
+              partyLabel: "simda.kr 문의 a@b.co",
               ...sensitive,
             }]
             : [],
@@ -299,7 +327,7 @@ test("입금은 대표도 입금 전용·오늘 KST, 자료 없음과 실제 0�
   assert.equal(data(await run(store, "get_today_summary")).depositTotal, null);
   hasStatement = true;
   const income = data(await run(store, "find_deposits"));
-  assert.equal(income.items[0].partyLabel, "문의 [이메일 가림]");
+  assert.equal(income.items[0].partyLabel, "simda.kr 문의 [이메일 가림]");
   assert.equal(data(await run(store, "get_today_summary")).depositCount, 0);
   await assert.rejects(run(store, "find_deposits", { direction: "out" }));
   await assert.rejects(run(store, "find_deposits", { includeBalance: true }));

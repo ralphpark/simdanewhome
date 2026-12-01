@@ -13,7 +13,7 @@ import { billPreview, draftFields, summaryText } from "../../shared/erp-slack-bi
 import { billIndustries } from "../../shared/erp-billing";
 import { billStatuses, billStatusLabels, taxTypes, taxTypeLabels, approvalStateLabels } from "../../shared/erp-options";
 
-import { publicText, activityNoteInput, channelPatch, clientInput, clientPatch, siteInput, sitePatch, storedNote } from "../../shared/erp-validation";
+import { publicLabel, publicText, activityNoteInput, channelPatch, clientInput, clientPatch, siteInput, sitePatch, storedNote } from "../../shared/erp-validation";
 import { channelWrites, clientWrites, type RecordWrite } from "./roles";
 
 const customersInput = z.object({ name: customerName(2) }).strict();
@@ -80,11 +80,10 @@ const siteLabels = {
   careNotes: "관리 유의사항", contactPerson: "현장 담당자", phone: "연락처",
 } satisfies TextLabels<Omit<BotSite, "id">>;
 const channelLabels = {
-  site: "사이트", url: "주소", purpose: "용도", platform: "운영 플랫폼",
+  site: "사이트", purpose: "용도", platform: "운영 플랫폼",
   paymentMethods: "결제 수단", fee: "수수료", settlementCycle: "정산 주기", settlementBank: "정산 은행",
   settlementAccountAlias: "정산 계좌 별칭", refundMethod: "환불 방법", pgSupport: "결제사 고객센터",
-  pgAdminUrl: "결제사 관리자", siteAdminUrl: "사이트 관리자",
-} satisfies TextLabels<Omit<BotChannel, "id" | "pg" | "memo" | "ownerStaffId">>;
+} satisfies TextLabels<Omit<BotChannel, "id" | "pg" | "memo" | "ownerStaffId" | "url" | "pgAdminUrl" | "siteAdminUrl">>;
 
 type Entity = "client" | "site" | "channel";
 type Action = "create" | "update" | "archive" | "note";
@@ -93,7 +92,7 @@ const actionNames = { create: "추가", update: "수정", archive: "보관", not
 const labels: Record<Entity, Record<string, string>> = {
   client: { ...customerLabels, categories: "구분", monthlyFee: "월 관리비", ownerStaffId: "담당 직원 번호" },
   site: { ...siteLabels, clientId: "거래처 번호" },
-  channel: { ...channelLabels, pg: "결제사", memo: "메모", ownerStaffId: "담당 직원 번호" },
+  channel: { ...channelLabels, url: "주소", pgAdminUrl: "결제사 관리자", siteAdminUrl: "사이트 관리자", pg: "결제사", memo: "메모", ownerStaffId: "담당 직원 번호" },
 };
 const choices: Record<string, readonly string[]> = { status: clientStatuses, billingMethod: billingMethods,
   visitCycle: visitCycles, purpose: channelPurposes, platform: channelPlatforms, settlementBank: settlementBanks };
@@ -193,10 +192,10 @@ export function prepareWrite(name: RecordWrite, input: unknown, targets: TargetR
         if (isMultiSelect(key) && Array.isArray(old) && Array.isArray(value) && !("replaceSelections" in args && args.replaceSelections)) {
           body[key] = Array.from(new Set([...old, ...value]));
         }
-        const previousValue = freeReadFields.has(key) && typeof old === "string" ? publicText(old) : old;
-        lines.push(labels[entity][key] + " · " + displayValue(previousValue) + " → " + displayValue(body[key]));
+        const previousValue = readField(key, old);
+        lines.push(labels[entity][key] + " · " + displayValue(previousValue) + " → " + displayValue(readField(key, body[key])));
       } else {
-        const display = key === "clientId" ? target("client", String(value)).name + " (" + value + ")" : displayValue(value);
+        const display = key === "clientId" ? target("client", String(value)).name + " (" + value + ")" : displayValue(readField(key, value));
         lines.push(labels[entity][key] + " · " + display);
       }
     }
@@ -216,7 +215,13 @@ const clientSummary = z.object({
   byCategory: z.record(z.enum(clientCategories), countValue), byVisitCycle: z.record(z.enum(visitCycles), countValue),
 });
 // Project only the fields the assistant may see, including when the API adds new fields.
-const freeReadFields = new Set(["name","site","payerNames","memo","careNotes","accessNotes","preContact","fee","refundMethod","paymentMethods","settlementCycle"]);
+const labelFields = new Set(["name","site","legalName","representative","payerNames","contactPerson","ownerStaffName","settlementAccountAlias"]);
+const freeReadFields = new Set(["memo","careNotes","accessNotes","preContact","fee","refundMethod","paymentMethods","settlementCycle"]);
+function readField(key: string, value: unknown) {
+  if (typeof value !== "string") return value;
+  if (labelFields.has(key)) return publicLabel(value);
+  return freeReadFields.has(key) ? publicText(value) : value;
+}
 function textFields(item: Record<string, unknown>, labels: Record<string, string>) {
   return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = item[key];
@@ -224,14 +229,14 @@ function textFields(item: Record<string, unknown>, labels: Record<string, string
     if (key === "businessNumber" && typeof value === "string") {
       return [label, value.replace(/^(\d{3})(\d{2})(\d{5})$/, "$1-$2-$3")];
     }
-    return [label, freeReadFields.has(key) && typeof value === "string" ? publicText(value) : value];
+    return [label, readField(key, value)];
   }));
 }
 function targetNumber(entity: Entity, item: Record<string, unknown>, targets: TargetRecords, parent?: string) {
   if (typeof item.id !== "string" || !uuid.safeParse(item.id).success) return {};
-  const name = publicText(String(entity === "channel" ? item.site : item.name));
+  const name = publicLabel(String(entity === "channel" ? item.site : item.name));
   const fields = Object.fromEntries(Object.entries(item).filter(([key]) => Object.hasOwn(labels[entity], key)));
-  targets.set(entity + "/" + item.id, { name: parent ? publicText(parent) + " / " + name : name, fields });
+  targets.set(entity + "/" + item.id, { name: parent ? publicLabel(parent) + " / " + name : name, fields });
   return { 번호: item.id };
 }
 function customerRow(item: Record<string, unknown>, targets: TargetRecords) {
@@ -296,13 +301,13 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
           if (!customer) {
             throw new ToolError(
               payers.clients.length
-                ? "거래처를 선택해 주세요. " + payers.clients.map((c) => c.name).join(", ")
+                ? "거래처를 선택해 주세요. " + payers.clients.map((c) => publicLabel(c.name)).join(", ")
                 : "등록된 입금자명과 일치하는 거래처가 없습니다. 거래처명을 알려 주세요.",
             );
           }
           const alias = payers.clients.filter((c) => c.name === customer);
           const recipient = alias.length === 1 ? { clientId: alias[0].id } : { customer };
-          if (alias.length === 1) targets.set("client/" + alias[0].id, { name: customer, fields: {} });
+          if (alias.length === 1) targets.set("client/" + alias[0].id, { name: publicLabel(customer), fields: {} });
           const { customer: _selected, ...details } = fields;
           input = {
             ...details,
@@ -378,7 +383,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       return { "전체 거래처 수": total, 상태별: byStatus, 구분별: byCategory, "방문 주기별": byVisitCycle };
     }
     const { items, hasMore } = erpList.parse(payload);
-    if (financeOnly && entity==="clients") return {거래처:items.map(item=>({번호:uuid.parse(item.id),거래처명:publicText(z.string().parse(item.name))})),추가결과:hasMore};
+    if (financeOnly && entity==="clients") return {거래처:items.map(item=>({번호:uuid.parse(item.id),거래처명:publicLabel(z.string().parse(item.name))})),추가결과:hasMore};
     const found: TargetRecords = new Map();
     const rows = entity === "clients" ? { 거래처: items.map(item => customerRow(item, found)) } : { 채널: items.map(item => {
       const pg = selectionValues(z.union([z.array(z.string()), z.string(), z.null()]).parse(item.pg));
@@ -396,7 +401,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
     const {items,hasMore} = z.object({items:z.array(billReadRow),hasMore:z.boolean()}).parse(await response.json());
     return {청구:items.map(r=>{
       targets?.set("bill/"+r.id,{name:r.billNo ?? "번호 미상",fields:{contentVersion:r.contentVersion,workflowStatus:r.workflowStatus}});
-      return {번호:r.id,"청구 번호":r.billNo,거래처명:r.customerNames?.map(name => name === null ? null : publicText(name))??null,품목:r.itemName === null ? null : publicText(r.itemName),공급가액:r.supplyAmount,
+      return {번호:r.id,"청구 번호":r.billNo,거래처명:r.customerNames?.map(name => name === null ? null : publicLabel(name))??null,품목:r.itemName === null ? null : publicText(r.itemName),공급가액:r.supplyAmount,
         품목목록:r.lineItems?.map(i=>({...i,name:publicText(i.name)}))??null,작성일:r.writtenOn,과세유형:r.taxType && taxTypeLabels[r.taxType],세액:r.taxAmount,합계:r.totalAmount,
         "발행 상태":r.status,"업무 상태":billStatusLabels[r.workflowStatus],"최근 결재":r.lastApprovalState && approvalStateLabels[r.lastApprovalState],
         "승인번호 있음":r.hasApprovalNumber};
@@ -420,7 +425,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
                 id: uuid,
                 tradedOn: z.string(),
                 tradedTime: z.string().nullable(),
-                partyLabel: z.string().transform(publicText).nullable(),
+                partyLabel: z.string().transform(publicLabel).nullable(),
                 amount: countValue,
                 bankVersion: countValue,
                 remaining: countValue,
@@ -474,7 +479,7 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
             total: countValue.nullable(),
             startOn: z.string().nullable(),
             lastTradedOn: z.string().nullable(),
-            clients: z.array(z.object({ id: uuid, name: z.string().transform(publicText), total: countValue, count: countValue })),
+            clients: z.array(z.object({ id: uuid, name: z.string().transform(publicLabel), total: countValue, count: countValue })),
             hasMore: z.boolean(),
             unknown: countValue,
           }).parse(await checkedJson(await erpRequest("receivables", "GET", undefined, parsed.args, user)));

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { billIndustries } from "./erp-billing";
 import { taxTypeLabels, taxTypes } from "./erp-options";
-import { billLinesInput, safeNote, slackUserId } from "./erp-validation";
+import { billLinesInput, publicLabel, safeNote, slackUserId } from "./erp-validation";
 
 const id = z.string().uuid();
 const short = z.string().trim().min(1).max(200).pipe(safeNote);
@@ -48,7 +48,7 @@ export const billPreview = z.object({
 export function summaryText(s: BillSummary) {
   const won = (n: number | null) => n === null ? "미상" : n.toLocaleString("ko-KR") + "원";
   return [
-    "거래처 · " + s.clientName,
+    "거래처 · " + publicLabel(s.clientName),
     "계산서 수신처 · " + (s.recipient || "미등록"),
     ...(s.items?.length
       ? s.items.map((line, i) =>

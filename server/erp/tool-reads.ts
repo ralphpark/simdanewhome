@@ -8,9 +8,10 @@ import {
   clientCategories,
   clientStatuses,
   paymentProviders,
+  settlementBanks,
   visitCycles,
 } from "../../shared/erp-options";
-import { publicText } from "../../shared/erp-validation";
+import { publicLabel, publicText } from "../../shared/erp-validation";
 import { depositQuery, matchStates } from "../../shared/erp-payments";
 import type { ErpStore } from "./store";
 import { botBillsQuery } from "./bill-reads";
@@ -48,9 +49,10 @@ export function permitted(auth: Authority, tool: Tool) {
 }
 const day = z.string().date(), n = z.number().int().safe();
 const text = z.string().transform(publicText).nullable(), uuid = z.string().uuid(), money = n.nullable();
+const label = z.string().transform(publicLabel).nullable();
 const customerRow = z.object({
   id: uuid,
-  name: text,
+  name: label,
   status: z.enum(clientStatuses),
   categories: z.array(z.enum(clientCategories)),
   billingMethod: z.enum(billingMethods).nullable(),
@@ -59,26 +61,28 @@ const customerRow = z.object({
 const siteRow = z.object({
   id: uuid,
   clientId: uuid,
-  clientName: text,
-  name: text,
+  clientName: label,
+  name: label,
   visitCycle: z.enum(visitCycles).nullable(),
   preContact: text,
   careNotes: text,
 });
 const channelRow = z.object({
   id: uuid,
-  site: text,
+  site: label,
   purpose: z.enum(channelPurposes).nullable(),
   platform: z.enum(channelPlatforms).nullable(),
   pg: z.array(z.enum(paymentProviders)),
   paymentMethods: text,
   fee: text,
   settlementCycle: text,
+  settlementBank: z.enum(settlementBanks).nullable(),
+  settlementAccountAlias: label,
   refundMethod: text,
 });
 const billRow = billReadRow.omit({ lineItems: true }).extend({
   billNo: text,
-  customerNames: z.array(text).nullable(),
+  customerNames: z.array(label).nullable(),
   itemName: text,
   writtenOn: day.nullable(),
   supplyAmount: money,
@@ -90,17 +94,17 @@ const depositRow = z.object({
   id: uuid,
   tradedOn: day,
   tradedTime: z.string().regex(/^\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/).nullable(),
-  partyLabel: text,
+  partyLabel: label,
   amount: n,
   remaining: n,
   state: z.enum(matchStates),
 });
-const clientDue = z.object({ id: uuid, name: text, total: n, count: n });
+const clientDue = z.object({ id: uuid, name: label, total: n, count: n });
 const billDue = z.object({
   id: uuid,
   billNo: text,
   clientId: uuid.nullable(),
-  clientName: text,
+  clientName: label,
   supplyMonth: day.transform((d) => d.slice(0, 7)).nullable(),
   total: money,
   remaining: money,

@@ -84,7 +84,7 @@ function contract(description: string, keys: Field[], paged = true, required: Fi
 export const contracts = {
   find_customers: contract("거래처 이름으로 조회합니다.", ["name"], true, ["name"]),
   find_sites: contract("현장 이름 또는 거래처 번호로 조회합니다.", ["name", "clientId"]),
-  find_channels: contract("채널별 결제·정산 방법을 조회합니다.", ["site"]),
+  find_channels: contract("채널별 결제 수단, 정산 은행과 계좌 별칭을 조회합니다.", ["site"]),
   find_bills: contract("작성일 기준 청구와 세금계산서 상태를 조회합니다.", [
     "customer",
     "from",
