@@ -62,7 +62,7 @@ import {
 import { hasOriginalIssueEvidence, legacyBillReference } from "./notion-schema";
 import { draftPreviewInput, type SlackInteraction } from "../../shared/erp-slack-billing";
 import { ApprovalDelivery, checkDm, previewDraft, snapshotSummary } from "./slack-billing";
-import { ErpStoreError } from "./error";
+import { BillingRuleError, ErpStoreError } from "./error";
 
 const nextVersion = sql`content_version + 1`;
 const now = sql`now()`;
@@ -239,20 +239,26 @@ export class BillingService {
       return { id };
     });
   }
-  async preview(id: string, staffId: string) {
+  async preview(id: string, staffId: string, requestVersion?: number) {
     const bolta = this.bolta();
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
+      const owner = requestVersion === undefined ? undefined : await this.approvalOwner(tx);
       const ctx = await lockBill(tx, id);
-      return { snapshot: approvalView(snapshot(ctx, bolta.environment)), duplicates: await duplicates(tx, ctx.bill) };
+      if (requestVersion !== undefined) await checkRequestable(tx, ctx.bill, requestVersion);
+      return {
+        snapshot: approvalView(snapshot(ctx, bolta.environment, requestVersion === undefined ? 1 : 2)),
+        duplicates: await duplicates(tx, ctx.bill),
+        ...(owner && { owner, billNo: ctx.bill.billNo }),
+      };
     });
   }
-  async request(id: string, staffId: string, input: RequestInput, slackUser?: string) {
-    return this.db.transaction(tx=>this.requestIn(tx,id,staffId,input,slackUser));
+  async request(id: string, staffId: string, input: RequestInput, slackUser?: string, snapshotVersion: 1 | 2 = 1) {
+    return this.db.transaction(tx=>this.requestIn(tx,id,staffId,input,slackUser,undefined,snapshotVersion));
   }
   private async approvalOwner(tx:BillingTx,assignedTo?:string|null) {
       const [owner] = await tx
-        .select({ id: s.id })
+        .select({ id: s.id, name: s.name })
         .from(s)
         .where(
           and(
@@ -266,10 +272,10 @@ export class BillingService {
         .orderBy(asc(s.id))
         .limit(1)
         .for("share");
-      if (!owner) throw conflict("승인할 수 있는 대표가 없습니다.");
+      if (!owner) throw new BillingRuleError("owner_missing");
       return owner;
   }
-  private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string,prelockedOwner?:{id:string}) {
+  private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string,prelockedOwner?:{id:string},snapshotVersion: 1 | 2 = 1) {
       await actor(tx, staffId, false, slackUser);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
       const [prior] = await tx
@@ -284,16 +290,8 @@ export class BillingService {
       const owner = prelockedOwner ?? await this.approvalOwner(tx,input.assignedTo);
       const ctx = await lockBill(tx, id),
         bill = ctx.bill;
-      checkVersion(bill, input.expectedVersion);
-      if (
-        bill.status !== "draft" ||
-        bill.ntsTransactionId ||
-        bill.boltaKey ||
-        bill.boltaReference ||
-        (await hasOpenAttempt(tx, id))
-      )
-        throw conflict();
-      const submission = snapshot(ctx, this.bolta().environment);
+      await checkRequestable(tx, bill, input.expectedVersion);
+      const submission = snapshot(ctx, this.bolta().environment, snapshotVersion);
       const matches = await duplicates(tx, bill);
       if (!isDeepStrictEqual(matches.map((r) => r.id).sort(), [...input.duplicateIds].sort()))
         throw conflict("같은 거래처·공급월·금액의 완료 건을 다시 확인해 주세요.");
@@ -369,7 +367,7 @@ export class BillingService {
         const { request: _request, ...original } = row.snapshot as Submission;
         let current = null;
         try {
-          current = snapshot(ctx, this.rt.bolta()?.environment ?? original.environment);
+          current = snapshot(ctx, this.rt.bolta()?.environment ?? original.environment, original.schemaVersion);
         } catch {
           /* Show saved request even when current information is incomplete. */
         }
@@ -711,6 +709,12 @@ export class BillingService {
     if (!result) throw conflict("기존 참조에서 접수가 확인되었습니다. 원본 발행 결과를 대조해 주세요.");
     if(result.status==="issued") await matchAfterCommit(this.db,{billId:id});
     return result;
+  }
+}
+async function checkRequestable(tx: BillingTx, bill: ErpBill, version: number) {
+  checkVersion(bill, version);
+  if (bill.status !== "draft" || bill.ntsTransactionId || bill.boltaKey || bill.boltaReference || await hasOpenAttempt(tx, bill.id)) {
+    throw new BillingRuleError("not_draft");
   }
 }
 type AmountFields = {supplyAmount?:number|null; taxType?:ErpBill["taxType"]; lineItems?:ErpBill["lineItems"]};

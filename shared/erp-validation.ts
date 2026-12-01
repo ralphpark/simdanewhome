@@ -42,6 +42,14 @@ export const storedNote = withoutAccount(memoText)
 export const safeNote = z.string().trim().pipe(storedNote);
 const domainName = new RegExp(String.raw`(?:[\p{L}\d](?:[\p{L}\d-]{0,62})\.)+(?:[\p{L}]{2,63}|xn--[a-z0-9-]{2,59})(?![\p{L}\d-])|(?:\d{1,3}\.){3}\d{1,3}`, "iu");
 const controlCharacters = new RegExp(String.raw`[\p{Cc}\p{Cf}]`, "gu");
+export function cleanErpText(raw: string, multiline = false): string {
+  return raw.normalize("NFKC").replace(controlCharacters, c => multiline && c === "\n" ? c : "").normalize("NFC");
+}
+// Review details and billing snapshots contain only JSON data. Keep LF only in note fields.
+export function cleanErpJsonText<T>(data: T): T {
+  return JSON.parse(JSON.stringify(data, (key, value) =>
+    typeof value === "string" ? cleanErpText(value, key === "note") : value));
+}
 function filteredText(raw: string, kind: "label" | "text" | "source") {
   if (kind !== "label" && raw.length > 5000) return "가림";
   const normalized = raw.normalize("NFKC").replace(/\s+/g, " ").replace(controlCharacters, "");
@@ -72,13 +80,14 @@ export function publicLabel(raw: string) {
 export function botNote(value: string | null) {
   return value === null ? null : filteredText(value, "source");
 }
-export const activityNoteInput = safeNote.refine(value => value.length > 0, "메모를 입력해 주세요.");
+export const activityNoteInput = z.string().transform(value => cleanErpText(value, true)).pipe(safeNote).refine(value => value.length > 0, "메모를 입력해 주세요.");
 const aliasText = z.string().trim().pipe(memoText).refine(value => !containsAccountNumber(value, "alias"), accountMessage)
   .refine(value => !containsPasswordAssignment(value), "비밀번호는 적지 않습니다.");
 export const staffNameInput = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(100, "이름은 100자까지 입력할 수 있습니다."));
 
 const systemFields = { id: true, createdAt: true, updatedAt: true, archivedAt: true, sourceId: true } as const;
-const title = withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(200, "200자까지 입력할 수 있습니다."));
+export const recordNameInput = z.string().transform(value => cleanErpText(value))
+  .pipe(withoutAccount(z.string().trim().min(1, "이름을 입력해 주세요.").max(200, "200자까지 입력할 수 있습니다.")));
 function optionalText(schema: z.ZodType<string, z.ZodTypeDef, string>) {
   return schema.nullish().transform(value => value || null).optional();
 }
@@ -99,15 +108,15 @@ const webAddress = optionalText(z.string().trim().max(2048).refine(value => {
 const ownerStaffId = z.string().uuid("담당 직원을 선택해 주세요.").nullish();
 
 const clientFreeText = {
-  name: title, payerNames: shortText, legalName: shortText, representative: shortText,
+  name: recordNameInput, payerNames: shortText, legalName: shortText, representative: shortText,
   businessType: shortText, businessItem: shortText, contactPerson: shortText, address: shortText, memo: note,
 };
 const siteFreeText = {
-  name: title.optional(), address: shortText, contactPerson: shortText,
+  name: recordNameInput.optional(), address: shortText, contactPerson: shortText,
   preContact: note, accessNotes: note, careNotes: note,
 };
 const channelFreeText = {
-  site: title, paymentMethods: shortText, fee: shortText, settlementCycle: shortText,
+  site: recordNameInput, paymentMethods: shortText, fee: shortText, settlementCycle: shortText,
   settlementAccountAlias: optionalText(aliasText), refundMethod: note, pgSupport: shortText, memo: note,
 };
 const freeTextFields = new Set(Object.keys({ ...clientFreeText, ...siteFreeText, ...channelFreeText }));

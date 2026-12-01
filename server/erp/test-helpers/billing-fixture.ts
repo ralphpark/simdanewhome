@@ -9,6 +9,7 @@ import {
   erpApprovals,
   erpBillIssueAttempts,
   erpBills,
+  erpChannels,
   erpClients,
   erpSites,
   erpStaff,
@@ -19,7 +20,7 @@ import type { BillingDb } from "../billing-records";
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpClients, erpSites, erpStaff];
+const tables = [erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -73,7 +74,7 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
   return check(expression);
 }
 
-export function fixtureDatabase() {
+export function fixtureDatabase(execute?: (query: string, params: unknown[], rows: Tables) => Row[]) {
   const locks:string[]=[];
   let rows: Tables = Object.fromEntries(tables.map((t) => [name(t), []]));
   let tail = Promise.resolve();
@@ -210,7 +211,17 @@ export function fixtureDatabase() {
       select: (f?: Row) => operation("select", undefined, f),
       insert: (t: Table) => operation("insert", t),
       update: (t: Table) => operation("update", t),
-      execute: async () => ({ rows: [] }),
+      execute: async (query: SQL) => {
+        if (!execute) return { rows: [] };
+        const statement = dialect.sqlToQuery(query);
+        return { rows: execute(statement.sql, statement.params, data()) };
+      },
+      async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+        const savepoint = structuredClone(data());
+        const result = await fn(client(() => savepoint));
+        Object.assign(data(), savepoint);
+        return result;
+      },
     };
   }
   const db = {

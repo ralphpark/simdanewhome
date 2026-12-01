@@ -1,3 +1,4 @@
+import { BillingRuleError } from "./error";
 import { type WithdrawalSnapshot, stateText } from "../../shared/erp-payple";
 import { paypleWithdrawals as w } from "../../shared/erp-payple-schema";
 import { createHash } from "node:crypto";
@@ -50,7 +51,7 @@ export async function previewDraft(
   if (requestApproval) validInvoiceClient(client);
   const lines = normalizedLines(input).lineItems!;
   const amounts = lineAmounts(lines, input.taxType);
-  if (amounts.total === null) throw conflict("청구 금액 범위를 확인해 주세요.");
+  if (amounts.total === null) throw new BillingRuleError("amount_out_of_range");
   const summary: BillSummary = {
     clientName: client.name,
     recipient: client.invoiceEmail ? [client.legalName, client.invoiceEmail].filter(Boolean).join(" · ") : null,

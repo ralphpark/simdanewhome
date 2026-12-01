@@ -11,7 +11,8 @@ export const configuredClientIds = (
 ) => [codeClient, ...value.split(",").map((id) => id.trim()).filter(Boolean)];
 export const readScope = "erp:read";
 export const paypleScope = "erp:payple:read";
-export const supported = [readScope, paypleScope];
+export const requestScope = "erp:request";
+export const supported = [readScope, paypleScope, requestScope];
 export const challenge = `Bearer resource_metadata="${metadataUrl}"`;
 export const randomToken = () => randomBytes(32).toString("base64url");
 export const digest = (value: string) => createHash("sha256").update(value).digest();

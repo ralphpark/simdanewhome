@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lineAmounts, monthEnd, reverseLineAmount } from "../../shared/erp-billing";
 import { taxTypes } from "../../shared/erp-options";
-import { safeNote } from "../../shared/erp-validation";
+import { recordNameInput, safeNote } from "../../shared/erp-validation";
 import { ToolError } from "./erp-api";
 
 export const paymentNotice = "입금·미수 확인은 요청자와의 DM에서 진행합니다.";
@@ -17,12 +17,13 @@ export const invoiceInstructions =
 const won = (value: number) => value.toLocaleString("ko-KR") + "원";
 const amount = z.number().int().safe().positive();
 const choice = z.enum(["supply", "inclusive", "compare"]);
+const label = recordNameInput.pipe(safeNote);
 const item = z.object({
-  name: z.string().trim().min(1).max(200).pipe(safeNote),
+  name: label,
   amount,
   taxType: z.enum(taxTypes).optional(),
 }).strict();
-const intent = z.object({
+export const invoiceIntent = z.object({
   targetGross: amount.optional(),
   items: z.array(item).min(1).max(16, "품목은 최대 16줄입니다.").optional(),
   amountBasis: choice.optional(),
@@ -31,11 +32,11 @@ const intent = z.object({
   dateChoice: z.enum(["today", "monthEnd"]).optional(),
   requestApproval: z.boolean().optional(),
   taxType: z.enum([...taxTypes, "MIXED"]).optional(),
-  customer: z.string().optional(),
+  customer: label.optional(),
   clientId: z.string().optional(),
-  itemName: z.string().optional(),
+  itemName: label.optional(),
   supplyAmount: amount.optional(),
-  title: z.string().optional(),
+  title: label.optional(),
   supplyMonth: z.string().optional(),
   writtenOn: z.string().optional(),
   industry: z.string().optional(),
@@ -68,7 +69,7 @@ export const invoiceToolProperties = {
   dateChoice: { type: "string", enum: ["today", "monthEnd"], description: "두 날짜 중 사용자가 확인한 선택" },
   requestApproval: { type: "boolean", description: "발행 요청이면 등록과 함께 승인 요청" },
 };
-export function prepareInvoiceInput(input: unknown, today: string) {
+export function prepareInvoiceInput(input: unknown, today: string, displayName = (name: string) => name) {
   const {
     items,
     targetGross,
@@ -79,7 +80,7 @@ export function prepareInvoiceInput(input: unknown, today: string) {
     requestApproval,
     taxType,
     ...fields
-  } = intent.parse(input);
+  } = invoiceIntent.parse(input);
   if (items && (fields.itemName !== undefined || fields.supplyAmount !== undefined)) {
     throw new ToolError("품목 목록과 단일 품목 중 한 가지로 입력해 주세요.");
   }
@@ -122,7 +123,7 @@ export function prepareInvoiceInput(input: unknown, today: string) {
     reversed.forEach((r, i) => {
       if (!r.exact) {
         questions.push(
-          lines[i].name + " " + won(lines[i].amount) + "에 맞는 공급가액이 없습니다. " +
+          displayName(lines[i].name) + " " + won(lines[i].amount) + "에 맞는 공급가액이 없습니다. " +
             r.candidates.map((v) =>
               won(v.total) + " (" + (v.total > lines[i].amount ? "+" : "") + (v.total - lines[i].amount) + "원)"
             ).join(" 또는 ") + " 중 어느 금액으로 할까요?",

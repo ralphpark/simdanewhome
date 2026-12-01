@@ -101,3 +101,6 @@
 .erp-claude ul { list-style: none; padding: 0; }
 .erp-claude li { padding: .75rem 0; border-bottom: 1px solid #d4d7d5; }
 .erp-claude button { min-height: 44px; text-decoration: underline; }
+
+.erp-confirm dd { margin: .15rem 0 .85rem; overflow-wrap: anywhere; }
+.erp-confirm dd strong { font-size: 1.25rem; }

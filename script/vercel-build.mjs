@@ -33,6 +33,11 @@ fs.writeFileSync(
     routes: [
       { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
       { src: "^/(api/.*|sitemap\\.xml)$", dest: "/api" },
+      {
+        src: "^/erp/confirm/[^/]+$",
+        dest: "/index.html",
+        headers: { "Content-Security-Policy": "frame-ancestors 'none'", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" },
+      },
       { handle: "filesystem" },
       { src: "/.*", dest: "/index.html" },
     ],

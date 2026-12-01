@@ -244,17 +244,21 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
       res.json(await store.billing.decide(uuid.parse(req.params.id),staff.id,decision,{expectedVersion:click.expectedVersion,reason,reconfirmed},click));
     }));
   }
+  async function requireStaffRead(req: Request) {
+    if (req.get("X-ERP-Read-Version") !== "staff-v1") throw new ErpStoreError(403, "직원 연결이 필요한 봇 조회입니다.");
+    await readStaff(req);
+  }
   router.get("/bot/clients", handle(async (req, res) => {
+    await requireStaffRead(req);
     const { q } = z.object({ q: z.string().trim().min(2).max(100) }).strict().parse(req.query);
-    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
     res.json(await reads.customers(q));
   }));
   router.get("/bot/channels", handle(async (req, res) => {
-    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
+    await requireStaffRead(req);
     res.json(await reads.channels());
   }));
   router.get("/bot/clients/summary", handle(async (req, res) => {
-    if (req.get("X-ERP-Read-Version") === "staff-v1") await readStaff(req);
+    await requireStaffRead(req);
     res.json(await store.botClientSummary());
   }));
   router.get("/bot/staff/by-slack/:slackUserId", handle(async (req, res) => {

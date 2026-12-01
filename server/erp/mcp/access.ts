@@ -72,7 +72,7 @@ export class McpAccess {
 
   async activity(staffId: string) {
     const { rows } = await this.pool.query(
-      `SELECT s.name AS "staffName",a.created_at AS "at",a.mcp_tool_name AS tool,
+      `SELECT s.name AS "staffName",a.created_at AS "at",a.action,a.mcp_tool_name AS tool,
       a.mcp_result_count AS count FROM erp_activity a JOIN erp_staff s ON s.id=a.staff_id
       JOIN erp_staff actor ON actor.id=$1 AND actor.active WHERE a.via='mcp' AND (actor.role='owner' OR s.id=actor.id)
       ORDER BY a.created_at DESC,a.id DESC LIMIT 20`,
@@ -210,7 +210,7 @@ export class McpAccess {
     }
   }
 
-  async limit(kind: "staff" | "ip" | "protocol" | "refresh", subject: string, db: Pool | PoolClient = this.pool) {
+  async limit(kind: "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
     const hash = createHmac("sha256", this.secret).update(kind + "/" + subject).digest();
     const { rows } = await db.query(
       `INSERT INTO erp_mcp_rate_buckets(bucket_hash,window_kind,starts_at,hits)
@@ -220,7 +220,7 @@ export class McpAccess {
       RETURNING window_kind,hits`,
       [hash, kind === "staff"],
     );
-    const perMinute = kind === "protocol" ? 60 : 10;
+    const perMinute = kind === "protocol" ? 60 : kind === "preview" ? 2 : 10;
     return rows.every((r) => r.hits <= (r.window_kind === "minute" ? perMinute : 100));
   }
 

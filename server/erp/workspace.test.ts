@@ -98,12 +98,12 @@ function fixtureStore(partial: Partial<ErpStore> = {}) {
   // Unexpected method calls fail the request instead of silently answering.
   return { async getStaff(id) { assert.equal(id, member.id); return member; }, ...partial } as ErpStore;
 }
-type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string; slackUser?: string; team?:string };
+type Input = { path: string; method?: string; body?: unknown; type?: string; session?: Record<string, unknown>; header?: string; expectedStaff?: string; slackUser?: string; readVersion?:string; team?:string };
 type Result = { status: number; body: any; headers: Record<string, string> };
-function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser, team }: Input): Promise<Result> {
+function request(router: Router, { path, method = "GET", body = {}, type = "application/json", session = {}, header, expectedStaff, slackUser, readVersion, team }: Input): Promise<Result> {
   const url = new URL(path, "http://fixture.invalid");
   const req = { method, url: path, query: Object.fromEntries(url.searchParams), body, session, sessionID: "fixture-session", ip: "127.0.0.1",
-    get: (key: string) => key === "X-ERP-Slack-Team-Id" ? team : key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
+    get: (key: string) => key === "X-ERP-Read-Version" ? readVersion : key === "X-ERP-Slack-Team-Id" ? team : key === "Authorization" ? header : key === "X-ERP-Staff-Id" ? expectedStaff : key === "X-ERP-Slack-User-Id" ? slackUser : undefined, is: (mime: string) => type === mime } as unknown as Request;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
     const res = { statusCode: 200, locals: {}, set(key: string, value: string) { headers[key] = value; return this; },
@@ -180,14 +180,14 @@ test("bot routes require the configured bearer even with a session and keep web 
   assert.equal(matchesBotToken("Basic fixture-token", token), false);
   assert.equal(matchesBotToken("Bearer different", token), false);
   assert.equal(matchesBotToken("bearer fixture-token", token), true);
-  const router = createErpRouter(fixtureStore({ async botClients(q) {
+  const router = createErpRouter(fixtureStore({linkedStaff:async()=>member, async botClients(q) {
     assert.equal(q, "정원"); return { items: [], hasMore: false };
   } }), { ERP_BOT_TOKEN: token });
   for (const path of ["/bot/clients?q=정원", "/bot/clients/summary"]) {
     assert.equal((await request(router, { path, session: signedIn() })).status, 401);
     assert.equal((await request(createErpRouter(fixtureStore(), {}), { path, header: "Bearer " + token })).status, 401);
   }
-  assert.deepEqual((await request(router, { path: "/bot/clients?q=정원", header: "Bearer " + token })).body, { items: [], hasMore: false });
+  assert.deepEqual((await request(router, { path: "/bot/clients?q=정원", header: "Bearer " + token,slackUser:"U12345678",readVersion:"staff-v1" })).body, { items: [], hasMore: false });
   assert.equal((await request(router, { path: "/clients", method: "POST", header: "Bearer " + token, body: { name: "정원" } })).status, 401);
 });
 
@@ -263,8 +263,9 @@ test("봇 거래처 검색은 보관 제외·거래처 단위 한도를 적용�
   const rows = [row(1, Object.values(site)), row(1, Object.values({ ...site, name: "별관", accessNotes: "후문 주차" })),
     ...Array.from({ length: 19 }, (_, i) => row(i + 2, noSite))];
   const { store, calls } = recordingStore(() => rows);
+  store.linkedStaff = async()=>member;
   const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture" });
-  const search = () => request(router, { path: "/bot/clients?q=정원", header: "Bearer fixture" });
+  const search = () => request(router, { path: "/bot/clients?q=정원", header: "Bearer fixture",slackUser:"U12345678",readVersion:"staff-v1" });
   const first = await search();
   assert.equal(first.status, 200);
   assert.equal(first.body.hasMore, false);
@@ -291,8 +292,9 @@ test("봇 summary는 검색 한도 없이 거래처별로 상태·복수 구분�
     ["종료", [], [null]],
     ...Array.from({ length: 20 }, () => ["진행중", ["정기관리"], ["주 1회"]]),
   ]);
+  store.linkedStaff = async()=>member;
   const router = createErpRouter(store, { ERP_BOT_TOKEN: "fixture" });
-  const result = await request(router, { path: "/bot/clients/summary", header: "Bearer fixture" });
+  const result = await request(router, { path: "/bot/clients/summary", header: "Bearer fixture",slackUser:"U12345678",readVersion:"staff-v1" });
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, { total: 22, byStatus: { 진행중: 21, 일시중지: 0, 종료: 1 },
     byCategory: { 정기관리: 21, 정원: 1, "실내 큐레이션": 0, 교육: 0, 납품: 0, 기타: 0 },

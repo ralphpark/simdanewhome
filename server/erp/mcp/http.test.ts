@@ -15,6 +15,8 @@ import {
 import { apiLogger } from "../../api-logging";
 import { installBodyParsers, isMcpPath } from "../../body-parsers";
 import type { ErpStore } from "../store";
+import { BillingRuleError, billingReasons } from "../error";
+import type { WriteCommand } from "./write-input";
 import { createErpRouter } from "../workspace-routes";
 import { mcpError, mcpRoutes } from "./routes";
 import type { Access } from "./access";
@@ -76,6 +78,8 @@ async function setup(t: TestContext) {
     allow: true,
     failAudit: false,
     calls: 0,
+    confirmedNotes: 0,
+    previewError: undefined as BillingRuleError | undefined,
     waitForRead: false,
     largeResponse: false,
     account: id,
@@ -90,6 +94,17 @@ async function setup(t: TestContext) {
   });
   const store = {
     withMcpSnapshot: (read: Function) => read(store),
+    withMcpWrite: (work: Function) => work({
+      authorize: async () => {},
+      inspect: async (_staff: Authority, cmd: WriteCommand) => {
+        if (state.previewError) throw state.previewError;
+        assert.ok(cmd.tool === "add_note");
+        return {detail: {tool: cmd.tool, target: "거래처", targetId: cmd.input.entityId, note: cmd.input.text}, revision: 1};
+      },
+      alreadySaved: async () => state.confirmedNotes > 0,
+      save: async () => { state.confirmedNotes++; return id; },
+      finish: async () => {},
+    }),
     async authenticate() {
       return staff();
     },
@@ -184,8 +199,9 @@ async function setup(t: TestContext) {
     }),
   );
   app.use(mcpRoutes(access, store, "cursor-secret", cimd, [codeClient, cloud]));
-  app.use(["/api/mcp", "/api/oauth"], mcpError);
+  app.use(["/api/mcp", "/api/oauth", "/api/erp/claude-confirm"], mcpError);
   app.use("/api/erp", createErpRouter(store, { ERP_BOT_TOKEN: "bot-test" }));
+  app.get("/erp/confirm/:id", (_req, res) => res.type("html").send("<main></main>"));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() =>
@@ -259,7 +275,7 @@ test("인가 요청의 CIMD 출처, 전체 콜백, PKCE, resource와 메타데�
       { code_challenge_method: "plain" },
       { code_challenge: undefined },
       { resource: issuer + "/" },
-      { scope: "erp:read erp:request" },
+      { scope: "erp:read erp:issue" },
     ]
   ) {
     await assert.rejects(validateAuthorization({ ...auth, ...patch }, cimd, [codeClient, cloud]));
@@ -303,6 +319,7 @@ test("로그인 회전 후 동의 POST는 서버 세션의 주소·PKCE·직원�
     nonce,
     decision: "allow",
     payple: "yes",
+    request:"yes",
     redirect_uri: "https://unknown.example",
     client_id: "bogus",
     state: "bogus",
@@ -394,8 +411,12 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   assert.ok((await modern.json()).result.supportedVersions.includes("2026-07-28"));
   const [a, b] = await Promise.all([rpc("tools/list", {}, token, true), rpc("tools/list", {}, memberToken, true)]);
   const owner = (await a.json()).result, member = (await b.json()).result;
-  assert.equal(owner.tools.length, 9);
-  assert.equal(member.tools.length, 8);
+  assert.deepEqual(owner.tools.map((tool: {name: string}) => tool.name).sort(), [
+    "find_customers", "find_sites", "find_channels", "find_bills", "find_deposits", "find_receivables",
+    "find_receivable_bills", "get_today_summary", "get_payple_balance",
+    "add_note", "create_bill_draft", "request_bill_approval",
+  ].sort());
+  assert.equal(member.tools.length, 11);
   assert.equal(member.cacheScope, "private");
   assert.equal(owner.ttlMs, 0);
   assert.ok(!member.tools.some((x: any) => x.name === "get_payple_balance"));
@@ -403,6 +424,15 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   const call = (name: string, args: object = {}, b = token) => rpc("tools/call", { name, arguments: args }, b);
   assert.equal((await call("get_payple_balance", {}, memberToken)).status, 403);
   state.scope = ["erp:read"];
+  for (const identity of [token, memberToken]) {
+    const old = (await (await rpc("tools/list",{},identity)).json()).result.tools.map((v:any)=>v.name);
+    for(const name of ["add_note","create_bill_draft","request_bill_approval"]) {
+      assert.ok(!old.includes(name));
+      const denied=await call(name,{},identity);
+      assert.equal(denied.status,403);
+      assert.match(denied.headers.get("www-authenticate")!,/scope="erp:read erp:request"/);
+    }
+  }
   const challenge = await call("get_payple_balance");
   assert.equal(challenge.status, 403);
   assert.match(challenge.headers.get("www-authenticate")!, /scope="erp:read erp:payple:read"/);
@@ -605,11 +635,11 @@ test("로그인 직원 교체와 5분 지난 동의 화면 재전송은 발급�
   assert.equal(issued.length, 0);
 });
 
-test("거래처·현장 정보와 채널은 새 Slack 계약에서 활성 직원을 요구하고 구 봇 경로도 응답한다", async (t) => {
+test("거래처·현장 정보와 채널은 새 Slack 계약에서 활성 직원을 요구하고 구 봇 계약은 거부한다", async (t) => {
   const { send } = await setup(t);
   for (const endpoint of ["clients?q=정원", "channels", "clients/summary"]) {
     const path = "/api/erp/bot/" + endpoint, auth = { authorization: "Bearer bot-test" };
-    assert.equal((await send(path, { headers: auth })).status, 200);
+    assert.equal((await send(path, { headers: auth })).status, 403);
     const current = { ...auth, "X-ERP-Read-Version": "staff-v1" };
     assert.equal((await send(path, { headers: current })).status, 403);
     assert.equal((await send(path, { headers: { ...current, "X-ERP-Slack-User-Id": "U123456789" } })).status, 200);
@@ -703,4 +733,112 @@ test("도구 오류는 권한·입력·조회 기간과 자료 오류를 고정�
     state.role = "member";
   };
   assert.equal((await call("get_payple_balance", {})).structuredContent.reason, "denied");
+});
+
+test("MCP 응답에는 가린 미리보기가 담기고 ERP 세션의 명시적인 확정만 저장한다", async (t) => {
+  const {rpc,send,state,logs,records}=await setup(t);
+  const personal="invoice@example.invalid";
+  const reply=await (await rpc("tools/call",{name:"add_note",arguments:{entity:"client",entityId:id,text:personal,requestKey:randomUUID()}})).json();
+  assert.ok(!reply.result.isError);
+  const {preview,confirmUrl}=reply.result.structuredContent;
+  assert.match(preview.note,/이메일 가림/);
+  assert.ok(!JSON.stringify(reply).includes(personal));
+  assert.deepEqual(JSON.parse(reply.result.content[0].text),reply.result.structuredContent);
+  const link=new URL(confirmUrl);
+  const data={id:link.pathname.split("/").at(-1),ticket:link.hash.slice(1)};
+  const shell=await send(link.pathname);
+  assert.equal(shell.status, 200);
+  assert.equal(shell.headers.get("content-security-policy"),"frame-ancestors 'none'");
+  assert.equal(shell.headers.get("referrer-policy"),"no-referrer");
+  const login=await send("/api/erp/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({login:"fixture",password:"test-passphrase"})});
+  const cookie=login.headers.get("set-cookie")!.split(";")[0];
+  const post=(step:string,form:object,overrides:Record<string,string>={})=>send("/api/erp/claude-confirm/"+step,{
+    method:"POST",headers:{"content-type":"application/json",origin:issuer,cookie,...overrides},body:JSON.stringify(form)});
+  assert.equal((await post("review",data,{cookie:"",authorization:"Bearer "+token})).status,401);
+  assert.equal((await post("review",data,{authorization:"Bearer "+token})).status,403);
+  assert.equal((await post("review",data,{origin:"https://invalid.example"})).status,403);
+  const review=await post("review",data);
+  assert.equal(review.status,200);
+  assert.equal(review.headers.get("cache-control"),"no-store");
+  const {detail,csrf}=await review.json();
+  assert.equal(detail.note,personal);
+  assert.equal((await post("commit",data)).status,400);
+  assert.equal((await post("commit",{...data,csrf,change:personal})).status,400);
+  assert.equal(state.confirmedNotes,0);
+  assert.equal((await post("commit",{...data,csrf})).status,200);
+  assert.deepEqual(await (await post("commit",{...data,csrf})).json(), { saved: true, already: true });
+  assert.equal(state.confirmedNotes,1);
+  assert.deepEqual(records.at(-1)?.slice(1),["add_note",1]);
+  assert.ok(!logs.join("\n").includes(data.ticket) && !logs.join("\n").includes(personal));
+});
+
+test("직원 작성 권한은 요청에 포함되고 동의 상자를 선택한 경우에만 발급한다", async t=>{
+  const {send,state,issued}=await setup(t);
+  state.role="member";
+  const login=await send("/api/erp/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({login:"fixture",password:"test-passphrase"})});
+  const cookie=login.headers.get("set-cookie")!.split(";")[0];
+  for(const [scope,check,expected] of [
+    ["erp:read",true,["erp:read"]],
+    ["erp:read erp:request",false,["erp:read"]],
+    ["erp:read erp:request",true,["erp:read","erp:request"]],
+  ] as const){
+    const first=await send("/api/oauth/authorize?"+new URLSearchParams({...auth,scope}),{headers:{cookie}});
+    const flow=first.headers.get("location")!.split("/").pop()!;
+    const html=await (await send("/api/oauth/authorize?flow="+flow,{headers:{cookie}})).text();
+    assert.equal(html.includes('name="request"'),scope.includes("erp:request"));
+    assert.ok(!/name="request"[^>]*checked/.test(html));
+    const nonce=html.match(/name="nonce" value="([^"]+)"/)![1];
+    const reply=await send("/api/oauth/authorize",{method:"POST",headers:{cookie,origin:issuer},
+      body:new URLSearchParams({flow,nonce,decision:"allow",...(check && {request:"yes"})})});
+    assert.equal(reply.status,303);
+    assert.deepEqual(issued.at(-1)?.[2],expected);
+  }
+});
+
+test("SDK가 반환하는 쓰기 3종의 힌트·요청 키 설명과 입력·업무 오류 사유", async (t) => {
+  const { rpc, state } = await setup(t);
+  const { result: { tools } } = await (await rpc("tools/list")).json();
+  const writeNames = ["add_note", "create_bill_draft", "request_bill_approval"];
+  for (const tool of tools) {
+    if (writeNames.includes(tool.name)) {
+      assert.equal(tool.annotations.readOnlyHint, false);
+      assert.equal(tool.annotations.destructiveHint, false);
+      assert.match(
+        tool.inputSchema.properties.requestKey.description,
+        /작업마다 새 UUID, 재시도 때만 같은 값/,
+      );
+    } else assert.equal(tool.annotations.readOnlyHint, true);
+  }
+  const privateInput = "비공개 품목";
+  const invoice = {
+    clientId: id,
+    requestKey: randomUUID(),
+    supplyMonth: "2026-11-01",
+    amountBasis: "supply",
+    taxType: "TAXABLE",
+    items: [{ name: privateInput, amount: 55 }],
+  };
+  for (const modern of [false, true]) {
+    for (const reason of Object.keys(billingReasons) as (keyof typeof billingReasons)[]) {
+      state.previewError = new BillingRuleError(reason);
+      const args = reason === "too_many_lines"
+        ? { ...invoice, items: Array(17).fill(invoice.items[0]) }
+        : invoice;
+      const reply =
+        await (await rpc("tools/call", { name: "create_bill_draft", arguments: args }, token, modern)).json();
+      assert.deepEqual(reply.result?.structuredContent, { reason });
+      assert.equal(reply.result.isError, true);
+      assert.equal(reply.result.content[0].text, billingReasons[reason]);
+      assert.ok(!JSON.stringify(reply).includes(privateInput));
+    }
+    state.previewError = undefined;
+    const reply =
+      await (await rpc(
+        "tools/call",
+        { name: "create_bill_draft", arguments: { ...invoice, items: [{ name: privateInput, amount: 0 }] } },
+        token,
+        modern,
+      )).json();
+    assert.deepEqual(reply.result?.structuredContent, { reason: "amount_out_of_range" });
+  }
 });

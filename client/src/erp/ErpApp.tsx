@@ -1,3 +1,4 @@
+import { ClaudeConfirm } from "./ClaudeConfirm";
 import { ClaudeConnections, OAuthReturn } from "./ClaudeConnections";
 import { PayplePage } from "./Payple";
 import { ReceivablesPage } from "./Payments";
@@ -54,7 +55,8 @@ function Login({ onSuccess }: { onSuccess: (staff: ErpStaff) => void }) {
 function warnRoleChange() {
   window.alert("편집 중에 직원 권한이 변경되었습니다. 새 권한으로 이용할 수 있는 화면에서 변경 내용을 확인해 주세요.");
 }
-function Workspace({ current, logout, error, expired, onVerified }: {
+function Workspace({ current, logout, error, expired, onVerified, confirmation }: {
+  confirmation?: {id:string;ticket:string};
   current: ErpStaff; logout: () => void; error: unknown; expired: boolean; onVerified: (staff: ErpStaff) => void;
 }) {
   const [cache] = useState(newErpCache);
@@ -91,6 +93,7 @@ function Workspace({ current, logout, error, expired, onVerified }: {
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>
       <Route path="/erp/channels"><ErpList key="channels" kind="channels" /></Route>
       {(["clients", "channels", "sites"] as const).map(kind => <Route key={kind} path={`/erp/${kind}/:id` as const}>{params => <RecordPage key={location} id={params.id} kind={kind} />}</Route>)}
+      <Route path="/erp/confirm/:id">{p=><ClaudeConfirm key={p.id+me.id} id={p.id} ticket={confirmation?.id===p.id?confirmation.ticket:undefined}/>}</Route>
       <Route path="/erp/oauth/:flow">{p=><OAuthReturn flow={p.flow}/>}</Route>
       <Route path="/erp/settings/claude"><ClaudeConnections key={me.id+me.role} role={me.role}/></Route>
       <Route path="/erp/settings/staff/:id?">{params => me.role === "owner" ? <StaffPages id={params.id} selfId={me.id} /> : <Failure error={new ErpError(403, "직원 관리는 대표만 열 수 있습니다.")} />}</Route>
@@ -117,6 +120,13 @@ function Session({ cache }: { cache: ReturnType<typeof newErpCache> }) {
   const [location] = useLocation();
   const [error, setError] = useState<unknown>();
   const [returnTo, setReturnTo] = useState("/erp");
+  const [confirmation] = useState(() => {
+    const id = /^\/erp\/confirm\/([\w-]{43})$/.exec(window.location.pathname)?.[1];
+    return id ? {id,ticket:window.location.hash.slice(1)} : undefined;
+  });
+  useLayoutEffect(() => {
+    if (confirmation && window.location.hash) window.history.replaceState(window.history.state,"",window.location.pathname);
+  }, [confirmation]);
   useNavigationGuard();
   useEffect(() => {
     const recheck = () => { void cache.invalidateQueries({ queryKey: ["me"] }); };
@@ -136,7 +146,7 @@ function Session({ cache }: { cache: ReturnType<typeof newErpCache> }) {
   if (me.isPending) return <div className="erp"><div className="erp-main"><Busy /></div></div>;
   if (me.isError && !unauthorized) return <div className="erp"><div className="erp-main"><Failure error={me.error} retry={me.refetch} /></div></div>;
   if (!me.data || location === "/erp/login") return <Login onSuccess={staff => { cache.setQueryData(["me"], staff); go(returnTo, true, true); }} />;
-  return <Workspace key={me.data.id} current={me.data} error={error} expired={unauthorized}
+  return <Workspace key={me.data.id} confirmation={confirmation} current={me.data} error={error} expired={unauthorized}
     onVerified={staff => { void cache.cancelQueries({ queryKey: ["me"] }); cache.setQueryData(["me"], staff); }} logout={async () => {
     if (!mayLeave()) return;
     setError(undefined);

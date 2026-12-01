@@ -164,3 +164,25 @@ test("금액 기준·거래처 확정 뒤 한 번의 등록 버튼으로 두 품
   assert.equal(writes.length, 1);
   assert.equal(writes[0].expectedStaffId, staffId);
 });
+
+test("슬랙 청구도 거래처·제목·품목을 정리한 뒤 빈 값·계좌·길이를 검사한다", () => {
+  const input = {
+    customer: "거\u2066래\u2069처",
+    title: "Ａ\u200b팀",
+    taxType: "TAXABLE",
+    supplyMonth: "2026-11-01",
+    amountBasis: "supply",
+  };
+  const parse = (name: string) =>
+    prepareInvoiceInput({ ...input, items: [{ name, amount: 11000 }] }, "2026-11-30").draft;
+  const result = parse("식물관리\u202e원000,001 액가급공");
+  assert.deepEqual([result.customer, result.title, result.lineItems?.[0].name], [
+    "거래처",
+    "A팀",
+    "식물관리원000,001 액가급공",
+  ]);
+  assert.equal(parse("가".repeat(200) + "\u200d").lineItems?.[0].name?.length, 200);
+  for (const name of ["\u200b\ufeff", "계좌 110\u200b-123\u200b-456789", "가".repeat(201)]) {
+    assert.throws(() => parse(name));
+  }
+});

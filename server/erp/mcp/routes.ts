@@ -1,3 +1,5 @@
+import { reviewConfirmation } from "./confirm";
+import { ErpStoreError } from "../error";
 import { type ErrorRequestHandler, type Request, type RequestHandler, type Response, Router } from "express";
 import { z } from "zod";
 import { requireErp } from "../auth";
@@ -13,6 +15,7 @@ import {
   paypleScope,
   type Pending,
   randomToken,
+  requestScope,
   readScope,
   resource,
   scopes,
@@ -44,6 +47,7 @@ function consentPage(entry: Pending, flow: string, name: string, owner: boolean)
 <p>반환 주소 · ${v.client_id === codeClient ? "이 기기의 루프백 " : ""}${escape(host)}</p>
 <form method="post" action="/api/oauth/authorize"><input type="hidden" name="flow" value="${flow}"><input type="hidden" name="nonce" value="${entry.nonce}">
 <p>거래처·현장·채널·청구·미수·입금과 오늘 요약을 조회할 수 있습니다.</p>
+${scopes(v.scope).includes(requestScope) ? '<label><input type="checkbox" name="request" value="yes"> 메모·청구 초안·승인 요청 미리보기 (ERP에서 확정해야 저장)</label><br>' : ""}
 ${payple ? '<label><input type="checkbox" name="payple" value="yes"> 페이플 예치금 조회도 허용</label>' : ""}
 <p>연결은 최대 90일 동안 유지됩니다. ERP 설정의 ‘Claude 연결’에서 언제든 끊을 수 있습니다.</p>
 <p><strong>방금 본인 Claude에서 연결을 누른 경우에만 허용하세요. 다른 사람이 보낸 링크라면 거절하세요.</strong></p>
@@ -100,7 +104,7 @@ export function mcpRoutes(
       authorization_response_iss_parameter_supported: true,
     });
   });
-  r.use(["/api/oauth", "/api/mcp", "/api/erp/me/claude-connections"], (_req, res, next) => {
+  r.use(["/api/oauth", "/api/mcp", "/api/erp/me/claude-connections", "/api/erp/claude-confirm"], (_req, res, next) => {
     res.set({
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
@@ -190,6 +194,7 @@ export function mcpRoutes(
                 scopes(v.scope).includes(paypleScope)
               ? [paypleScope]
               : []),
+            ...(req.body.request === "yes" && scopes(v.scope).includes(requestScope) ? [requestScope] : []),
           ], entry.nonce),
         );
       }
@@ -207,6 +212,30 @@ export function mcpRoutes(
   r.all("/api/mcp", (_req, res) => {
     res.set("Allow", "POST").status(405).end();
   });
+  r.get("/erp/confirm/:id", (_req, res, next) => {
+    res.set({ "Content-Security-Policy": "frame-ancestors 'none'", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
+    next();
+  });
+  const reviewInput = z.object({ id, ticket: z.string().max(32000).regex(/^[\w-]+$/) }).strict();
+  const commitInput = reviewInput.extend({ csrf: id });
+  for (const step of ["review", "commit"] as const) {
+    r.post("/api/erp/claude-confirm/" + step, requireStaff, wrap(async (req, res) => {
+      if (req.get("origin") !== issuer || !req.is("application/json") || req.get("authorization")) {
+        throw new OAuthError(403, "access_denied");
+      }
+      const form = step === "commit" ? commitInput.parse(req.body) : reviewInput.parse(req.body);
+      try {
+        const result = await reviewConfirmation(
+          store, secret, form.id, form.ticket, res.locals.erpStaff.id, req.sessionID,
+          "csrf" in form ? String(form.csrf) : undefined,
+        );
+        res.json(result);
+      } catch (err) {
+        if (!(err instanceof ErpStoreError)) throw err;
+        res.status(err.status).json({ message: err.message });
+      }
+    }));
+  }
   const management = "/api/erp/me/claude-connections";
   r.get(
     management,

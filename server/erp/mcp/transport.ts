@@ -1,3 +1,8 @@
+import { z } from "zod";
+import type { WriteTool } from "../../../shared/erp-mcp-confirm";
+import { draftLimitReason, isWriteTool, writeContracts } from "./write-input";
+import { writePreview } from "./confirm";
+import { BillingRuleError, billingReasons, ErpStoreError } from "../error";
 import {
   type AuthInfo,
   createMcpHandler,
@@ -9,9 +14,9 @@ import {
 } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import type { Request, Response } from "express";
-import { contracts, type Tool } from "../../../shared/erp-tool-contracts";
+import { contracts as readContracts, type Tool as ReadTool } from "../../../shared/erp-tool-contracts";
 import { loginIp } from "../auth";
-import { permitted, ReadError, readReasons, readTool } from "../tool-reads";
+import { permitted as permittedRead, ReadError, readReasons, readTool } from "../tool-reads";
 import type { ErpStore } from "../store";
 import type { Access } from "./access";
 import {
@@ -22,15 +27,24 @@ import {
   OAuthError,
   paypleScope,
   readScope,
+  requestScope,
   resource,
 } from "./oauth";
 
+const contracts = { ...readContracts, ...writeContracts };
+type Tool = ReadTool | WriteTool;
+function permitted(auth: Authority, tool: Tool) {
+  return isWriteTool(tool)
+    ? auth.scopes.includes(readScope) && auth.scopes.includes(requestScope)
+    : permittedRead(auth, tool);
+}
 const knownMethod = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list", "ping"]);
-type Reason = keyof typeof readReasons;
+const reasons = { ...readReasons, ...billingReasons };
+type Reason = keyof typeof reasons;
 const failure = (reason: Reason) => ({
   isError: true,
   structuredContent: { reason },
-  content: [{ type: "text" as const, text: readReasons[reason] }],
+  content: [{ type: "text" as const, text: reasons[reason] }],
 });
 const schemas = Object.fromEntries(
   Object.entries(contracts).map(([name, c]) => [name, fromJsonSchema<Record<string, unknown>>(c.json)]),
@@ -68,16 +82,26 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
       server.registerTool(name, {
         description: contracts[name].description,
         inputSchema: schemas[name],
-        annotations: { readOnlyHint: true, openWorldHint: false },
+        annotations: isWriteTool(name)
+          ? { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+          : { readOnlyHint: true, openWorldHint: false },
       }, async (args) => {
         try {
           const current = await access.authenticate(authInfo!.token);
           if (!current || !permitted(current, name)) return failure("denied");
           return await within(
-            store.withMcpSnapshot((scoped) => readTool(scoped, current, name, args, secret)),
+            isWriteTool(name)
+              ? writePreview(store, current, name, args, secret)
+              : store.withMcpSnapshot((scoped) => readTool(scoped, current, name, args, secret)),
             8000,
           );
         } catch (err) {
+          if (err instanceof z.ZodError) return failure("invalid_input");
+          if (isWriteTool(name) && err instanceof BillingRuleError) return failure(err.reason);
+          if (err instanceof ErpStoreError) {
+            if (err.status === 403) return failure("denied");
+            return failure(isWriteTool(name) && err.status >= 500 ? "unavailable" : "invalid_input");
+          }
           return failure(err instanceof ReadError ? err.reason : "unavailable");
         }
       });
@@ -107,7 +131,8 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
     const requestId = typeof req.body?.id === "string" || Number.isSafeInteger(req.body?.id) ? req.body.id : null;
     const businessCall = method === "tools/call" && !notification;
     const allowed = await access.limit(businessCall ? "staff" : "protocol", auth.staffId);
-    if (!allowed) {
+    const preview = tool && businessCall && isWriteTool(tool) && permitted(auth, tool);
+    if (!allowed || (preview && !await access.limit("preview", auth.staffId))) {
       await access.record(auth, label, null);
       if (businessCall) {
         res.set("Retry-After", "60").status(429).json({
@@ -130,13 +155,14 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
     }
     if (tool && !permitted(auth, tool)) {
       await access.record(auth, tool, null);
-      if (auth.role === "owner") {
+      const extraScope = isWriteTool(tool) ? requestScope : auth.role === "owner" ? paypleScope : undefined;
+      if (extraScope) {
         res.set(
           "WWW-Authenticate",
-          `Bearer error="insufficient_scope", scope="${readScope} ${paypleScope}", resource_metadata="${metadataUrl}"`,
+          `Bearer error="insufficient_scope", scope="${readScope} ${extraScope}", resource_metadata="${metadataUrl}"`,
         );
       }
-      throw new OAuthError(403, auth.role === "owner" ? "insufficient_scope" : "access_denied");
+      throw new OAuthError(403, extraScope ? "insufficient_scope" : "access_denied");
     }
     const info: AuthInfo = {
       token: bearer!,
@@ -174,6 +200,14 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
         let body: string | null = null, count: number | null = null;
         if (reply.body) {
           const rpc = await reply.json();
+          if (tool === "create_bill_draft" && (rpc.error?.code === -32602 || rpc.result?.isError)) {
+            const limit = draftLimitReason(req.body.params.arguments);
+            if (limit) {
+              delete rpc.error;
+              rpc.id = requestId;
+              rpc.result = { ...rpc.result, ...failure(limit) };
+            }
+          }
           if (rpc.error) {
             rpc.id = requestId;
             rpc.error = { code: rpc.error.code, message: "요청 형식과 권한을 확인해 주세요." };
@@ -182,7 +216,7 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
             const reason = rpc.result.structuredContent?.reason;
             rpc.result = {
               ...failure(
-                typeof reason === "string" && Object.hasOwn(readReasons, reason)
+                typeof reason === "string" && Object.hasOwn(reasons, reason)
                   ? reason as Reason
                   : "invalid_input",
               ),

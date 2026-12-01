@@ -223,7 +223,7 @@ test("현재 직원 상태·동의·만료·자원으로 접근과 갱신을 제
   const access = f.tokens.get(digest(pair.access_token).toString("hex")),
     rotation = f.tokens.get(digest(pair.refresh_token).toString("hex"));
   f.state.role = "member";
-  assert.deepEqual((await f.api.authenticate(pair.access_token))?.scopes, ["erp:read"]);
+  assert.deepEqual((await f.api.authenticate(pair.access_token))?.scopes, ["erp:read","erp:request"]);
   f.state.active = false;
   assert.equal(await f.api.authenticate(pair.access_token), undefined);
   await assert.rejects(f.api.exchange(refresh(pair.refresh_token)));
@@ -268,6 +268,8 @@ test("한도 버킷은 직원 전체 연결을 공유하고, 분 10회·하루 1
   assert.equal(await api.limit("ip", "unknown"), false);
   for (let i = 0; i < 60; i++) assert.ok(await api.limit("protocol", "employee-a"));
   assert.equal(await api.limit("protocol", "employee-a"), false);
+  for(let i=0;i<2;i++) assert.ok(await api.limit("preview","employee-a"));
+  assert.equal(await api.limit("preview","employee-a"),false);
   assert.ok(argsSeen.every((a) => Buffer.isBuffer(a) && a.length === 32));
 });
 test("운영 SQL의 역할·두 scope·90일·직원 변경·RLS 및 관리 조회의 소유자 조건", async () => {

@@ -64,6 +64,8 @@ test("거래처 검색은 ERP 전용 토큰으로 조회하고 표시 가능한 
     const request = new URL(String(url));
     assert.equal(request.origin, "https://erp.example");
     assert.equal(request.pathname, "/api/erp/bot/clients");
+    assert.equal(new Headers(init?.headers).get("X-ERP-Read-Version"),"staff-v1");
+    assert.equal(new Headers(init?.headers).get("X-ERP-Slack-User-Id"),user);
     assert.equal(init?.method, "GET");
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer erp-fixture");
     assert.equal(init?.redirect, "error");

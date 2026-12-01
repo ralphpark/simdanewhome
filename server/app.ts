@@ -51,7 +51,7 @@ export async function setupApp(): Promise<Server> {
   const server = await registerRoutes(app);
   const secret = process.env.SESSION_SECRET!;
   app.use(mcpRoutes(new McpAccess(pool,secret),erpStore,secret));
-  app.use(["/api/mcp","/api/oauth","/api/erp/me/claude-connections"],mcpError);
+  app.use(["/api/mcp","/api/oauth","/api/erp/me/claude-connections","/api/erp/claude-confirm"],mcpError);
   app.use("/api/erp", createErpRouter(erpStore));
   // Also handles malformed JSON rejected before the workspace router.
   app.use("/api/erp", workspaceError);

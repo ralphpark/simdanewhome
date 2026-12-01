@@ -15,7 +15,7 @@ import {
 import { redactBoltaSensitiveText } from "../bolta-client";
 import type { db as appDb } from "../db";
 import { conflict, denied, missing, type BillContext } from "./billing-domain";
-import { ErpStoreError } from "./error";
+import { BillingRuleError, ErpStoreError } from "./error";
 
 export type BillingDb = typeof appDb;
 export type BillingTx = Parameters<Parameters<BillingDb["transaction"]>[0]>[0];
@@ -211,5 +211,5 @@ export async function hasOpenAttempt(tx: BillingTx, id: string) {
   )[0];
 }
 export function checkVersion(bill: BillContext["bill"], expected: number) {
-  if (bill.contentVersion !== expected) throw conflict();
+  if (bill.contentVersion !== expected) throw new BillingRuleError("version_changed");
 }

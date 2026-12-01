@@ -1,3 +1,4 @@
+import { confirmActions, type WriteTool } from "@shared/erp-mcp-confirm";
 import { useEffect, useState } from "react";
 import { Busy, Failure } from "./components";
 import { errorText, useErpQuery, useWorkspaceRequest } from "./api";
@@ -12,7 +13,7 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string;
 };
-type Activity = { staffName: string; at: string; tool: string; count: number | null };
+type Activity = { staffName: string; at: string; tool: string; action:string; count: number | null };
 const authEvents: Record<string, string> = {
   oauth_consent_granted: "연결 동의",
   oauth_code_exchanged: "인가 코드 교환",
@@ -65,6 +66,7 @@ export function ClaudeConnections({ role }: { role: "member" | "owner" }) {
       <label>
         커넥터 주소 <input readOnly value={address} onFocus={(e) => e.currentTarget.select()} />
       </label>
+      <p>작성 미리보기를 추가하려면 기존 연결을 끊고 Claude에서 다시 연결하세요. 동의 화면에서 ‘메모·청구 초안·승인 요청 미리보기’를 선택하세요.</p>
       <h2>{role === "owner" ? "직원별 연결된 Claude" : "내 연결된 Claude"}</h2>
       <p>끊으면 다음 요청부터 ERP 조회가 차단됩니다. 이미 대화에 전달한 결과는 Claude에 남습니다.</p>
       {query.isPending ? <Busy /> : query.isError ? <Failure error={query.error} retry={query.refetch} /> : (
@@ -74,7 +76,7 @@ export function ClaudeConnections({ role }: { role: "member" | "owner" }) {
             {query.data.items.map((c) => (
               <li key={c.id}>
                 <strong>{c.staffName} · {c.client}</strong>
-                <div>{c.scopes.includes("erp:payple:read") ? "ERP 조회 · 페이플 예치금" : "ERP 조회"}</div>
+                <div>{c.scopes.includes("erp:payple:read") ? "ERP 조회 · 페이플 예치금" : "ERP 조회"}{c.scopes.includes("erp:request") && " · 작성 미리보기"}</div>
                 <div>연결 {time(c.grantedAt)} · 만료 {time(c.expiresAt)}</div>
                 <div>최근 사용 {time(c.lastUsedAt)}</div>
                 <button
@@ -87,12 +89,12 @@ export function ClaudeConnections({ role }: { role: "member" | "owner" }) {
               </li>
             ))}
           </ul>
-          <h2>최근 연결·조회 활동</h2>
-          {!query.data.activity.length && <p>연결·조회 활동이 없습니다.</p>}
+          <h2>최근 Claude 활동</h2>
+          {!query.data.activity.length && <p>기록된 Claude 활동이 없습니다.</p>}
           <ul>
             {query.data.activity.map((a, i) => (
               <li key={i}>
-                {time(a.at)} · {a.staffName} · {authEvents[a.tool] ?? a.tool}
+                {time(a.at)} · {a.staffName} · {authEvents[a.tool] ?? (Object.hasOwn(confirmActions,a.tool) ? confirmActions[a.tool as WriteTool]+(a.action==="create"?" 확정":" 미리보기") : a.tool)}
                 {!authEvents[a.tool] && (a.count === null ? " · 반환 건수 없음" : ` · ${a.count}건`)}
               </li>
             ))}

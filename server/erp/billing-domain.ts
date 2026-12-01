@@ -3,9 +3,9 @@ import { z } from "zod";
 import { billIndustries, lineAmounts, singleLine, monthEnd, type Deadline } from "../../shared/erp-billing";
 import { billStatuses, taxTypes } from "../../shared/erp-options";
 import type { ErpBill, ErpClient, ErpSite } from "../../shared/erp-schema";
-import { billLinesInput, safeNote, isBusinessNumber } from "../../shared/erp-validation";
+import { billLinesInput, cleanErpJsonText, cleanErpText, safeNote, isBusinessNumber } from "../../shared/erp-validation";
 import type { BoltaClient, TaxInvoiceEnvironment } from "../bolta-client";
-import { ErpStoreError } from "./error";
+import { BillingRuleError, ErpStoreError } from "./error";
 import { supplierForIndustry } from "./supplier";
 
 export const conflict = (message = "처리 상태나 내용이 바뀌었습니다. 다시 확인해 주세요.") =>
@@ -77,7 +77,7 @@ export function normalizedLines(fields:LineFields, previous?:LineFields) {
     throw new ErpStoreError(400,"품목명과 공급가액을 입력해 주세요.");
   }
   const valid=billLinesInput.parse(lines), amounts=lineAmounts(valid,null);
-  if (amounts.supply === null) throw new ErpStoreError(400,"공급가액 합계 범위를 확인해 주세요.");
+  if (amounts.supply === null) throw new BillingRuleError("amount_out_of_range", 400);
   return {lineItems:valid,itemName:valid[0].name,supplyAmount:amounts.supply};
 }
 export function defaults(input: z.infer<typeof createBillInput>) {
@@ -125,7 +125,15 @@ export function validInvoiceClient(client: ErpClient) {
   }
   return number;
 }
-export function snapshot({ bill: b, client, site }: BillContext, environment: TaxInvoiceEnvironment) {
+export function snapshot(context: BillContext, environment: TaxInvoiceEnvironment, schemaVersion: 1 | 2 = 1) {
+  if (schemaVersion !== 1 && schemaVersion !== 2) throw conflict();
+  // Version 1 approvals must still compare against the exact data the employee originally approved.
+  const { bill, client: originalClient, site } = context;
+  const b = schemaVersion === 2 ? cleanErpJsonText(bill) : bill;
+  // Recipient identifiers always use their original domain validation.
+  const client = originalClient && schemaVersion === 2
+    ? { ...cleanErpJsonText(originalClient), invoiceEmail: originalClient.invoiceEmail, businessNumber: originalClient.businessNumber }
+    : originalClient;
   const invalid = (message: string): never => {
     throw new ErpStoreError(400, message);
   };
@@ -168,12 +176,12 @@ export function snapshot({ bill: b, client, site }: BillContext, environment: Ta
     })),
   };
   return {
-    schemaVersion: 1,
+    schemaVersion,
     environment,
     billId: b.id,
     clientId: client.id,
     siteId: b.siteId,
-    siteName: site?.name ?? null,
+    siteName: site && schemaVersion === 2 ? cleanErpText(site.name) : site?.name ?? null,
     title: b.title,
     clientName: client.name,
     industry: b.industry,
@@ -194,7 +202,7 @@ export function approvalView(value: Snapshot) {
 export function snapshotMatches(submission: Submission, context: BillContext, environment: TaxInvoiceEnvironment) {
   const { request, ...original } = submission;
   try {
-    return isDeepStrictEqual(original, snapshot(context, environment));
+    return isDeepStrictEqual(original, snapshot(context, environment, original.schemaVersion));
   } catch {
     return false;
   }

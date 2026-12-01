@@ -116,7 +116,7 @@ ERP가 권한 서버와 보호 자원 서버를 맡는다. DCR 없이 **CIMD**(�
 | `create_bill_draft` 청구 초안 | `clientId, siteId?, title, industry, supplyMonth, writtenOn, taxType, items[{name,amount}], amountBasis, requestKey` | 거래처·품목·과세유형·서버가 계산한 공급가액/세액/합계. 금액 기준이 불명확하면 두 해석을 안내하고 기준 선택 전에는 링크를 만들지 않는다. | 현재 거래처·현장의 소속을 확인하고 표시한 금액과 일치하는 1B 초안 한 건을 저장한다. |
 | `request_bill_approval` 승인 요청 | `billId, expectedVersion, requestKey` | 선택한 청구 번호·버전·금액·요청할 결재 종류 | 해당 초안 버전·활성 대표·기존 발행 시도·유사 완료 건을 다시 확인해 1B 승인 대기 한 건을 만든다. 지정 대표의 최종 발행 승인은 기존 절차에서 따로 받는다. |
 
-**링크 발급.** 서버가 고정한 `https://simda.kr/erp/claude/confirm`에 5분 만료의 일회용 확인표를 붙인다. 확인표는 서버가 인증 암호화한 값으로, 직원·연결·도구·`requestKey`·검증된 입력과 대상 버전 또는 미리보기 지문·만료에 묶는다. 확인표는 URL 프래그먼트로 전달해 서버 접근 로그에 남기지 않는다. 원문을 포함한 미리보기나 작성 대기 행을 DB에 저장하지 않는다. 확정 URL은 **서버가 만든 이 필드 한 곳에서만** 반환한다. ERP 자료에 적힌 URL은 계속 제외한다.
+**링크 발급.** 서버가 고정한 `https://simda.kr/erp/confirm/<불투명 ID>`에 5분 만료의 일회용 확인표를 붙인다. 확인표는 서버가 인증 암호화한 값으로, 직원·연결·도구·`requestKey`·검증된 입력과 대상 버전 또는 미리보기 지문·만료에 묶는다. 확인표는 URL 프래그먼트로 전달해 서버 접근 로그에 남기지 않는다. 원문을 포함한 미리보기나 작성 대기 행을 DB에 저장하지 않는다. 확정 URL은 **서버가 만든 이 필드 한 곳에서만** 반환한다. ERP 자료에 적힌 URL은 계속 제외한다.
 
 **열람과 확정.** 링크 페이지의 GET은 빈 화면 틀만 연다. 링크를 미리 읽는 앱이나 Claude가 페이지를 열어도 확인표를 소비하지 않는다. ERP 화면은 확인표를 주소 표시줄에서 제거하고 같은 출처의 검토 요청 본문에 전달한다. 데이터는 해당 직원의 활성 ERP 세션에서만 열리며 MCP Bearer는 사용할 수 없다. 로그인·계정 확인 뒤 웹은 확정할 전체 업무 내용·대상·금액을 보여 주고, 확인표와 직원 세션에 묶인 CSRF nonce를 발급한다. 직원이 **‘메모 저장’ / ‘초안 저장’ / ‘승인 요청 보내기’**를 눌렀을 때만 같은 출처의 POST가 실행된다. 확인 URL·확인표는 웹 로그·분석 도구·리퍼러에 남기지 않는다.
 
@@ -213,7 +213,7 @@ ERP의 기존 `zod@3.25.76`은 핸들러 입력 검증에 유지한다. SDK 내�
 
 ## 9. 운영 DB 변경 SQL 초안과 반영 규칙
 
-**미실행 · 추가형 초안.** A는 읽기 배포, B는 후속 작성 배포 때 각각 한 트랜잭션으로 적용한다. A에서 새 표와 기존 활동 표의 선택 열·CHECK·인덱스를 추가한다. B는 연결·토큰의 두 scope CHECK를 확장하고, 웹 확정 시 쓸 업무 메모·증적 표를 추가한다. 기존 열·데이터·동의 범위는 유지한다. 허용 출처에서 검증한 CIMD의 공개 client ID는 연결에, 실제 포트를 포함한 콜백은 인가 코드에 묶는다. DCR 등록 표나 클라이언트 비밀은 두지 않는다. 기존 직원·청구·은행·페이플·승인 결정 제약은 유지한다.
+**미실행 · 추가형 초안.** A는 읽기 배포, B는 후속 작성 배포 때 각각 한 트랜잭션으로 적용한다. A에서 새 표와 기존 활동 표의 선택 열·CHECK·인덱스를 추가한다. B는 연결·토큰의 두 scope CHECK를 확장하고, 웹 확정 증적 표 한 개를 추가한다. 업무 메모는 기존 ERP 활동 메모에 저장한다. 기존 열·데이터·동의 범위는 유지한다. 허용 출처에서 검증한 CIMD의 공개 client ID는 연결에, 실제 포트를 포함한 콜백은 인가 코드에 묶는다. DCR 등록 표나 클라이언트 비밀은 두지 않는다. 기존 직원·청구·은행·페이플·승인 결정 제약은 유지한다.
 
 **A. 직원 연결·코드·토큰·감사·한도**
 
@@ -299,54 +299,11 @@ REVOKE ALL ON TABLE public.erp_mcp_connections, public.erp_mcp_codes,
 
 **B. 작성 미리보기 권한·웹 확정 증적**
 
-```sql
-BEGIN;
-DO $$ BEGIN
-  IF current_user <> 'simda_app' THEN RAISE EXCEPTION 'simda_app 필요'; END IF;
-END $$;
+운영 SQL은 기존 연결과 토큰의 범위 CHECK를 넓히고 확정 증적 표를 추가한다. 기존 연결의 동의 값은 유지된다. 메모는 ERP 웹과 같은 활동 메모 경로에 저장한다. [묶음 B 운영 SQL](PHASE1BP-B.sql)
 
--- 같은 트랜잭션에서 확장 제약을 먼저 검증한 뒤 A의 제약만 교체한다.
-ALTER TABLE public.erp_mcp_connections
-  ADD CONSTRAINT erp_mcp_connections_scopes_b CHECK (
-    scopes @> ARRAY['erp:read'] AND scopes <@ ARRAY['erp:read','erp:payple:read','erp:request']) NOT VALID;
-ALTER TABLE public.erp_mcp_tokens
-  ADD CONSTRAINT erp_mcp_tokens_scopes_b CHECK (
-    scopes @> ARRAY['erp:read'] AND scopes <@ ARRAY['erp:read','erp:payple:read','erp:request']) NOT VALID;
-ALTER TABLE public.erp_mcp_connections VALIDATE CONSTRAINT erp_mcp_connections_scopes_b;
-ALTER TABLE public.erp_mcp_tokens VALIDATE CONSTRAINT erp_mcp_tokens_scopes_b;
-ALTER TABLE public.erp_mcp_connections DROP CONSTRAINT erp_mcp_connections_scopes_a;
-ALTER TABLE public.erp_mcp_tokens DROP CONSTRAINT erp_mcp_tokens_scopes_a;
+미리보기에는 증적 행을 만들지 않는다. 웹 확정 시 직원과 요청 키를 잠그고 업무 저장·확정 활동·증적을 같은 트랜잭션에 기록한다. 증적의 기본키는 `(staff_id, request_key)`다. 확정된 키로 다시 요청하면 같은 입력에는 ‘이미 저장된 요청입니다(최초 결과)’를 정상 응답으로 돌려주고, 다른 입력에는 내용 충돌을 안내한다. 롤백 후에는 유효한 링크로 다시 확정할 수 있다.
 
-CREATE TABLE public.erp_mcp_notes (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  author_id uuid NOT NULL REFERENCES public.erp_staff(id),
-  client_id uuid REFERENCES public.erp_clients(id), site_id uuid REFERENCES public.erp_sites(id),
-  channel_id uuid REFERENCES public.erp_channels(id), bill_id uuid REFERENCES public.erp_bills(id),
-  body text NOT NULL CHECK (char_length(btrim(body)) BETWEEN 1 AND 1000),
-  created_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (num_nonnulls(client_id, site_id, channel_id, bill_id) = 1)
-);
-CREATE TABLE public.erp_mcp_write_receipts (
-  staff_id uuid NOT NULL REFERENCES public.erp_staff(id), request_key uuid NOT NULL,
-  tool_name text NOT NULL CHECK (tool_name IN ('add_note','create_bill_draft','request_bill_approval')),
-  input_hmac bytea NOT NULL CHECK (octet_length(input_hmac) = 32),
-  note_id uuid REFERENCES public.erp_mcp_notes(id), bill_id uuid REFERENCES public.erp_bills(id),
-  approval_id uuid REFERENCES public.erp_approvals(id), created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (staff_id, request_key),
-  CHECK ((tool_name='add_note' AND note_id IS NOT NULL AND bill_id IS NULL AND approval_id IS NULL)
-      OR (tool_name='create_bill_draft' AND note_id IS NULL AND bill_id IS NOT NULL AND approval_id IS NULL)
-      OR (tool_name='request_bill_approval' AND note_id IS NULL AND bill_id IS NOT NULL AND approval_id IS NOT NULL))
-);
-ALTER TABLE public.erp_mcp_notes ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.erp_mcp_write_receipts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.erp_mcp_notes, public.erp_mcp_write_receipts
-  FROM PUBLIC, anon, authenticated;
--- 공통 점검에서 새 표 2개와 scope CHECK를 교체한 연결·토큰 표 2개를 확인한 뒤 COMMIT.
-```
-
-MCP 미리보기 발급 시에는 두 B 표에 행을 만들지 않는다. 웹 확정 시 직원·요청 키에 잠금을 잡고 같은 트랜잭션에서 업무 저장과 확정 증적을 기록한다. 증적의 기본키 `(staff_id, request_key)`가 일회용 확인표의 소비 기록이다. 기존 증적과 도구명·정규화 입력의 HMAC이 일치하면 중복 저장 없이 최초 결과를 안내한다. 다른 내용에는 충돌을 돌려주고, 업무 트랜잭션이 롤백되면 소비 기록도 남기지 않는다. 입력 지문 키는 증적의 재시도 기간 동안 유지한다.
-
-**공통 운영 점검.** 각 묶음에서 Drizzle 정의와 생성 SQL을 대조한 후, 승인된 운영자가 simda에 `simda_app`으로 적용한다. `drizzle-kit push`·Supabase 관리 도구의 자동 마이그레이션은 사용하지 않는다. 아래 대상 목록은 A 예시이며 B에서는 `erp_mcp_notes`, `erp_mcp_write_receipts`, `erp_mcp_connections`, `erp_mcp_tokens` 네 이름을 사용한다. 이름 누락 0, 실제 표 주인 일치, RLS 켜짐, 정책·클라이언트 유효 권한 없음이 모두 맞아야 커밋한다. A의 기존 `erp_activity`에서는 이전 행의 새 열이 모두 NULL인지와 신규 CHECK·인덱스 생성도 검사한다. A는 연결과 토큰의 CHECK가 읽기 두 범위만 허용하고 연결 만료 상한이 90일인지 확인한다. B는 교체된 두 CHECK 모두 검증되었는지, 기존 연결·토큰의 scopes가 바뀌지 않았는지 대조한 뒤 새 동의를 연다. 실패 시 롤백, 커밋 뒤 새 연결로 재검사한다. [1A 운영 DB 규칙](PHASE1A-DESIGN.md)
+**공통 운영 점검.** 각 묶음에서 Drizzle 정의와 생성 SQL을 대조한 후, 승인된 운영자가 simda에 `simda_app`으로 적용한다. `drizzle-kit push`·Supabase 관리 도구의 자동 마이그레이션은 사용하지 않는다. 아래 대상 목록은 A 예시이며 B에서는 `erp_mcp_write_receipts`, `erp_mcp_connections`, `erp_mcp_tokens` 세 표를 검사한다. 이름 누락 0, 실제 표 주인 일치, RLS 켜짐, 정책·클라이언트 유효 권한 없음이 모두 맞아야 커밋한다. A의 기존 `erp_activity`에서는 이전 행의 새 열이 모두 NULL인지와 신규 CHECK·인덱스 생성도 검사한다. A는 연결과 토큰의 CHECK가 읽기 두 범위만 허용하고 연결 만료 상한이 90일인지 확인한다. B는 교체된 두 CHECK 모두 검증되었는지, 기존 연결·토큰의 scopes가 바뀌지 않았는지 대조한 뒤 새 동의를 연다. 실패 시 롤백, 커밋 뒤 새 연결로 재검사한다. [1A 운영 DB 규칙](PHASE1A-DESIGN.md)
 
 ```sql
 WITH targets(name) AS (VALUES ('erp_mcp_connections'), ('erp_mcp_codes'),
@@ -357,7 +314,7 @@ SELECT t.name, c.relkind, pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),
       ('REFERENCES'),('TRIGGER')) v(n) WHERE has_table_privilege(r.n,c.oid,v.n)) AS client_has_privilege
 FROM targets t LEFT JOIN pg_class c ON c.oid=to_regclass('public.' || t.name);
--- 결과 행 수 = A 5 / B 4, 각각 relkind='r', owner='simda_app', rls=true,
+-- 결과 행 수 = A 5 / B 3, 각각 relkind='r', owner='simda_app', rls=true,
 -- has_policy=false, client_has_privilege=false이면 COMMIT. 아니면 ROLLBACK.
 ```
 

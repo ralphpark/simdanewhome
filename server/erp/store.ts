@@ -1,3 +1,4 @@
+import { writeUnit, type WriteUnit } from "./mcp/write-store";
 import { PaypleBalance } from "./payple-balance";
 import { PaypleWithdrawals } from "./payple-withdrawals";
 import { PaymentService } from "./payment-ledger";
@@ -50,6 +51,7 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T>;
   withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T>;
   payple: PaypleBalance;
   withdrawals: PaypleWithdrawals;
@@ -205,6 +207,13 @@ export class DrizzleErpStore implements ErpStore {
     this.payments = new PaymentService(db);
     this.bank = new BankStore(db);
     this.billing = new BillingService(db);
+  }
+  withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T> {
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`set local statement_timeout = '8s'`);
+      const scoped = new DrizzleErpStore(Object.assign(tx, { $client: this.db.$client }));
+      return work(writeUnit(tx, scoped));
+    });
   }
   withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T> {
     return this.db.transaction(async tx=>{
