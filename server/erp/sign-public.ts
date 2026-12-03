@@ -9,13 +9,13 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { cleanErpText } from "../../shared/erp-validation";
-import { declineReasons } from "../../shared/erp-sign";
+import { declineReasons, typedNameMismatch } from "../../shared/erp-sign";
 import { clientAddress, tooMany } from "./mcp/transport";
 import { ErpStoreError } from "./error";
 import type { SigningService } from "./sign-service";
 import { sha256 } from "./quote-pdf";
 
-const base = "/api/erp/sign", cookie = "__Host-simda-sign";
+const base = "/api/erp/sign", cookie = "__Host-simda-sign-";
 const headers = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
@@ -37,20 +37,22 @@ export function signPublic(
   const fail = () => new ErpStoreError(410, "서명 페이지를 다시 열어 주세요.");
   type Session = { id: string; viewId: string; csrf: string; until: number; done?: boolean };
   function session(req: Request): Session {
+    const parsed = z.string().uuid().safeParse(req.query.v);
+    if (!parsed.success) throw fail();
+    const prefix = cookie + parsed.data + "=";
     const value =
-      (req.headers.cookie ?? "").split(/;\s*/).find((k) => k.startsWith(cookie + "="))?.slice(cookie.length + 1) ??
-        "";
+      (req.headers.cookie ?? "").split(/;\s*/).find((k) => k.startsWith(prefix))?.slice(prefix.length) ?? "";
     const [payload, sig, ...rest] = value.split(".");
     if (!payload || !sig || rest.length || payload.length > 800) throw fail();
     const a = Buffer.from(mac(payload)), b = Buffer.from(sig);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw fail();
     const v = JSON.parse(Buffer.from(payload, "base64url").toString()) as Session;
-    if (v.until <= Date.now()) throw fail();
+    if (v.viewId !== parsed.data || req.get("X-Sign-CSRF") !== v.csrf || v.until <= Date.now()) throw fail();
     return v;
   }
   function attach(res: Response, v: Session) {
     const p = Buffer.from(JSON.stringify(v)).toString("base64url");
-    res.cookie(cookie, p + "." + mac(p), {
+    res.cookie(cookie + v.viewId, p + "." + mac(p), {
       httpOnly: true,
       secure: true,
       sameSite: "strict",
@@ -69,10 +71,19 @@ export function signPublic(
     };
   };
   router.use(["/sign", base], (_req, res, next) => {
+    res.on("finish", () => {
+      if (res.statusCode >= 400) {
+        console.warn("[공개 서명]", { name: res.locals.signErrorName ?? "HttpError", status: res.statusCode });
+      }
+    });
     res.set(headers);
     next();
   });
   router.get("/sign", (_req, res) => res.type("html").send(shell));
+  router.use(
+    /^\/sign(?!-assets(?:\/|$))/i,
+    (_req, res) => res.set(headers).status(404).type("text").send("서명 링크를 확인해 주세요."),
+  );
   router.use(base, (req, res, next) => {
     if (req.method === "POST" && req.get("origin") !== origin) {
       return res.status(403).json({ message: "서명 페이지에서 다시 시도해 주세요." });
@@ -102,13 +113,13 @@ export function signPublic(
         csrf,
         until: Math.min(Date.now() + 30 * 60000, Date.parse(v.expiresAt)),
       });
-      res.json({ ...v.details, csrf });
+      res.json({ ...v.details, csrf, viewId: v.viewId });
     }),
   );
   router.use(base, (req, res, next) => {
     try {
       const v = session(req);
-      if (req.method === "POST" && (req.get("X-Sign-CSRF") !== v.csrf || v.done && req.path !== "/submit")) {
+      if (req.method === "POST" && v.done && !["/submit", "/delivery"].includes(req.path)) {
         throw fail();
       }
       res.locals.sign = v;
@@ -117,23 +128,29 @@ export function signPublic(
       next(error);
     }
   });
-  router.get(
-    base + "/original",
-    handle(async (req, res) => {
-      const v = res.locals.sign;
-      if (v.done) throw fail();
-      const disposition = req.query.download === "1" ? "attachment" : "inline";
-      res.type("application/pdf").set("Content-Disposition", disposition + '; filename="quote.pdf"').send(
-        await s.file(v.id, v.viewId, false),
-      );
-    }),
-  );
-  router.get(
-    base + "/completed",
+  for (const kind of ["original", "completed"] as const) {
+    router.get(
+      base + "/" + kind,
+      handle(async (req, res) => {
+        const v = res.locals.sign, signed = kind === "completed";
+        if (!!v.done !== signed) throw fail();
+        const bytes = await s.file(v.id, v.viewId, signed);
+        res.set("Content-Security-Policy", "frame-ancestors 'none'").type("application/pdf")
+          .set(
+            "Content-Disposition",
+            (req.query.download === "1" ? "attachment" : "inline") + '; filename="' +
+              (signed ? "signed" : "quote") + '.pdf"',
+          ).send(bytes);
+      }),
+    );
+  }
+  router.post(
+    base + "/delivery",
     handle(async (_req, res) => {
       const v = res.locals.sign;
       if (!v.done) throw fail();
-      res.type("application/pdf").attachment("signed.pdf").send(await s.file(v.id, v.viewId, true));
+      await s.dispatchCompleted(v.id);
+      res.sendStatus(204);
     }),
   );
   router.post(
@@ -154,8 +171,8 @@ export function signPublic(
       const { reason } = z.object({ reason: z.enum(declineReasons), confirmed: z.literal(true) }).strict().parse(
         req.body,
       );
-      await s.decline(v.id, reason);
-      res.clearCookie(cookie, { path: "/", secure: true, httpOnly: true, sameSite: "strict" }).json({
+      await s.decline(v.id, reason, connection(req));
+      res.clearCookie(cookie + v.viewId, { path: "/", secure: true, httpOnly: true, sameSite: "strict" }).json({
         closed: true,
       });
     }),
@@ -169,15 +186,28 @@ export function signPublic(
       : err instanceof z.ZodError || err?.status === 400
       ? 400
       : 503;
-    res.status(status).json({
-      message: err instanceof ErpStoreError
-        ? err.message
-        : status === 413
-        ? "서명 자료가 너무 큽니다."
-        : status === 400
-        ? "서명 입력을 확인해 주세요."
-        : "서명 요청을 처리할 수 없습니다.",
-    });
+    const mismatch = err instanceof z.ZodError &&
+      err.issues.some((issue) => issue.code === "custom" && issue.message === typedNameMismatch);
+    const name = err instanceof ErpStoreError
+      ? "ErpStoreError"
+      : err instanceof z.ZodError
+      ? "ZodError"
+      : err instanceof SyntaxError
+      ? "SyntaxError"
+      : err instanceof RangeError
+      ? "RangeError"
+      : "Error";
+    res.locals.signErrorName = name;
+    const message = mismatch
+      ? typedNameMismatch
+      : status === 410
+      ? "사용할 수 없는 서명 링크입니다. 담당자에게 새 링크를 요청해 주세요."
+      : status === 413
+      ? "서명 자료가 너무 큽니다."
+      : status === 400
+      ? "서명 입력을 확인해 주세요."
+      : "서명 요청을 처리할 수 없습니다.";
+    res.status(status).json({ message });
   };
   router.use(base, errors);
   return router;

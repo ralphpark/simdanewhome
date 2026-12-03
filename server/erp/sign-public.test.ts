@@ -3,10 +3,11 @@ import test from "node:test";
 import express from "express";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { sendSignMail } from "./sign-mail";
 import { signFixture } from "./test-helpers/sign-fixture";
 import { signPublic } from "./sign-public";
 import { signEvents, signEvidence } from "../../shared/erp-schema";
@@ -15,8 +16,12 @@ import { McpAccess } from "./mcp/access";
 import { PDFDocument } from "pdf-lib";
 import { sha256 } from "./quote-pdf";
 
-async function local(t: import("node:test").TestContext, limit = async (_k: string, _v: string) => true) {
-  const s = await signFixture(),
+async function local(
+  t: import("node:test").TestContext,
+  limit = async (_k: string, _v: string) => true,
+  mail?: typeof sendSignMail,
+) {
+  const s = await signFixture(!!mail, mail),
     inv = await s.manual(),
     app = express(),
     paths: string[] = [],
@@ -36,11 +41,15 @@ async function local(t: import("node:test").TestContext, limit = async (_k: stri
   app.use(signPublic(s.service, "fixture-secret", limit, origin));
   app.use("/sign-assets", express.static("public/sign-assets"));
   const post = (path: string, body: unknown, cookie = "", csrf = "", from = origin) =>
-    fetch(origin + "/api/erp/sign/" + path, {
-      method: "POST",
-      headers: { Origin: from, "Content-Type": "application/json", Cookie: cookie, "X-Sign-CSRF": csrf },
-      body: JSON.stringify(body),
-    });
+    fetch(
+      origin + "/api/erp/sign/" + path +
+        (cookie ? "?v=" + cookie.split("=")[0].replace("__Host-simda-sign-", "") : ""),
+      {
+        method: "POST",
+        headers: { Origin: from, "Content-Type": "application/json", Cookie: cookie, "X-Sign-CSRF": csrf },
+        body: JSON.stringify(body),
+      },
+    );
   return { s, inv, origin, post, paths, logs };
 }
 test("GET·HEAD 미리보기 무기록, 프래그먼트·IP 로그 가림, 출처·CSRF·속도·본문 상한", async (t) => {
@@ -78,8 +87,8 @@ test("GET·HEAD 미리보기 무기록, 프래그먼트·IP 로그 가림, 출�
   assert.match(cookie, /SameSite=Strict/);
   const view = await res.json();
   for (const [query, disposition] of [["", "inline"], ["?download=1", "attachment"]]) {
-    const pdf = await fetch(origin + "/api/erp/sign/original" + query, {
-      headers: { cookie: cookie.split(";")[0] },
+    const pdf = await fetch(origin + "/api/erp/sign/original?v=" + view.viewId + query.replace("?", "&"), {
+      headers: { cookie: cookie.split(";")[0], "X-Sign-CSRF": view.csrf },
     });
     assert.ok(pdf.headers.get("content-disposition")?.startsWith(disposition));
     assert.equal(sha256(Buffer.from(await pdf.arrayBuffer())), view.hash);
@@ -185,20 +194,185 @@ test("로컬 Chrome 360px에서 내용 열람·타자 서명·완료 PDF 내려�
   }
   await cmd("Page.navigate", { url: origin + "/sign#" + inv.token });
   await rendered("#open:not(:disabled)");
-  assert.ok(await evaluate("location.hash.length===0"));
+  assert.ok(await evaluate("location.hash.length>1"));
+  await cmd("Page.reload");
+  await rendered("#open:not(:disabled)");
+  assert.ok(await evaluate("location.hash.length>1"));
   assert.equal(s.rows(signEvents).length, 0);
   await evaluate('document.querySelector("#open").click()');
   await rendered("form");
+  assert.ok(await evaluate("location.hash.length===0"));
+  await rendered("#pdf a[download]");
+  assert.ok(await evaluate("document.querySelector('#pdf a').href.startsWith('blob:')"));
+  assert.ok(await evaluate("document.querySelector('#procedure').hidden"));
+  await evaluate(
+    "(()=>{let r=document.querySelector('#reason');r.value='기관 지정 절차 필요';r.dispatchEvent(new Event('change'));})()",
+  );
+  assert.ok(await evaluate("!document.querySelector('#procedure').hidden"));
   assert.ok(await evaluate("document.documentElement.scrollWidth<=360"));
   await evaluate(
     `(()=>{const f=document.querySelector('form');f.elements.name.value='이정원';f.elements.capacity.value='시설팀장';f.querySelector('[value=typed]').click();f.elements.typed.value='이정원';f.elements.consent.click();f.requestSubmit();})()`,
   );
   await rendered("#hash");
-  const bytes = await evaluate(
-    `(async()=>{const r=await fetch(document.querySelector('a[download]').href);return [...new Uint8Array(await r.arrayBuffer())];})()`,
-  );
-  assert.equal((await PDFDocument.load(Buffer.from(bytes))).getPageCount(), 2);
-  assert.equal(sha256(Buffer.from(bytes)), s.rows(signEvidence)[0].completedHash);
+  await rendered("#pdf a[download]");
+  await cmd("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir });
+  await cmd("Runtime.evaluate", {
+    expression: "document.querySelector('#pdf a[download]').click()",
+    userGesture: true,
+  });
+  const downloaded = join(dir, "signed.pdf");
+  for (let n = 0; n < 100 && !existsSync(downloaded); n++) await delay(40);
+  const bytes = readFileSync(downloaded);
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 2);
+  assert.equal(sha256(bytes), s.rows(signEvidence)[0].completedHash);
+  const url = await evaluate("document.querySelector('#pdf a').href");
+  await cmd("Runtime.evaluate", { expression: "document.querySelector('#pdf a').click()", userGesture: true });
+  let opened: string | undefined;
+  for (let n = 0; n < 60 && !opened; n++) {
+    const ts = await cmd("Target.getTargets");
+    opened = ts.targetInfos.find((t: { url: string; targetId: string }) => t.url === url)?.targetId;
+    if (!opened) await delay(40);
+  }
+  assert.ok(opened, "완료 PDF 별도 탭 열기");
+  const previous = sid;
+  const viewer = (await cmd("Target.attachToTarget", { targetId: opened, flatten: true })).sessionId;
+  let painted = false;
+  for (let n = 0; n < 24 && !painted; n++) {
+    sid = viewer;
+    assert.equal(await evaluate("document.contentType"), "application/pdf");
+    const screen = await cmd("Page.captureScreenshot", { format: "png" });
+    sid = previous;
+    // 문서의 흰 종이와 초록색 심다 견적 글자가 실제 뷰어에 그려졌는지 확인한다.
+    painted = await evaluate(
+      `(async()=>{const img=new Image();img.src="data:image/png;base64,"+${JSON.stringify(screen.data)};
+      await img.decode();const c=document.createElement("canvas");c.width=img.width;c.height=img.height;
+      const ctx=c.getContext("2d");ctx.drawImage(img,0,0);const p=ctx.getImageData(0,0,c.width,c.height).data;let paper=0,ink=0;
+      for(let i=0;i<p.length;i+=4){if(p[i]>248&&p[i+1]>248&&p[i+2]>248)paper++;
+      if(p[i+1]-p[i]>18&&p[i+1]>p[i+2]&&p[i+1]<200)ink++;}return paper>p.length/40 && ink>60;})()`,
+    );
+    if (!painted) await delay(120);
+  }
+  assert.ok(painted, "PDF 뷰어에 견적 내용 표시");
   assert.ok(paths.every((v) => !v.includes(inv.token)));
   assert.equal(await evaluate("document.referrer"), "");
+});
+test("서로 다른 초대 탭의 PDF는 해당 열람 쿠키·CSRF·열람 ID가 모두 일치해야 열린다", async (t) => {
+  const { s, inv, origin, post } = await local(t);
+  const { randomUUID } = await import("node:crypto");
+  const id = (await s.quotes.create(s.member, { ...s.input, title: "다른 현장 견적" }, randomUUID())).id;
+  const secondPdf = await s.quotes.document(id, 1, 1, s.member);
+  await s.quotes.freeze(id, s.member, s.first, secondPdf.hash);
+  const approval = await s.service.request(id, s.member, { ...s.first, mode: "manual", requestKey: randomUUID() });
+  await s.service.decision(approval.id, s.owner, "approve", { expectedVersion: 1 });
+  const detail = await s.service.detail(id, s.owner);
+  const secondToken = (await s.service.issue(detail.requests[0].id, s.owner, "manual")).link!.split("#")[1];
+  async function tab(token: string) {
+    const res = await post("view", { token });
+    assert.equal(res.status, 200);
+    return { ...await res.json(), cookie: res.headers.get("set-cookie")!.split(";")[0] };
+  }
+  const one = await tab(inv.token), two = await tab(secondToken);
+  assert.notEqual(one.hash, two.hash);
+  const jar = one.cookie + "; " + two.cookie;
+  async function pdf(kind: string, viewId: string, csrf: string, cookie = jar) {
+    return fetch(origin + "/api/erp/sign/" + kind + "?v=" + viewId, { headers: { cookie, "X-Sign-CSRF": csrf } });
+  }
+  for (const v of [one, two]) {
+    const res = await pdf("original", v.viewId, v.csrf);
+    assert.equal(res.status, 200);
+    assert.equal(sha256(Buffer.from(await res.arrayBuffer())), v.hash);
+    assert.equal(res.headers.get("content-security-policy"), "frame-ancestors 'none'");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal((await pdf("original", v.viewId, "")).status, 410);
+  }
+  assert.equal((await pdf("original", one.viewId, two.csrf)).status, 410);
+  assert.equal((await pdf("original", one.viewId, one.csrf, two.cookie)).status, 410);
+  const signed = await post("submit", s.signer, one.cookie, one.csrf);
+  assert.equal(signed.status, 200);
+  const signedCookie = signed.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await pdf("completed", one.viewId, "", signedCookie)).status, 410);
+  assert.equal((await pdf("completed", one.viewId, two.csrf, signedCookie)).status, 410);
+  assert.equal((await pdf("completed", one.viewId, one.csrf, signedCookie)).status, 200);
+  assert.equal((await pdf("original", two.viewId, two.csrf, two.cookie)).status, 200);
+});
+test("익명 응답은 이름 불일치를 안내하고 내부 원인은 오류 이름·상태만 기록한다", async (t) => {
+  const { s, inv, origin, post } = await local(t), logs = t.mock.method(console, "warn", () => {});
+  const viewed = await post("view", { token: inv.token }),
+    v = await viewed.json(),
+    cookie = viewed.headers.get("set-cookie")!.split(";")[0];
+  const mismatch = await post(
+    "submit",
+    { ...s.signer, signature: { method: "typed", text: "다른 이름" } },
+    cookie,
+    v.csrf,
+  );
+  assert.equal(mismatch.status, 400);
+  assert.equal((await mismatch.json()).message, "서명자 이름과 타자 서명이 일치해야 합니다.");
+  const { ErpStoreError } = await import("./error");
+  t.mock.method(s.service, "file", async () => {
+    throw new ErpStoreError(409, "내부 원장 경로 고객@example.invalid");
+  });
+  const res = await fetch(origin + "/api/erp/sign/original?v=" + v.viewId, {
+    headers: { cookie, "X-Sign-CSRF": v.csrf },
+  });
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { message: "서명 요청을 처리할 수 없습니다." });
+  assert.deepEqual(logs.mock.calls.map((c) => c.arguments), [["[공개 서명]", { name: "ZodError", status: 400 }], [
+    "[공개 서명]",
+    { name: "ErpStoreError", status: 409 },
+  ]]);
+  const decline = await post("decline", { reason: "조건 조정 요청", confirmed: true }, cookie, v.csrf);
+  assert.equal(decline.status, 200);
+  const event = s.rows(signEvents).find((row) => row.event === "declined");
+  assert.ok(event?.ip && event?.device);
+});
+test("잘못된 서명 경로는 독립 404로 끝나고 SPA 채널톡도 시작하지 않는다", async (t) => {
+  const { origin, inv, s } = await local(t);
+  const bad = await fetch(origin + "/sign/xxx#" + inv.token);
+  assert.equal(bad.status, 404);
+  assert.match(bad.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+  assert.doesNotMatch(await bad.text(), /ChannelIO|<script|googleapis/);
+  assert.equal(s.rows(signEvents).length, 0);
+  const { runInNewContext } = await import("node:vm");
+  const html = readFileSync("client/index.html", "utf8"),
+    script = html.match(/<script>\s*([\s\S]*?ChannelIO[\s\S]*?)<\/script>/)![1];
+  for (const path of ["/sign", "/sign/xxx", "/SIGN/xxx"]) {
+    const window = { location: { pathname: path } };
+    runInNewContext(script, { window });
+    assert.ok(!("ChannelIO" in window));
+  }
+});
+test("SMTP가 대기 중이어도 서명 응답과 완료본 PDF를 바로 받고 양쪽 송달은 후속 처리된다", async (t) => {
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>((r) => {
+      release = r;
+    }),
+    entered = new Promise<void>((r) => {
+      started = r;
+    });
+  const { s, post, inv, origin } = await local(t, undefined, async () => {
+    started();
+    await gate;
+    return "accepted";
+  });
+  const res = await post("view", { token: inv.token }),
+    tab = await res.json(),
+    cookie = res.headers.get("set-cookie")!.split(";")[0];
+  const signed = await post("submit", s.signer, cookie, tab.csrf);
+  assert.equal(signed.status, 200);
+  assert.equal(s.messages.length, 0);
+  const done = signed.headers.get("set-cookie")!.split(";")[0], dispatch = post("delivery", {}, done, tab.csrf);
+  try {
+    await entered;
+    const pdf = await fetch(origin + "/api/erp/sign/completed?v=" + tab.viewId, {
+      headers: { cookie: done, "X-Sign-CSRF": tab.csrf },
+    });
+    assert.equal(pdf.status, 200);
+    assert.equal(sha256(Buffer.from(await pdf.arrayBuffer())), (await signed.json()).hash);
+  } finally {
+    release();
+  }
+  assert.equal((await dispatch).status, 204);
+  assert.deepEqual(s.messages.map((m) => m.purpose), ["signed_customer", "signed_company"]);
 });

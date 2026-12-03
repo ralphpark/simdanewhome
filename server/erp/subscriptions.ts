@@ -205,7 +205,7 @@ async function periods(tx: Tx, ctx: Context, period: Terms, today: string) {
   const end = lastSupplyDay(period.currentEndOn, period.stopOn);
   if (end < today) {
     await record(tx, ctx, "ended", end, period.stopOn ? "정기관리 해지" : "정기관리 만료", null);
-    const retainThrough = (Number(end.slice(0, 4)) + 10) + "-12-31";
+    const retainThrough = (Number((period.stopOn ?? end).slice(0, 4)) + 10) + "-12-31";
     if (ctx.contract.retainThrough !== retainThrough) {
       await tx.update(c).set({ retainThrough }).where(eq(c.id, ctx.contract.id));
     }

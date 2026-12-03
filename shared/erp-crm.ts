@@ -88,6 +88,7 @@ export function canMoveOpportunity(assignedTo: string, staff: { id: string; role
 export function allowedStages(from: OpportunityStage): OpportunityStage[] {
   if (from === "inquiry") return ["consult", "lost"];
   if (from === "consult") return ["inquiry", "lost"];
+  if (from === "sent") return ["consult","lost"];
   if (from === "lost") return ["consult"];
   return [];
 }

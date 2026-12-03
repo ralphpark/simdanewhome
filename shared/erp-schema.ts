@@ -499,6 +499,7 @@ export const erpQuoteFiles = pgTable(
 export const signRequests = pgTable("erp_sign_requests", {
   id: uuid("id").primaryKey().defaultRandom(),
   quoteId: uuid("quote_id").notNull(), revisionId: uuid("revision_id").notNull(),
+  requesterName:text("requester_name"),approverName:text("approver_name"),
   approvalId: uuid("approval_id").unique().notNull(), tokenHash: text("token_hash").unique(),
   expiresAt: time("expires_at").notNull(), state: text("state", { enum: signStates }).notNull(),
   createdAt: time("created_at").notNull().defaultNow(), closedAt: time("closed_at"),

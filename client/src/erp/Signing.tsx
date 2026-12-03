@@ -129,15 +129,17 @@ export function SignaturePanel(
               {purposeLabels[d.purpose]} · {deliveryLabels[d.state]}
               {owner && progress.data.smtp && d.purpose !== "invitation" &&
                 (d.purpose === "signed_customer" || v.hasArchiveTarget) &&
-                ["failed", "off", "pending"].includes(d.state) && (
+                ["failed", "off", "pending","review"].includes(d.state) && (
                 <button
                   disabled={busy}
                   onClick={() =>
                     act(async () => {
-                      await send("signature-requests/" + v.id + "/retry", "POST", { purpose: d.purpose });
+                      const review=d.state==="review";
+                      if(review && !window.confirm("수신처에 미수신을 확인했습니까? 같은 메일 번호로 다시 보냅니다."))return;
+                      await send("signature-requests/" + v.id + "/retry", "POST", { purpose: d.purpose, ...(review&&{confirmedAttempt:d.attempts}) });
                     })}
                 >
-                  메일 다시 처리
+                  {d.state==="review"?"미수신 확인 후 다시 보내기":"메일 다시 처리"}
                 </button>
               )}
             </div>

@@ -69,7 +69,7 @@ function useMoveFocus() {
 function MoveForm({ row, stage, done }: { row: OpportunityCard; stage: OpportunityStage; done: (result: MoveResult) => void }) {
   const send = useWorkspaceRequest(), dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const reason = stage === "lost" || row.stage === "lost";
+  const reason = stage === "lost" || row.stage === "lost" || row.stage==="sent";
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();

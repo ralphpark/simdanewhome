@@ -158,10 +158,10 @@ export function quoteWebRoutes(store: ErpStore) {
       if (res.locals.erpStaff.role !== "owner") {
         throw new ErpStoreError(403, "대표만 송달을 재시도할 수 있습니다.");
       }
-      const { purpose } = z.object({ purpose: z.enum(["signed_customer", "signed_company"]) }).strict().parse(
+      const { purpose,confirmedAttempt } = z.object({ purpose: z.enum(["signed_customer", "signed_company"]), confirmedAttempt:z.number().int().positive().optional() }).strict().parse(
         req.body,
       );
-      await signing.sendCompleted(uuid.parse(req.params.id), purpose, staff(res));
+      await signing.sendCompleted(uuid.parse(req.params.id), purpose, staff(res),confirmedAttempt);
       res.json({ ok: true });
     }),
   );

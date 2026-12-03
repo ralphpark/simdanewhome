@@ -328,7 +328,8 @@ function QuoteSheet(
                     </div>
                   ))}
                 </dl>
-                <SignaturePanel key={data.id + "/" + r.revision} defaultReplyTo={t.supplier.email} id={data.id} revision={r.revision} version={r.contentVersion} canRequest={!!(current&&!data.archivedAt&&r.frozenAt)} staffId={staffId} owner={owner}/>
+                {current && !data.archivedAt && r.frozenAt && t.templateVersion!=="견적-2" && <p>전자서명 약정이 포함된 새 견적 판을 만들어 주세요.</p>}
+                <SignaturePanel key={data.id + "/" + r.revision} defaultReplyTo={t.supplier.email} id={data.id} revision={r.revision} version={r.contentVersion} canRequest={!!(current&&!data.archivedAt&&r.frozenAt&&t.templateVersion==="견적-2")} staffId={staffId} owner={owner}/>
                 <h2>판 이력</h2>
                 <nav className="crm-moves">
                   {data.revisions.map((v) => (

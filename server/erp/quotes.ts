@@ -1,4 +1,4 @@
-import { closeQuoteSigning } from "./sign-service";
+import { closeQuoteSigning,lockSigningQuote } from "./sign-service";
 import { signRequests, erpApprovals } from "../../shared/erp-schema";
 import { signLabels, type SendSnapshot } from "../../shared/erp-sign";
 import { and, asc, desc, eq, ilike, isNotNull, isNull, inArray, or, sql } from "drizzle-orm";
@@ -84,7 +84,7 @@ async function termsFor(tx: BillingTx, input: QuoteInput, op: Awaited<ReturnType
   return terms;
 }
 async function head(tx: BillingTx, id: string, expected: Expected, allowArchive = false) {
-  const [quote] = await tx.select().from(q).where(eq(q.id, id)).for("update");
+  const quote = await lockSigningQuote(tx,id);
   if (!quote) throw missing();
   if ((quote.archivedAt && !allowArchive) || quote.latest !== expected.revision) throw conflict();
   const [rev] = await tx.select().from(r).where(and(eq(r.quoteId, id), eq(r.revision, quote.latest))).for(

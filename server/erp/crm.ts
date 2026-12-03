@@ -1,3 +1,4 @@
+import {closeSalesSigning} from "./sign-service";
 import { intakeError } from "./intake-log";
 import { createHash } from "node:crypto";
 import {
@@ -225,10 +226,11 @@ export class CrmService {
         throw new ErpStoreError(403, "기회 담당자 또는 대표만 단계를 변경할 수 있습니다.");
       }
       if (!allowedStages(row.stage).includes(input.stage)) throw conflict("이 단계로 이동할 수 없습니다.");
-      if ((input.stage === "lost" || row.stage === "lost") && !input.reason) {
-        throw new ErpStoreError(400, "실패 또는 재개 사유를 입력해 주세요.");
+      if ((input.stage === "lost" || row.stage === "lost" || row.stage==="sent") && !input.reason) {
+        throw new ErpStoreError(400, "단계 변경 사유를 입력해 주세요.");
       }
       const reason = input.reason ? safeNote.parse(cleanErpText(input.reason, true)) : undefined;
+      if(input.stage==="lost" || row.stage==="sent")await closeSalesSigning(tx,"opportunity",id,"기회 "+opportunityStageLabels[input.stage],iso(),true);
       // 구버전에서 실패 처리한 기회도 재개할 때 이전 할 일이 되살아나지 않게 한다.
       const closed = input.stage === "lost" || row.stage === "lost"
         ? await tx.update(t).set({ archivedAt: iso(), updatedAt: iso(), version: sql`version + 1` })
@@ -259,6 +261,7 @@ export class CrmService {
       const member = await actor(tx, staffId);
       const row = await current(tx, id, version, !archive);
       if (!canMoveOpportunity(row.assignedTo, member)) throw new ErpStoreError(403, "기회 담당자 또는 대표만 보관하거나 복원할 수 있습니다.");
+      if(archive)await closeSalesSigning(tx,"opportunity",id,"기회 보관",iso());
       await tx.update(o).set({ archivedAt: archive ? iso() : null, updatedAt: iso(), version: version + 1 })
         .where(eq(o.id, id));
       await log(tx, "opportunity", id, staffId, archive ? "archive" : "restore");

@@ -47,6 +47,10 @@ try {
   assert.equal((await PDFDocument.load(signed)).getPageCount(), 2);
   assert.ok(signed.length < 4194304);
   for (const asset of ["sign.js", "sign.css"]) assert.ok(fs.statSync(join(".vercel/output/static/sign-assets", asset)).size > 0);
+  const routes=JSON.parse(fs.readFileSync(".vercel/output/config.json","utf8")).routes;
+  const firstRoute=path=>routes.find(r=>r.handle==="filesystem" || r.src && new RegExp(r.src).test(path));
+  for (const path of ["/sign","/sign/","/sign/잘못된주소","/sign/one/two"]) assert.equal(firstRoute(path).dest,"/api");
+  for (const name of ["sign.js","sign.css"]) assert.equal(firstRoute("/sign-assets/"+name).handle,"filesystem");
   console.log("번들 서명 완료본 2쪽과 공개 페이지 자산 2개 검사 통과");
   const cmaps = doc.context.enumerateIndirectObjects().flatMap(([, obj]) =>
     obj instanceof PDFRawStream && obj.dict.toString().includes("/FlateDecode")

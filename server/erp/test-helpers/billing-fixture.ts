@@ -69,13 +69,13 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
     if (m) return String(value(m[1]) ?? "").toLowerCase().includes(String(value(m[2])).slice(1,-1).replace(/\\(.)/g,"$1").toLowerCase());
     m = text.match(/^(\S+) >= (\S+)$/);
     if (m) return new Date(value(m[1])).getTime() >= new Date(value(m[2])).getTime();
-    m = text.match(/^(\S+) (=|<>|<=) (\S+)$/);
+    m = text.match(/^(\S+) (=|<>|<=|<) (\S+)$/);
     if (m)
       return m[2] === "="
         ? value(m[1]) === value(m[3])
         : m[2] === "<>"
           ? value(m[1]) !== value(m[3])
-          : value(m[1]) <= value(m[3]);
+          : m[2] === "<" ? value(m[1]) < value(m[3]) : value(m[1]) <= value(m[3]);
     throw Error("지원하지 않는 테스트 조건 " + text);
   }
   return check(expression);
@@ -193,7 +193,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                 if (table === erpBills)
                   Object.assign(r, { status: "draft", paymentVersion:1, contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
                 if (table === erpBankTransactions) r.version = 1;
-                if (table === paypleChecks || table === erpApprovals) r.requestedAt = "2026-11-30T00:00:00Z";
+                if (table === paypleChecks || table === erpApprovals) r.requestedAt ??= "2026-11-30T00:00:00Z";
                 if (table === erpBillIssueAttempts && stored.some((s) => s.reference === r.reference)) continue;
                 stored.push(r);
                 contexts.push({ [tab]: r });

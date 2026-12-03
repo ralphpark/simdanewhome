@@ -10,6 +10,7 @@ export const privacyText =
 const field = z.string().max(200).transform((v) => cleanErpText(v).trim()).pipe(z.string().min(1).max(80)).pipe(
   safeNote,
 );
+export const typedNameMismatch="서명자 이름과 타자 서명이 일치해야 합니다.";
 export const signSubmit = z.object({
   name: field,
   capacity: field,
@@ -27,7 +28,7 @@ export const signSubmit = z.object({
   ]),
 }).strict().refine(
   (v) => v.signature.method !== "typed" || v.signature.text === v.name,
-  "서명자 이름과 타자 서명이 일치해야 합니다.",
+  typedNameMismatch,
 );
 export type SignInput = z.infer<typeof signSubmit>;
 export type SendSnapshot = {

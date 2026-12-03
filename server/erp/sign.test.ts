@@ -169,6 +169,8 @@ test("SMTP 요청은 링크만, 완료는 양쪽 개별 첨부·해시, 접수 �
   const v = await s.service.view(invitation.link!.split("#")[1], conn);
   await s.service.submit(v.id, v.viewId, s.signer, conn);
   await s.service.submit(v.id, v.viewId, s.signer, conn);
+  assert.equal(s.messages.length, 1);
+  await s.service.dispatchCompleted(v.id);
   await s.service.sendCompleted(v.id, "signed_company", s.owner);
   assert.equal(s.messages.length, 3);
   assert.equal(new Set(s.messages.map((m) => m.messageId)).size, 3);
@@ -242,6 +244,7 @@ test("명시된 미접수만 개별 재시도하고 ENOAUTH·접수 후 연결 �
   const s = await signFixture(true, async (m) => m.purpose === "signed_company" && fail ? "failed" : "accepted");
   const inv = await s.manual(), v = await s.service.view(inv.token, conn);
   await s.service.submit(v.id, v.viewId, s.signer, conn);
+  await s.service.dispatchCompleted(v.id);
   assert.equal(s.rows(signDeliveries).find((d) => d.purpose === "signed_company")!.state, "failed");
   fail = false;
   await assert.rejects(s.service.sendCompleted(v.id, "signed_company", s.member), { status: 403 });
@@ -253,11 +256,12 @@ test("명시된 미접수만 개별 재시도하고 ENOAUTH·접수 후 연결 �
   assert.equal(s.messages.filter((m) => m.purpose === "signed_company").length, 2);
   assert.equal(s.rows(signDeliveries).find((d) => d.purpose === "signed_company")!.state, "accepted");
 });
-test("거절 뒤 대기 중이던 재발송 결재는 닫히고, 견적 읽기 도구에는 상태만 전달한다", async () => {
+test("거절은 더 늦게 요청한 재발송 결재를 보존하고, 견적 읽기 도구에는 상태만 전달한다", async () => {
   const s = await signFixture(), inv = await s.manual(), stale = await s.request();
   const v = await s.service.view(inv.token, conn);
   await s.service.decline(v.id, "기관 지정 절차 필요");
-  await assert.rejects(s.service.decision(stale, s.owner, "approve", { expectedVersion: 1 }), { status: 409 });
+  assert.equal(s.rows(erpApprovals).find((row) => row.id === stale)!.state, "pending");
+  await s.service.withdraw(stale, s.member);
   const page = await s.quotes.toolRows(undefined, 0, 20);
   assert.equal(page.items[0].signingStatus, "거절");
   assert.doesNotMatch(JSON.stringify(page), /customer@|127\.0\.0\.1|기관 지정 절차|\/sign#|시험 브라우저/);
@@ -274,7 +278,10 @@ test("승인 요청의 회신 담당 주소를 고정하고 같은 요청 키로
   const s = await signFixture(true), requestKey = randomUUID();
   const cmd = { ...s.first, mode: "smtp" as const, requestKey, replyTo: "staff@example.invalid" };
   const approval = await s.service.request(s.id, s.member, cmd);
-  assert.equal(quoteReadRow.parse((await s.quotes.toolRows(undefined, 0, 20)).items[0]).signingStatus, "발송 승인 대기");
+  assert.equal(
+    quoteReadRow.parse((await s.quotes.toolRows(undefined, 0, 20)).items[0]).signingStatus,
+    "발송 승인 대기",
+  );
   await assert.rejects(s.service.request(s.id, s.member, { ...cmd, replyTo: "other@example.invalid" }), {
     status: 409,
   });
@@ -318,4 +325,142 @@ test("운영 SQL의 1B·1C 결재 허용 목록, 다섯 표의 RLS·권한과 �
   assert.match(sql, /BEFORE UPDATE OR DELETE ON public.erp_signature_evidence/);
   assert.match(sql, /has_any_column_privilege/);
   assert.match(sql, /pg_get_userbyid\(relowner\)='simda_app'/);
+});
+test("7일 지난 열린 초대를 먼저 닫고 옛 만료 점검이 같은 판의 새 발송 결재를 보존한다", async () => {
+  for (const requestedAfterExpiry of [false, true]) {
+    const s = await signFixture(), first = await s.manual();
+    s.time((requestedAfterExpiry ? 8 : 3) * 86400000);
+    const newer = await s.request();
+    if (!requestedAfterExpiry) s.time(5 * 86400000);
+    else assert.equal(s.rows(signRequests)[0].state, "expired");
+    await s.service.maintain();
+    assert.equal(s.rows(signRequests).find((r) => r.id === first.invite)!.state, "expired");
+    assert.equal(s.rows(erpApprovals).find((r) => r.id === newer)!.state, "pending");
+    await s.service.decision(newer, s.owner, "approve", { expectedVersion: 1 });
+    assert.equal(s.rows(signRequests).filter((r) => r.state === "preparing").length, 1);
+  }
+});
+test("기회 실패·재상담·보관과 거래처 보관은 열린 초대와 대기 결재를 함께 닫는다", async () => {
+  const { DrizzleErpStore } = await import("./store");
+  for (const action of ["lost", "consult", "archive", "client"] as const) {
+    const s = await signFixture(), inv = await s.manual(), store = new DrizzleErpStore(s.db);
+    await s.service.manualDone(inv.invite, s.owner);
+    const opened = await s.service.view(inv.token, conn),
+      pending = await s.request(),
+      row = s.rows(erpOpportunities)[0];
+    if (action === "client") await store.archiveRecord("client", row.clientId, true, s.owner);
+    else if (action === "archive") await store.crm.archive(s.op, s.member, row.version, true);
+    else {
+      await assert.rejects(store.crm.move(s.op, s.member, { stage: action, expectedVersion: row.version }), {
+        status: 400,
+      });
+      await store.crm.move(s.op, s.member, {
+        stage: action,
+        expectedVersion: row.version,
+        reason: "상담 결과 확인",
+      });
+    }
+    assert.equal(s.rows(signRequests)[0].state, "revoked");
+    assert.equal(s.rows(erpApprovals).find((r) => r.id === pending)!.state, "closed");
+    await assert.rejects(s.service.view(inv.token, conn), { status: 410 });
+    await assert.rejects(s.service.submit(opened.id, opened.viewId, s.signer, conn), { status: 410 });
+  }
+  const s = await signFixture(), inv = await s.manual();
+  s.rows(erpOpportunities)[0].stage = "lost";
+  await assert.rejects(s.service.view(inv.token, conn), { status: 410 });
+});
+test("전자서명 약정 없는 고정 판은 새 판을 요구한다", async () => {
+  const s = await signFixture(), { erpQuoteRevisions } = await import("../../shared/erp-schema");
+  s.rows(erpQuoteRevisions)[0].terms.templateVersion = "견적-1";
+  await assert.rejects(s.request(), (e) => e instanceof Error && e.message.includes("새 견적 판"));
+  assert.equal(s.rows(erpApprovals).length, 0);
+  await s.quotes.fork(s.id, s.member, s.first);
+  assert.equal(s.rows(erpQuoteRevisions)[1].terms.templateVersion, "견적-2");
+});
+test("승인한 SMTP 초대 발급 커밋 실패 후 같은 결정 재시도가 초대를 한 번만 송달한다", async () => {
+  const s = await signFixture(true), a = await s.request("smtp");
+  s.failCommitWhen((rows) => rows.erp_sign_requests.some((r) => r.state === "open"));
+  await assert.rejects(s.service.decision(a, s.owner, "approve", { expectedVersion: 1 }), /커밋 실패/);
+  assert.equal(s.rows(signRequests)[0].state, "preparing");
+  assert.equal(s.messages.length, 0);
+  await Promise.all([1, 2].map(() => s.service.decision(a, s.owner, "approve", { expectedVersion: 1 })));
+  assert.equal(s.messages.length, 1);
+  assert.equal(s.rows(signRequests).length, 1);
+});
+test("완료 증명서는 승인 시점 직원명, 이전 종료 초대, 모든 열람과 거절의 접속 기록을 보존한다", async () => {
+  const s = await signFixture(), old = await s.manual();
+  await s.service.decline(old.invite, "기관 지정 절차 필요", conn);
+  assert.deepEqual(s.rows(signEvents).filter((r) => r.event === "declined").map((r) => [r.ip, r.device]), [[
+    conn.ip,
+    conn.device,
+  ]]);
+  const approval = await s.request();
+  s.rows(erpStaff).find((r) => r.id === s.member)!.name = "김요청";
+  s.rows(erpStaff).find((r) => r.id === s.owner)!.name = "박승인";
+  await s.service.decision(approval, s.owner, "approve", { expectedVersion: 1 });
+  const invite = s.rows(signRequests).find((r) => r.approvalId === approval)!.id;
+  const token = (await s.service.issue(invite, s.owner, "manual")).link!.split("#")[1];
+  s.rows(erpStaff).forEach((r) => r.name = "바뀐이름");
+  await s.service.view(token, { ip: "192.0.2.1", device: "첫 기기" });
+  s.time(60000);
+  const v = await s.service.view(token, { ip: "192.0.2.2", device: "마지막 기기" });
+  await s.service.submit(v.id, v.viewId, s.signer, conn);
+  const activity = () =>
+    s.rows(erpActivity).filter((row) => row.action === "read" && row.note?.includes("완료본 열람"));
+  const before = activity().length;
+  await assert.rejects(s.service.staffFile(v.id, randomUUID()));
+  assert.equal(activity().length, before);
+  const pdf = await s.service.staffFile(v.id, s.member),
+    proof = execFileSync("pdftotext", ["-layout", "-", "-"], { input: pdf, encoding: "utf8" }).replace(
+      /\s+/g,
+      " ",
+    );
+  for (
+    const label of [
+      "김요청",
+      "박승인",
+      "열람 2회",
+      "첫 열람",
+      "마지막 열람",
+      "첫 기기",
+      "마지막 기기",
+      "192.0.2.1",
+      "192.0.2.2",
+      "이전 종료 초대",
+      "거절",
+    ]
+  ) assert.ok(proof.includes(label), label);
+  for (const privateId of [s.member, s.owner, "바뀐이름"]) assert.ok(!proof.includes(privateId));
+  assert.equal(activity()[before].staffId, s.member);
+});
+test("접수 불명 완료 메일은 대표의 해당 시도 미수신 확인으로만 같은 Message-ID를 재사용한다", async (t) => {
+  let acknowledged = false;
+  const s = await signFixture(
+    true,
+    async (m) => m.purpose === "signed_customer" && !acknowledged ? "review" : "accepted",
+  );
+  const inv = await s.manual(), v = await s.service.view(inv.token, conn);
+  await s.service.submit(v.id, v.viewId, s.signer, conn);
+  assert.ok(s.rows(signDeliveries).filter((r) => r.purpose !== "invitation").every((r) => r.state === "pending"));
+  assert.equal(s.messages.length, 0);
+  const warn = t.mock.method(console, "warn", () => {});
+  s.rows(signDeliveries).unshift({
+    id: "00000000-0000-4000-8000-000000000001",
+    requestId: randomUUID(),
+    purpose: "signed_customer",
+    mode: "smtp",
+    state: "pending",
+  });
+  await s.service.maintain();
+  assert.equal(s.messages.length, 2);
+  assert.deepEqual(warn.mock.calls[0].arguments, ["[서명 송달 점검]", { name: "ErpStoreError" }]);
+  acknowledged = true;
+  await assert.rejects(s.service.sendCompleted(v.id, "signed_customer", s.member, 1), { status: 403 });
+  await assert.rejects(s.service.sendCompleted(v.id, "signed_customer", s.owner, 2), { status: 409 });
+  await s.service.sendCompleted(v.id, "signed_customer", s.owner, 1);
+  await assert.rejects(s.service.sendCompleted(v.id, "signed_customer", s.owner, 1), { status: 409 });
+  const sent = s.messages.filter((m) => m.purpose === "signed_customer");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].messageId, sent[1].messageId);
+  assert.ok(s.rows(erpActivity).some((r) => r.staffId === s.owner && r.note?.includes("미수신 확인")));
 });

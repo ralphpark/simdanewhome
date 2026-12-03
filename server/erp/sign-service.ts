@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import {
   erpActivity,
   erpApprovals as a,
+  erpClients,
   erpOpportunities as o,
   erpQuoteFiles as f,
   erpQuoteRevisions as r,
@@ -37,6 +38,7 @@ import type { SlackInteraction } from "../../shared/erp-slack-billing";
 import { completedPdf, signatureInk } from "./sign-pdf";
 import { sha256 } from "./quote-pdf";
 import { mailbox, mailConfig, sendSignMail, type SignMail } from "./sign-mail";
+import { intakeError } from "./intake-log";
 import { ErpStoreError } from "./error";
 
 type Tx = BillingTx;
@@ -45,6 +47,9 @@ type Connection = { ip: string | null; device: string | null };
 const unavailable = () =>
   new ErpStoreError(410, "사용할 수 없는 서명 링크입니다. 담당자에게 새 링크를 요청해 주세요.");
 const active = ["preparing", "open"] as const;
+function logSignError(action: string, error: unknown) {
+  console.warn(action, { name: error instanceof ErpStoreError ? "ErpStoreError" : intakeError(error).name });
+}
 const timeText = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (한국시간) · " +
   new Date(iso).toISOString();
@@ -58,7 +63,17 @@ async function note(tx: Tx, quoteId: string, staffId: string | null, text: strin
     note: text,
   });
 }
-async function lockQuote(tx: Tx, id: string) {
+export async function lockSigningQuote(tx: Tx, id: string) {
+  const [parent] = await tx.select({ opportunityId: q.opportunityId, clientId: o.clientId }).from(q).innerJoin(
+    o,
+    eq(o.id, q.opportunityId),
+  ).where(eq(q.id, id));
+  if (!parent) throw missing();
+  if (parent.clientId) {
+    await tx.select({ id: erpClients.id }).from(erpClients).where(eq(erpClients.id, parent.clientId)).for("share");
+  }
+  // 기회 이동과 서명 처리 모두 기회 → 견적 순서로 잠근다.
+  await tx.select({ id: o.id }).from(o).where(eq(o.id, parent.opportunityId)).for("update");
   const [quote] = await tx.select().from(q).where(eq(q.id, id)).for("update");
   if (!quote) throw missing();
   return quote;
@@ -82,6 +97,7 @@ async function closeInvite(
   state: "expired" | "declined" | "revoked",
   reason: string,
   at: string,
+  connection?: Connection,
 ) {
   const closedDay = seoulDay(new Date(at));
   await tx.update(i).set({
@@ -92,12 +108,12 @@ async function closeInvite(
     purgeViewsAfter: (Number(closedDay.slice(0, 4)) + 1) + closedDay.slice(4).replace("-02-29", "-02-28"),
   }).where(eq(i.id, inv.id));
   await tx.update(a).set({ state: "closed", closedAt: at, closedReason: "대상 초대 " + signLabels[state] }).where(
-    and(eq(a.quoteRevisionId, inv.revisionId), eq(a.state, "pending")),
+    and(eq(a.quoteRevisionId, inv.revisionId), eq(a.state, "pending"), lt(a.requestedAt, inv.createdAt)),
   );
   await tx.update(d).set({ state: "off", resultAt: at }).where(
     and(eq(d.requestId, inv.id), eq(d.purpose, "invitation"), eq(d.state, "pending")),
   );
-  await event(tx, inv.id, state, at);
+  await event(tx, inv.id, state, at, connection);
   await note(tx, inv.quoteId, null, "서명 " + signLabels[state] + " · " + reason);
   if (state !== "revoked") {
     const [quote] = await tx.select().from(q).where(eq(q.id, inv.quoteId));
@@ -133,6 +149,29 @@ export async function closeQuoteSigning(
   await tx.update(a).set({ state: "closed", closedAt: at, closedReason: why }).where(
     and(eq(a.quoteRevisionId, revisionId), eq(a.state, "pending")),
   );
+}
+export async function closeSalesSigning(
+  tx: Tx,
+  subject: "client" | "opportunity",
+  id: string,
+  why: string,
+  at: string,
+  changingStage = false,
+) {
+  const rows = await tx.select({ quoteId: q.id, revId: r.id }).from(q)
+    .innerJoin(o, eq(o.id, q.opportunityId)).innerJoin(r, and(eq(r.quoteId, q.id), eq(r.revision, q.latest)))
+    .where(subject === "client" ? or(eq(o.clientId, id), eq(r.clientId, id)) : eq(o.id, id))
+    .orderBy(asc(q.id)).for("update", { of: q });
+  for (const row of rows) {
+    const [contract] = await tx.select({ id: contracts.id }).from(contracts).where(
+      eq(contracts.quoteId, row.quoteId),
+    );
+    if (contract) {
+      if (changingStage) throw conflict("계약이 성립한 기회입니다.");
+      continue;
+    }
+    await closeQuoteSigning(tx, row.quoteId, row.revId, why, at);
+  }
 }
 async function advance(
   tx: Tx,
@@ -177,7 +216,7 @@ export class SigningService {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${staffId + v.requestKey}))`);
-      const owner = await approvalOwner(tx), quote = await lockQuote(tx, id);
+      const owner = await approvalOwner(tx), quote = await lockSigningQuote(tx, id);
       const [rev] = await tx.select().from(r).where(and(eq(r.quoteId, id), eq(r.revision, v.revision)));
       if (!rev) throw conflict("견적 판을 확인해 주세요.");
       const replyTo = mailbox.parse(cleanErpText(v.replyTo ?? rev.terms.supplier.email).trim());
@@ -195,6 +234,13 @@ export class SigningService {
         !rev?.frozenAt || quote.archivedAt || quote.latest !== v.revision ||
         rev.contentVersion !== v.expectedVersion || this.now().getTime() >= expires(rev.validUntil)
       ) throw conflict("현재 유효한 고정 판을 선택해 주세요.");
+      if (rev.terms.templateVersion !== "견적-2") {
+        throw conflict("전자서명 약정이 포함된 새 견적 판을 만들어 주세요.");
+      }
+      const [customer] = await tx.select({ archived: erpClients.archivedAt }).from(erpClients).where(
+        eq(erpClients.id, rev.clientId),
+      );
+      if (!customer || customer.archived) throw conflict("거래처 보관 상태를 확인해 주세요.");
       const [op] = await tx.select().from(o).where(eq(o.id, quote.opportunityId)).for("share");
       if (!op || op.archivedAt || op.stage === "lost" || op.clientId !== rev.clientId) {
         throw conflict("거래처와 기회를 확인해 주세요.");
@@ -212,6 +258,11 @@ export class SigningService {
       if (v.mode === "smtp" && !cfg.enabled) {
         throw conflict("자동 메일이 꺼져 있습니다. 수동 전달을 선택해 주세요.");
       }
+      const at = this.now().toISOString();
+      const overdue = await tx.select().from(i).where(
+        and(eq(i.quoteId, id), inArray(i.state, [...active]), lte(i.expiresAt, at)),
+      );
+      for (const inv of overdue) await closeInvite(tx, inv, "expired", "유효기간 경과", at);
       const [pending] = await tx.select().from(a).where(
         and(eq(a.quoteRevisionId, rev.id), eq(a.state, "pending")),
       );
@@ -241,6 +292,7 @@ export class SigningService {
         kind: "quote_send",
         quoteRevisionId: rev.id,
         requestedBy: staffId,
+        requestedAt: at,
         assignedTo: owner.id,
         requestKey: v.requestKey,
         targetVersion: rev.contentVersion,
@@ -264,7 +316,7 @@ export class SigningService {
       await actor(tx, staffId, true, click?.slackUserId);
       const [first] = await tx.select().from(a).where(eq(a.id, id));
       if (first?.kind !== "quote_send" || !first.quoteRevisionId) throw missing();
-      const s = first.snapshot as SendSnapshot, quote = await lockQuote(tx, s.quoteId);
+      const s = first.snapshot as SendSnapshot, quote = await lockSigningQuote(tx, s.quoteId);
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (row.assignedTo !== staffId) throw denied();
       if (click) checkDm(row, click);
@@ -279,7 +331,20 @@ export class SigningService {
           row.decidedBy === staffId && row.decisionReason === (input.reason ?? null) &&
           ((decision === "approve" && row.state === "consumed") ||
             (decision === "reject" && row.state === "rejected"))
-        ) return { self, quote: quoteApprovalSummary(s) };
+        ) {
+          const [pending] = decision === "approve" && s.mode === "smtp"
+            ? await tx.select({ id: i.id }).from(i)
+              .innerJoin(d, eq(d.requestId, i.id)).where(
+                and(
+                  eq(i.approvalId, id),
+                  eq(i.state, "preparing"),
+                  eq(d.purpose, "invitation"),
+                  eq(d.state, "pending"),
+                ),
+              )
+            : [];
+          return { self, quote: quoteApprovalSummary(s), send: pending?.id };
+        }
         throw conflict();
       }
       const at = this.now().toISOString();
@@ -291,6 +356,9 @@ export class SigningService {
         !rev.frozenAt || rev.terms.recipient !== s.recipient || rev.terms.total !== s.total ||
         rev.contentVersion !== s.version
       ) throw conflict();
+      if (decision !== "reject" && rev.terms.templateVersion !== "견적-2") {
+        throw conflict("전자서명 약정이 포함된 새 판으로 발송을 요청해 주세요.");
+      }
       if (decision !== "reject") await original(tx, rev.id, "original", s.hash);
       if (decision === "inspect") return { self, quote: quoteApprovalSummary(s) };
       await tx.update(a).set({
@@ -311,7 +379,15 @@ export class SigningService {
       const [op] = await tx.select().from(o).where(eq(o.id, quote.opportunityId)).for("share");
       if (op.archivedAt || op.stage === "lost" || op.clientId !== rev.clientId) throw conflict();
       await closeQuoteSigning(tx, quote.id, rev.id, "새 발송 승인", at);
+      const names = await tx.select({ id: aStaff.id, name: aStaff.name }).from(aStaff).where(
+        inArray(aStaff.id, [row.requestedBy, staffId]),
+      ).for("share");
+      const requester = names.find((v) => v.id === row.requestedBy),
+        approver = names.find((v) => v.id === staffId);
+      if (!requester || !approver) throw conflict("결재 직원 정보를 확인해 주세요.");
       const [inv] = await tx.insert(i).values({
+        requesterName: requester.name,
+        approverName: approver.name,
         quoteId: quote.id,
         revisionId: rev.id,
         approvalId: id,
@@ -334,16 +410,31 @@ export class SigningService {
   private async context(tx: Tx, id: string) {
     const [initial] = await tx.select().from(i).where(eq(i.id, id));
     if (!initial) throw unavailable();
-    const quote = await lockQuote(tx, initial.quoteId);
+    const quote = await lockSigningQuote(tx, initial.quoteId);
     const [inv] = await tx.select().from(i).where(eq(i.id, id)).for("update");
     const [approval] = await tx.select().from(a).where(eq(a.id, inv.approvalId));
     const snap = approval.snapshot as SendSnapshot;
     const [rev] = await tx.select().from(r).where(eq(r.id, inv.revisionId));
-    return { inv, quote, approval, snap, rev };
+    const [op] = await tx.select({ stage: o.stage, archived: o.archivedAt, client: o.clientId }).from(o).where(
+      eq(o.id, quote.opportunityId),
+    );
+    const [client] = await tx.select({ archived: erpClients.archivedAt }).from(erpClients).where(
+      eq(erpClients.id, rev.clientId),
+    );
+    return {
+      inv,
+      quote,
+      approval,
+      snap,
+      rev,
+      available: !!op && !op.archived && op.stage !== "lost" && op.client === rev.clientId && !!client &&
+        !client.archived,
+    };
   }
   private live(c: Awaited<ReturnType<SigningService["context"]>>, state: "preparing" | "open") {
     if (
-      c.inv.state !== state || c.quote.archivedAt || c.quote.latest !== c.snap.revision ||
+      !c.available || c.rev.terms.templateVersion !== "견적-2" || c.inv.state !== state || c.quote.archivedAt ||
+      c.quote.latest !== c.snap.revision ||
       c.approval.state !== "consumed" || this.now().getTime() >= Date.parse(c.inv.expiresAt)
     ) throw unavailable();
   }
@@ -353,6 +444,7 @@ export class SigningService {
       await actor(tx, staffId, true);
       const c = await this.context(tx, id);
       if (c.approval.decidedBy !== staffId || c.snap.mode !== mode) throw denied();
+      if (mode === "smtp" && c.inv.state !== "preparing") return null;
       this.live(c, "preparing");
       await original(tx, c.rev.id, "original", c.snap.hash);
       const at = this.now().toISOString();
@@ -363,16 +455,17 @@ export class SigningService {
       );
       return { purpose: "invitation" as const, snapshot: c.snap, messageId: delivery.messageId!, link };
     });
+    if (!message) return {};
     if (mode === "manual") return { link };
     await this.deliver(id, message);
     return {};
   }
-  private async deliver(id: string, m: SignMail) {
+  private async deliver(id: string, m: SignMail, attempt = 1) {
     const state = await this.mail(m).catch(() => "review" as const);
     await this.db.transaction(async (tx) => {
       const c = await this.context(tx, id), at = this.now().toISOString();
       const [row] = await tx.select().from(d).where(and(eq(d.requestId, id), eq(d.purpose, m.purpose)));
-      if (row.state !== "sending" && row.state !== "review") return;
+      if (row.attempts !== attempt || (row.state !== "sending" && row.state !== "review")) return;
       await tx.update(d).set({
         state,
         resultAt: at,
@@ -454,11 +547,11 @@ export class SigningService {
       return (await original(tx, c.rev.id, "signed", proof.completedHash)).pdf;
     });
   }
-  async decline(id: string, reason: typeof declineReasons[number]) {
+  async decline(id: string, reason: typeof declineReasons[number], connection?: Connection) {
     await this.db.transaction(async (tx) => {
       const c = await this.context(tx, id);
       this.live(c, "open");
-      await closeInvite(tx, c.inv, "declined", reason, this.now().toISOString());
+      await closeInvite(tx, c.inv, "declined", reason, this.now().toISOString(), connection);
     });
   }
   async submit(id: string, viewId: string, raw: unknown, connection: Connection) {
@@ -482,17 +575,30 @@ export class SigningService {
       const ink = input.signature.method === "draw" ? signatureInk(input.signature.png) : null;
       const [delivery] = await tx.select().from(d).where(and(eq(d.requestId, id), eq(d.purpose, "invitation")));
       const verification = c.snap.mode === "smtp" ? "이메일 링크" : "수동 전달 링크";
+      const views = await tx.select().from(e).where(and(eq(e.requestId, id), eq(e.event, "viewed"))).orderBy(
+        asc(e.at),
+        asc(e.id),
+      );
+      const past = await tx.select().from(i).where(
+        and(eq(i.revisionId, c.rev.id), inArray(i.state, ["declined", "revoked", "expired"])),
+      ).orderBy(asc(i.closedAt), asc(i.id));
       const proof = [
         c.snap.quoteNo + " · " + c.snap.revision + "판 · 원본 " + c.snap.quoteNo + "-v" + c.snap.revision + ".pdf",
-        "발송 요청 " + c.approval.requestedBy + " · " + timeText(c.approval.requestedAt),
-        "승인 " + c.approval.decidedBy + " · " + timeText(c.approval.decidedAt!),
+        "발송 요청 " + (c.inv.requesterName ?? "당시 이름 미기록") + " · " + timeText(c.approval.requestedAt),
+        "승인 " + (c.inv.approverName ?? "당시 이름 미기록") + " · " + timeText(c.approval.decidedAt!),
         "확인 수단 " + verification + " · 승인 수신처 " + c.snap.recipient,
         "송달 " + (delivery.mode === "smtp" ? "이메일" : "수동 전달") + " · " + deliveryLabels[delivery.state] +
         " · " +
         (delivery.resultAt ? timeText(delivery.resultAt) : "전달 확인 전") + " · " +
         (delivery.mode === "smtp" ? delivery.messageId : "수동 전달"),
-        "열람 " + timeText(view.at) + " · " + (view.ip ?? "IP 확인 불가") + " · " +
-        (view.device?.slice(0, 180) ?? "기기 확인 불가"),
+        "이전 종료 초대 · " +
+        (past.map((v) => signLabels[v.state] + " " + timeText(v.closedAt!)).join(" / ") || "없음"),
+        "열람 " + views.length + "회 · 첫 열람 " + timeText(views[0].at) + " · 마지막 열람 " +
+        timeText(views[views.length - 1].at),
+        ...views.map((v, n) =>
+          (n + 1) + "번째 열람 " + timeText(v.at) + " · " + (v.ip ?? "IP 확인 불가") + " · " +
+          (v.device ?? "기기 확인 불가")
+        ),
         "서명자 " + input.name + " · " + input.capacity,
         "제출·동의 " + timeText(at) + " · " + (connection.ip ?? "IP 확인 불가") + " · " +
         (connection.device?.slice(0, 180) ?? "기기 확인 불가"),
@@ -558,16 +664,41 @@ export class SigningService {
       }
       return completedHash;
     });
-    await Promise.allSettled(
-      (["signed_customer", "signed_company"] as const).map((p) => this.sendCompleted(id, p)),
-    );
     return { hash };
   }
-  async sendCompleted(id: string, purpose: Exclude<Purpose, "invitation">, retryBy?: string) {
+  async dispatchCompleted(id: string) {
+    for (const purpose of ["signed_customer", "signed_company"] as const) {
+      try {
+        await this.sendCompleted(id, purpose);
+      } catch (error) {
+        logSignError("[서명 완료 메일]", error);
+      }
+    }
+  }
+  async sendCompleted(
+    id: string,
+    purpose: Exclude<Purpose, "invitation">,
+    retryBy?: string,
+    confirmedAttempt?: number,
+  ) {
     const m = await this.db.transaction(async (tx) => {
       const c = await this.context(tx, id);
       const [row] = await tx.select().from(d).where(and(eq(d.requestId, id), eq(d.purpose, purpose)));
       if (retryBy) await actor(tx, retryBy, true);
+      if (row && retryBy && confirmedAttempt !== undefined) {
+        const stale = row.state === "sending" && row.claimedAt &&
+          +this.now() - Date.parse(row.claimedAt) >= 300000;
+        if (row.attempts !== confirmedAttempt || row.state !== "review" && !stale) {
+          throw conflict("송달 상태가 바뀌었습니다. 다시 확인해 주세요.");
+        }
+        await tx.update(d).set({
+          state: "failed",
+          errorClass: "대표 미수신 확인",
+          resultAt: this.now().toISOString(),
+        }).where(eq(d.id, row.id));
+        await note(tx, c.quote.id, retryBy, purposeLabels[purpose] + " 미수신 확인 후 재시도");
+        row.state = "failed";
+      }
       if (
         !row || !(row.state === "pending" || retryBy && ["failed", "off"].includes(row.state)) ||
         !this.config().enabled || purpose === "signed_company" && !c.snap.company
@@ -576,9 +707,16 @@ export class SigningService {
       const file = await original(tx, c.rev.id, "signed", proof.completedHash);
       await tx.update(d).set({ state: "sending", attempts: row.attempts + 1, claimedAt: this.now().toISOString() })
         .where(eq(d.id, row.id));
-      return { snapshot: c.snap, purpose, messageId: row.messageId!, pdf: file.pdf, hash: file.hash };
+      return {
+        snapshot: c.snap,
+        purpose,
+        attempt: row.attempts + 1,
+        messageId: row.messageId!,
+        pdf: file.pdf,
+        hash: file.hash,
+      };
     });
-    if (m) await this.deliver(id, m);
+    if (m) await this.deliver(id, m, m.attempt);
   }
   async withdraw(id: string, staffId: string) {
     return this.db.transaction(async (tx) => {
@@ -586,7 +724,7 @@ export class SigningService {
       const [prior] = await tx.select().from(a).where(eq(a.id, id));
       if (prior?.kind !== "quote_send") throw missing();
       const snap = prior.snapshot as SendSnapshot;
-      await lockQuote(tx, snap.quoteId);
+      await lockSigningQuote(tx, snap.quoteId);
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (row.requestedBy !== staffId && staff.role !== "owner") throw denied();
       const at = this.now().toISOString();
@@ -611,9 +749,10 @@ export class SigningService {
       .innerJoin(r, eq(r.id, a.quoteRevisionId)).where(and(eq(r.quoteId, quoteId), eq(a.state, "pending")));
     const cfg = this.config();
     const [staff] = await this.db.select({ role: aStaff.role }).from(aStaff).where(eq(aStaff.id, staffId));
-    const [contract] = await this.db.select({ id: contracts.id, assignedTo: contracts.assignedTo }).from(contracts).where(
-      eq(contracts.quoteId, quoteId),
-    );
+    const [contract] = await this.db.select({ id: contracts.id, assignedTo: contracts.assignedTo }).from(contracts)
+      .where(
+        eq(contracts.quoteId, quoteId),
+      );
     const canDownload = staff?.role === "owner" || contract?.assignedTo === staffId;
     const requests = await Promise.all(invites.map(async (inv) => {
       const [approval] = await this.db.select().from(a).where(eq(a.id, inv.approvalId));
@@ -638,6 +777,7 @@ export class SigningService {
         hasArchiveTarget: !!(approval.snapshot as SendSnapshot).company,
         deliveries: deliveries.map((v) => ({
           purpose: v.purpose,
+          attempts: v.attempts,
           state: v.state === "sending" && v.claimedAt && Date.parse(v.claimedAt) + 300000 < this.now().getTime()
             ? "review" as const
             : v.state,
@@ -671,7 +811,15 @@ export class SigningService {
       if (staff.role !== "owner" && contract?.assignedTo !== staffId) throw denied();
       const [p] = await tx.select().from(evidence).where(eq(evidence.requestId, id));
       if (!p || c.inv.state !== "signed") throw missing();
-      return (await original(tx, c.rev.id, "signed", p.completedHash)).pdf;
+      const file = await original(tx, c.rev.id, "signed", p.completedHash);
+      await tx.insert(erpActivity).values({
+        entity: "quote",
+        entityId: c.quote.id,
+        staffId,
+        action: "read",
+        note: "서명 완료본 열람 · " + c.snap.quoteNo + " " + c.snap.revision + "판",
+      });
+      return file.pdf;
     });
   }
   async maintain() {
@@ -679,12 +827,16 @@ export class SigningService {
     const expired = await this.db.select().from(i).where(and(inArray(i.state, [...active]), lte(i.expiresAt, now)))
       .limit(100);
     for (const inv of expired) {
-      await this.db.transaction(async (tx) => {
-        const c = await this.context(tx, inv.id);
-        if (
-          active.some((s) => s === c.inv.state) && Date.parse(c.inv.expiresAt) <= Date.parse(now)
-        ) await closeInvite(tx, c.inv, "expired", "유효기간 경과", now);
-      });
+      try {
+        await this.db.transaction(async (tx) => {
+          const c = await this.context(tx, inv.id);
+          if (
+            active.some((s) => s === c.inv.state) && Date.parse(c.inv.expiresAt) <= Date.parse(now)
+          ) await closeInvite(tx, c.inv, "expired", "유효기간 경과", now);
+        });
+      } catch (error) {
+        logSignError("[서명 만료 점검]", error);
+      }
     }
     await this.db.update(d).set({ state: "review", errorClass: "접수 확인 필요" }).where(
       and(eq(d.state, "sending"), lte(d.claimedAt, new Date(Date.parse(now) - 300000).toISOString())),
@@ -693,18 +845,18 @@ export class SigningService {
       d.id,
     ).limit(50);
     for (const row of pending) {
-      if (row.purpose !== "invitation") {
-        await this.sendCompleted(row.requestId, row.purpose);
-        continue;
-      }
-      const [inv] = await this.db.select().from(i).where(eq(i.id, row.requestId));
-      if (inv.state === "preparing") {
-        const [approval] = await this.db.select().from(a).where(eq(a.id, inv.approvalId));
-        try {
-          await this.issue(inv.id, approval.assignedTo, "smtp");
-        } catch (error) {
-          if (!(error instanceof ErpStoreError)) throw error;
+      try {
+        if (row.purpose !== "invitation") {
+          await this.sendCompleted(row.requestId, row.purpose);
+          continue;
         }
+        const [inv] = await this.db.select().from(i).where(eq(i.id, row.requestId));
+        if (inv?.state === "preparing") {
+          const [approval] = await this.db.select().from(a).where(eq(a.id, inv.approvalId));
+          await this.issue(inv.id, approval.assignedTo, "smtp");
+        }
+      } catch (error) {
+        logSignError("[서명 송달 점검]", error);
       }
     }
     await this.db.update(a).set({ state: "closed", closedReason: "견적 유효기간 만료", closedAt: now }).where(

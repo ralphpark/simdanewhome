@@ -72,6 +72,7 @@ export async function signFixture(enabled = false, send?: typeof sendSignMail) {
   };
   return {
     ...f,
+    input,
     service,
     quotes,
     member,

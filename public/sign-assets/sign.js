@@ -1,10 +1,56 @@
 "use strict";
 let token = location.hash.slice(1);
-history.replaceState(null, "", location.pathname);
+
 const content = document.querySelector("#content"), notice = document.querySelector("#notice");
-let csrf = "", busy = false;
+let csrf = "", viewId = "", busy = false, pdfUrl = "";
+function clearPdf() {
+  if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+  pdfUrl = "";
+}
+addEventListener("pagehide", clearPdf);
+function api(action) {
+  return "/api/erp/sign/" + action + (viewId ? "?v=" + encodeURIComponent(viewId) : "");
+}
+async function showPdf(kind) {
+  const box = document.querySelector("#pdf"), completed = kind === "completed";
+  box.textContent = "PDF를 준비하고 있습니다.";
+  try {
+    const response = await fetch(api(kind), {
+      headers: { "X-Sign-CSRF": csrf },
+      credentials: "same-origin",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+    });
+    if (!response.ok) throw Error();
+    const blob = await response.blob();
+    if (!box.isConnected) return;
+    clearPdf();
+    pdfUrl = URL.createObjectURL(blob);
+    const open = document.createElement("a"), download = document.createElement("a");
+    open.href = download.href = pdfUrl;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    const title = completed ? "완료본" : "견적 원본";
+    open.textContent = title + " PDF 보기";
+    download.textContent = title + " PDF 내려받기";
+    download.download = completed ? "signed.pdf" : "quote.pdf";
+    box.replaceChildren(open, " · ", download);
+    if (completed) {
+      setTimeout(() => {
+        clearPdf();
+        box.textContent = "완료본 다운로드 시간이 지났습니다.";
+      }, 600000);
+    }
+  } catch {
+    if (!box.isConnected) return;
+    const retry = document.createElement("button");
+    retry.textContent = "PDF 다시 받기";
+    retry.onclick = () => showPdf(kind);
+    box.replaceChildren("PDF를 받을 수 없습니다. ", retry);
+  }
+}
 async function post(action, body) {
-  const res = await fetch("/api/erp/sign/" + action, {
+  const res = await fetch(api(action), {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
@@ -32,11 +78,12 @@ document.querySelector("#open").onclick = () =>
   run(async () => {
     const v = await post("view", { token });
     token = "";
+    history.replaceState(null, "", location.pathname);
+    viewId = v.viewId;
     csrf = v.csrf;
     notice.textContent = "";
     document.querySelector("h1").textContent = v.title;
-    content.innerHTML =
-      `<p id="meta"></p><ul id="items"></ul><p id="terms"></p><p><a href="/api/erp/sign/original" target="_blank" rel="noopener noreferrer">견적 원본 PDF 보기</a> · <a href="/api/erp/sign/original?download=1" download>내려받기</a></p>
+    content.innerHTML = `<p id="meta"></p><ul id="items"></ul><p id="terms"></p><p id="pdf"></p>
   <form><h2>서명자 정보</h2><label>이름<input name="name" autocomplete="name" required maxlength="80"></label>
   <label>소속·직위<input name="capacity" required maxlength="80"></label><fieldset><legend>서명 방식</legend>
   <label><input type="radio" name="method" value="draw" checked>손으로 서명</label>
@@ -46,11 +93,16 @@ document.querySelector("#open").onclick = () =>
   <h2>개인정보 및 동의</h2><p id="privacy"></p><label><input required type="checkbox" name="consent"><span id="consent"></span></label>
   <button class="primary" type="submit">동의하고 서명 제출</button></form>
   <details><summary>서명 거절</summary><label>사유<select id="reason"><option>조건 조정 요청</option><option>기관 지정 절차 필요</option><option>계약 진행 중단</option><option>기타</option></select></label>
-  <label><input id="confirmDecline" type="checkbox">이 견적의 서명을 거절합니다.</label><button id="decline">거절 확정</button></details>`;
+  <p id="procedure" role="status" hidden>메일에 회신해 담당자에게 알려 주세요.</p><label><input id="confirmDecline" type="checkbox">이 견적의 서명을 거절합니다.</label><button id="decline">거절 확정</button></details>`;
     const form = content.querySelector("form"),
       el = form.elements,
       canvas = form.querySelector("canvas"),
       ctx = canvas.getContext("2d");
+    void showPdf("original");
+    const reason = document.querySelector("#reason");
+    reason.onchange = () => {
+      document.querySelector("#procedure").hidden = reason.value !== "기관 지정 절차 필요";
+    };
     const terms = v.terms;
     document.querySelector("#meta").textContent = v.quoteNo + " · " + v.revision + "판 · 유효일 " + v.validUntil +
       " · " + (v.serviceKind === "monthly" ? "월 합계 " : "총액 ") + v.total.toLocaleString("ko-KR") + "원";
@@ -140,8 +192,17 @@ document.querySelector("#open").onclick = () =>
         });
         resize.disconnect();
         document.querySelector("h1").textContent = "서명이 완료되었습니다";
-        content.innerHTML =
-          '<p><a href="/api/erp/sign/completed" download>완료본 PDF 내려받기</a></p><p id="hash"></p>';
+        content.innerHTML = '<p id="pdf"></p><p id="hash"></p>';
+        clearPdf();
+        void showPdf("completed");
+        // 송달 원장은 제출 때 커밋됐다. 화면을 닫아 후속 요청이 끊겨도 크론이 미처리 건을 이어받는다.
+        void fetch(api("delivery"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Sign-CSRF": csrf },
+          body: "{}",
+          credentials: "same-origin",
+          referrerPolicy: "no-referrer",
+        }).catch(() => {});
         document.querySelector("#hash").textContent = "완료본 SHA-256 " + result.hash;
         notice.textContent = "완료본은 이 화면에서 10분 동안 받을 수 있습니다.";
       });
@@ -151,6 +212,7 @@ document.querySelector("#open").onclick = () =>
         if (!document.querySelector("#confirmDecline").checked) throw Error("거절 확인을 선택해 주세요.");
         await post("decline", { reason: document.querySelector("#reason").value, confirmed: true });
         resize.disconnect();
+        clearPdf();
         content.replaceChildren();
         notice.textContent = "서명 거절을 기록했습니다.";
       });

@@ -1,5 +1,5 @@
 import { SubscriptionService } from "./subscriptions";
-import { SigningService } from "./sign-service";
+import { closeSalesSigning, SigningService } from "./sign-service";
 import {QuoteService} from "./quotes";
 import {erpQuotes} from "../../shared/erp-schema";
 import {CrmService} from "./crm";
@@ -418,6 +418,9 @@ export class DrizzleErpStore implements ErpStore {
       requireRow(old);
       if (Boolean(old.archivedAt) === archived) return old;
       const now = nowIso();
+      if(entity==="client" && archived){
+        await closeSalesSigning(tx,"client",id,"거래처 보관",now);
+      }
       const [updated] = await tx.update(table).set({ archivedAt: archived ? now : null, updatedAt: now }).where(eq(table.id, id)).returning();
       await invalidateMasterBills(tx, entity, id, { archivedAt: archived }, typeof actor === "string" ? actor : actor.staffId);
       await audit(tx, entity, id, archived ? "archive" : "restore", actor);

@@ -23,7 +23,7 @@
     <script>
       (function() {
         var w = window;
-        if (/^\/erp(?:\/|$)/.test(w.location.pathname)) return;
+        if (w.location.pathname.toLowerCase().startsWith("/sign") || /^\/erp(?:\/|$)/.test(w.location.pathname)) return;
         if (w.ChannelIO) {
           return w.console.error("ChannelIO script included twice.");
         }

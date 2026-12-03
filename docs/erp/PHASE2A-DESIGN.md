@@ -85,6 +85,8 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 
 **보관.** 원본 PDF·완료본·서명 그림·증명 원장은 계약 종료일이 속한 회계연도 장부 폐쇄 후 **10년** 보관한다(상법 제33조의 영업에 관한 중요서류, 국세기본법 제85조의3의 5년보다 길다). 서명 화면에서 수집 항목(이름·소속·서명·IP·기기)·목적·보존 기간을 알리고 그 고지 판을 고정한다. 서명 없이 닫힌 초대(거절·만료·회수)의 열람 IP·User-Agent는 닫힌 뒤 1년에 파기하고, 견적 판과 PDF는 견적 이력으로 남긴다. 보관 만료일은 계약·초대에 계산해 두고 파기 작업은 첫 만료 전에 별도 묶음으로 만든다(개인정보 보호법 제21조).
 
+파기 묶음은 `purge_views_after`가 지난 미서명 건의 IP·기기만 NULL로 바꾸도록 `erp_sign_events.sign_preserve` 트리거에 예외를 두고 처리 시각을 기록한다. 서명 완료본을 ERP에서 내려받으면 직원·견적 판·시각을 활동에 기록한다. 승인 당시의 요청자·승인자 표시 이름은 [③ 보완 SQL](PHASE2A-03-R1.sql)을 적용한 이후 생성된 초대부터 보존한다.
+
 **메일 운영값.** 기존 카페24 SMTP를 유지하고 메일 API로 바꾸지 않는다. 서명 요청 메일에는 PDF를 붙이지 않고 링크만 넣는다. 링크와 첨부가 같이 있는 ‘서명 요청’은 피싱 모양이라 스팸 점수가 오른다. 완료 메일에만 완료본(100KB 안팎)을 붙인다. From은 `SMTP_FROM`에 등록한 `simda.kr` 메일 주소를 쓴다. 발송 요청에서 회신 담당 이메일을 확인한다. 기본값은 견적의 공급자 담당 주소이며 대표가 확인한 주소를 `Reply-To`로 고정한다. DNS(Vercel DNS)에 `_dmarc.simda.kr` TXT `v=DMARC1; p=none; rua=mailto:<보고서 받을 주소>`를 추가하고 몇 주 보고서를 본 뒤 `quarantine`으로 올린다. SPF(`v=spf1 include:spf.cafe24.com ~all`)는 그대로 둔다.
 
 | 예외 | 고객과 직원이 보는 결과 |
@@ -98,7 +100,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 **서명 페이지 구현 결정.**
 
 - **토큰.** `crypto.randomBytes(32).toString('base64url')`(43자)로 만들고 SHA-256 해시 고유 색인으로만 조회한다. 링크는 `https://simda.kr/sign#<token>`이다. 프래그먼트는 HTTP 요청에 실리지 않아 서버·Vercel 로그, `Referer`, 미리보기 봇에 가지 않는다. 화면 스크립트가 읽어 ‘내용 보기’ POST로 교환한 뒤 `history.replaceState`로 지운다. 토큰은 첫 열람에 소모하지 않는다. 메일 보안 스캐너가 먼저 열면 고객 링크가 죽기 때문이다.
-- **공개 셸과 API.** Vercel에서 `/sign`을 Express 함수로 연결한다. 서버가 자체 HTML과 동일 출처의 `/sign-assets/` 스크립트·스타일만 제공하므로 채널톡, 외부 글꼴, 분석 스크립트가 로드되지 않는다. 셸과 서명 API는 no-store, no-referrer, noindex, nosniff, 동일 출처 CSP와 frame-ancestors none을 사용한다. 열람 POST로 교환한 보안 쿠키는 최대 30분, 완료본 다운로드 쿠키는 10분간 유효하다.
+- **공개 셸과 API.** Vercel에서 `/sign`을 Express 함수로 연결한다. 서버가 자체 HTML과 동일 출처의 `/sign-assets/` 스크립트·스타일만 제공하므로 채널톡, 외부 글꼴, 분석 스크립트가 로드되지 않는다. 셸과 서명 API는 no-store, no-referrer, noindex, nosniff, 동일 출처 CSP와 frame-ancestors none을 사용한다. 열람 POST로 교환한 보안 쿠키는 열람 ID별로 최대 30분, 완료본 다운로드 쿠키는 10분간 유효하다. PDF는 탭의 열람 ID·쿠키·CSRF가 일치할 때 받아 브라우저 안에서 열거나 내려받는다. 서명 응답을 받은 페이지가 양쪽 메일의 송달 처리를 요청한다. 페이지가 먼저 닫히면 09:30 크론이 원장에 남은 대기 건을 처리한다.
 - **미리보기 봇.** 셸 OG는 사이트 공통 문구 그대로 둔다. 토큰이 프래그먼트라 카카오톡 스크랩(`kakaotalk-scrap`, `211.231.103.0/24`·`27.0.238.0/24`), `Slackbot-LinkExpanding`, 메일 보안 스캐너는 셸만 본다. GET·HEAD는 아무 상태도 바꾸지 않는다. User-Agent 차단은 하지 않고 원장에 그대로 남겨 나중에 봇 여부를 본다.
 - **속도 제한.** `McpAccess.limit()`와 같은 DB 창 카운터에 서명 전용 종류(열람·제출)를 더한다. 키는 `clientAddress(req)`와 토큰 해시 두 가지이고, 429·`Retry-After`는 기존 `tooMany()`를 쓴다. [속도 제한](../../server/erp/mcp/access.ts)
 - **PDF 보기.** iOS 사파리는 인라인 PDF를 보여 주지만 안드로이드 크롬은 내려받는다. 핵심 조건을 텍스트로 먼저 보이고 PDF는 ‘내려받기’로 둔다. `pdfjs-dist`로 화면에 그리지 않는다.

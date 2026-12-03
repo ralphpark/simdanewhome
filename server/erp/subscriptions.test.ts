@@ -400,3 +400,12 @@ test("구독 조회는 가린 이름과 기간만 20건씩 반환하고 오래�
   assert.equal(new Set([...first.items, ...second.items].map((r) => r.id)).size, 21);
   assert.equal((await s.service.toolRows("검색 결과 없음", 0, 20)).items.length, 0);
 });
+test("자동 갱신 계약은 서명 때 보존 기한이 비어 있고 1월 1일 해지 효력 연말을 기준으로 10년 보존한다",async()=>{
+ const s=setup(),id=await s.signed("monthly",{autoRenew:true,endOn:"2027-12-31"});
+ assert.equal(s.rows(signContracts)[0].retainThrough,null);
+ await s.service.activate(id,s.member);s.day("2027-12-31");
+ await s.service.stop(id,s.owner,{stopOn:"2028-01-01",reason:"다음 해 공급 중단"});
+ assert.equal(s.rows(signContracts)[0].retainThrough,null);
+ s.day("2028-01-01");await s.service.sync();
+ assert.equal(s.rows(signContracts)[0].retainThrough,"2038-12-31");
+});
