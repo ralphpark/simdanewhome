@@ -710,7 +710,7 @@ export function ApprovalInbox() {
           <ul className="bill-list">
             {q.data.items.map((r) => (
               <li key={r.id}>
-                <ErpLink className="bill-list-row" href={(r.kind==="payple_withdrawal"?"/erp/payple/":"/erp/approvals/") + r.id}>
+                <ErpLink className="bill-list-row" href={(r.kind==="quote_send"?"/erp/quote-approvals/":r.kind==="payple_withdrawal"?"/erp/payple/":"/erp/approvals/") + r.id}>
                   <span>
                     <small>
                       {r.clientName} · {r.requester}

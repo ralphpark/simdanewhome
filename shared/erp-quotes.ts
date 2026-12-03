@@ -43,6 +43,7 @@ export const quoteFields = z.object({
   useSeal: z.boolean().default(false),
 }).strict();
 export const quoteReadRow = z.object({
+  signingStatus: z.enum(["서명 요청 전","발송 승인 대기","전달 준비","서명 대기","서명 완료","거절","만료","회수"]),
   id: uuid,
   quoteNo: z.string().regex(/^Q-\d{4}-\d{6,}$/),
   title: z.string().transform(publicText),

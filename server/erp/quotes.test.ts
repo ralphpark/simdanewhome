@@ -14,6 +14,7 @@ import {
 } from "../../shared/erp-quotes";
 import {
   erpActivity,
+  erpApprovals,
   erpClients,
   erpOpportunities,
   erpQuoteFiles,
@@ -24,6 +25,7 @@ import {
 } from "../../shared/erp-schema";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import { QuoteService } from "./quotes";
+import { SigningService } from "./sign-service";
 import { maxPdfBytes, quoteSeal, renderQuotePdf, sha256 } from "./quote-pdf";
 import { verifyQuoteGlyphs, wrappedClientName } from "../../script/verify-quote-glyphs.mjs";
 import { readTool } from "./tool-reads";
@@ -286,11 +288,24 @@ test("직인은 대표만 선택·고정·열람하며 직원이 만든 새 판�
     await assert.rejects(s.service.document(id, 1, 2, member), { status: 403 });
     await assert.rejects(s.service.freeze(id, member, e, pdf.hash), { status: 403 });
   }
+  const signing = new SigningService(s.db, () => new Date("2026-12-03T00:00:00Z"));
   await s.service.fork(id, member, e);
+  const revised = { ...s.input, serviceKind: "once" as const, useSeal: true };
+  await s.service.update(id, s.staff, { revision: 2, expectedVersion: 1 }, revised);
+  const ver = { revision: 2, expectedVersion: 2 };
+  const original = await s.service.document(id, 2, 2, s.staff);
+  await s.service.freeze(id, s.staff, ver, original.hash);
+  const { id: approval } = await signing.request(id, member, { ...ver, mode: "manual", requestKey: randomUUID() });
+  await assert.rejects(s.service.document(id, 2, 2, member), { status: 403 });
+  await signing.decision(approval, s.staff, "approve", { expectedVersion: 2 });
+  assert.deepEqual((await s.service.document(id, 2, 2, member)).pdf, original.pdf);
+  s.rows(erpApprovals)[0].snapshot.hash = "0".repeat(64);
+  await assert.rejects(s.service.document(id, 2, 2, member), { status: 409 });
+  await s.service.fork(id, member, ver);
   const rev = (await s.service.detail(id)).rev;
   assert.equal(rev.terms.useSeal, false);
   assert.equal(rev.terms.sealVersion, null);
-  assert.doesNotMatch((await s.service.document(id, 2, 1, member)).pdf.toString("latin1"), /\/Subtype \/Image/);
+  assert.doesNotMatch((await s.service.document(id, 3, 1, member)).pdf.toString("latin1"), /\/Subtype \/Image/);
 });
 
 test("유효일 당일은 고정할 수 있고 서울 자정 이후 만료된 초안은 거절하며 새 판은 오늘부터 30일이다", async () => {

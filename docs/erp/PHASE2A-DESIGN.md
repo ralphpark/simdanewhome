@@ -52,7 +52,7 @@
 
 PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', import.meta.url)` 하나가 로컬 `tsx`에서는 `server/erp/fonts/`, 번들에서는 `api.func/fonts/`를 가리킨다. 글꼴 바이트는 모듈 범위에서 한 번만 읽는다. 운영에 쓰지 않는 `npm run build`(dist, 패키지 외부화)는 바꾸지 않는다.
 
-**외부 발송 승인.** `erp_approvals.kind='quote_send'`의 대상은 견적의 특정 판이다. `snapshot`에 스키마 판, 견적 번호·판·내용 버전, 고객/회사 수신처, 금액·세액, 유효시각, 원본 SHA-256, 전달 방식과 ‘서명 후 양쪽 완료본 송부’를 명시한다. 요청 때 지정한 활성 owner만 ERP 승인함에서 승인 가능하다. 대표 자기 요청도 같은 화면에서 수신처·판·합계를 다시 확인하고 사유를 입력한다. 반려·철회·담당 대표 비활성·수신처 변경·유효기간 경과는 미사용 요청을 닫는다. 주소·본문을 고치면 새 판으로 다시 요청한다. 승인·사용·초대 생성은 대상 잠금과 요청 키로 한 번만 수행한다. 2A 견적은 슬랙에 요약과 ERP 승인함 링크만 보낸다. 1B 발행·1C 출금의 기존 웹/슬랙 결정은 각 종류의 처리기를 유지한다. [공통 승인 진입점](../../server/erp/workspace-routes.ts) · [결정과 발행](../../server/erp/billing-service.ts)
+**외부 발송 승인.** `erp_approvals.kind='quote_send'`의 대상은 견적의 특정 판이다. `snapshot`에 스키마 판, 견적 번호·판·내용 버전, 고객/회사 수신처, 금액·세액, 유효시각, 원본 SHA-256, 전달 방식과 ‘서명 후 양쪽 완료본 송부’를 명시한다. 요청 때 지정한 활성 owner가 ERP 승인함이나 지정 슬랙 DM에서 승인한다. 대표 자기 요청도 같은 화면에서 수신처·판·합계를 다시 확인하고 사유를 입력한다. 반려·철회·담당 대표 비활성·수신처 변경·유효기간 경과는 미사용 요청을 닫는다. 주소·본문을 고치면 새 판으로 다시 요청한다. 승인·사용·초대 생성은 대상 잠금과 요청 키로 한 번만 수행한다. 2A 견적은 지정 대표의 슬랙 DM에 승인할 판·수신처·금액·전달 방식과 ERP 결재 상세 링크를 보낸다. 기존 DM 결재 버튼에 같은 자기승인 요건을 적용한다. 1B 발행·1C 출금의 기존 웹/슬랙 결정은 각 종류의 처리기를 유지한다. [공통 승인 진입점](../../server/erp/workspace-routes.ts) · [결정과 발행](../../server/erp/billing-service.ts)
 
 ## 3. 전자서명과 완료본 송달
 
@@ -85,7 +85,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 
 **보관.** 원본 PDF·완료본·서명 그림·증명 원장은 계약 종료일이 속한 회계연도 장부 폐쇄 후 **10년** 보관한다(상법 제33조의 영업에 관한 중요서류, 국세기본법 제85조의3의 5년보다 길다). 서명 화면에서 수집 항목(이름·소속·서명·IP·기기)·목적·보존 기간을 알리고 그 고지 판을 고정한다. 서명 없이 닫힌 초대(거절·만료·회수)의 열람 IP·User-Agent는 닫힌 뒤 1년에 파기하고, 견적 판과 PDF는 견적 이력으로 남긴다. 보관 만료일은 계약·초대에 계산해 두고 파기 작업은 첫 만료 전에 별도 묶음으로 만든다(개인정보 보호법 제21조).
 
-**메일 운영값.** 기존 카페24 SMTP를 유지하고 메일 API로 바꾸지 않는다. 서명 요청 메일에는 PDF를 붙이지 않고 링크만 넣는다. 링크와 첨부가 같이 있는 ‘서명 요청’은 피싱 모양이라 스팸 점수가 오른다. 완료 메일에만 완료본(100KB 안팎)을 붙인다. From은 `simda.kr` 주소(`SMTP_FROM`)로 하고 담당자 답장은 `Reply-To`로 받는다. DNS(Vercel DNS)에 `_dmarc.simda.kr` TXT `v=DMARC1; p=none; rua=mailto:<보고서 받을 주소>`를 추가하고 몇 주 보고서를 본 뒤 `quarantine`으로 올린다. SPF(`v=spf1 include:spf.cafe24.com ~all`)는 그대로 둔다.
+**메일 운영값.** 기존 카페24 SMTP를 유지하고 메일 API로 바꾸지 않는다. 서명 요청 메일에는 PDF를 붙이지 않고 링크만 넣는다. 링크와 첨부가 같이 있는 ‘서명 요청’은 피싱 모양이라 스팸 점수가 오른다. 완료 메일에만 완료본(100KB 안팎)을 붙인다. From은 `SMTP_FROM`에 등록한 `simda.kr` 메일 주소를 쓴다. 발송 요청에서 회신 담당 이메일을 확인한다. 기본값은 견적의 공급자 담당 주소이며 대표가 확인한 주소를 `Reply-To`로 고정한다. DNS(Vercel DNS)에 `_dmarc.simda.kr` TXT `v=DMARC1; p=none; rua=mailto:<보고서 받을 주소>`를 추가하고 몇 주 보고서를 본 뒤 `quarantine`으로 올린다. SPF(`v=spf1 include:spf.cafe24.com ~all`)는 그대로 둔다.
 
 | 예외 | 고객과 직원이 보는 결과 |
 |---|---|
@@ -98,10 +98,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 **서명 페이지 구현 결정.**
 
 - **토큰.** `crypto.randomBytes(32).toString('base64url')`(43자)로 만들고 SHA-256 해시 고유 색인으로만 조회한다. 링크는 `https://simda.kr/sign#<token>`이다. 프래그먼트는 HTTP 요청에 실리지 않아 서버·Vercel 로그, `Referer`, 미리보기 봇에 가지 않는다. 화면 스크립트가 읽어 ‘내용 보기’ POST로 교환한 뒤 `history.replaceState`로 지운다. 토큰은 첫 열람에 소모하지 않는다. 메일 보안 스캐너가 먼저 열면 고객 링크가 죽기 때문이다.
-- **셸 헤더.** `script/vercel-build.mjs`의 `config.json` 라우트에 기존 `^/erp/confirm/[^/]+$`와 같은 방식으로 `{ src: "^/sign/?$", dest: "/index.html", headers }`를 `handle: "filesystem"` 앞에 둔다. 로컬 Express는 `/erp/confirm/:id`처럼 같은 헤더를 붙인다. 헤더는 `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`다. noindex 메타는 서명 화면이 마운트할 때 넣는다. [빌드 라우트](../../script/vercel-build.mjs) · [확정 화면 헤더](../../server/erp/mcp/routes.ts)
-- **API 헤더.** 공개 서명 라우터(`/api/erp/sign/*`)와 PDF 응답은 라우터 미들웨어에서 앞의 네 헤더(`Cache-Control`, `Referrer-Policy`, `X-Robots-Tag`, `X-Content-Type-Options`)를 붙인다. MCP 라우터의 `r.use([...], 헤더)` 방식과 같다.
-- **채널톡 제외.** `client/index.html`의 채널톡 인라인 스크립트는 지금 `/^\/erp(?:\/|$)/`일 때만 건너뛴다. 이 정규식을 `/^\/(?:erp|sign)(?:\/|$)/`로 넓힌다. 같은 페이지의 서드파티 스크립트는 `location.hash`를 읽을 수 있다. 위 CSP가 인라인 스크립트를 막지만, 헤더가 빠지는 로컬·미리보기 환경을 위해 정규식도 같이 고친다. 셸의 유일한 인라인 스크립트가 채널톡이고 앱 진입점은 `'self'` 모듈이라 CSP로 깨지는 것은 없다. [SPA 셸](../../client/index.html)
-- **외부 글꼴 제외.** 셸 머리의 jsDelivr Pretendard CSS와 Google Fonts는 위 CSP로 막혀 서명 화면은 시스템 글꼴로 보인다. 서명 전용 셸은 따로 만들지 않는다.
+- **공개 셸과 API.** Vercel에서 `/sign`을 Express 함수로 연결한다. 서버가 자체 HTML과 동일 출처의 `/sign-assets/` 스크립트·스타일만 제공하므로 채널톡, 외부 글꼴, 분석 스크립트가 로드되지 않는다. 셸과 서명 API는 no-store, no-referrer, noindex, nosniff, 동일 출처 CSP와 frame-ancestors none을 사용한다. 열람 POST로 교환한 보안 쿠키는 최대 30분, 완료본 다운로드 쿠키는 10분간 유효하다.
 - **미리보기 봇.** 셸 OG는 사이트 공통 문구 그대로 둔다. 토큰이 프래그먼트라 카카오톡 스크랩(`kakaotalk-scrap`, `211.231.103.0/24`·`27.0.238.0/24`), `Slackbot-LinkExpanding`, 메일 보안 스캐너는 셸만 본다. GET·HEAD는 아무 상태도 바꾸지 않는다. User-Agent 차단은 하지 않고 원장에 그대로 남겨 나중에 봇 여부를 본다.
 - **속도 제한.** `McpAccess.limit()`와 같은 DB 창 카운터에 서명 전용 종류(열람·제출)를 더한다. 키는 `clientAddress(req)`와 토큰 해시 두 가지이고, 429·`Retry-After`는 기존 `tooMany()`를 쓴다. [속도 제한](../../server/erp/mcp/access.ts)
 - **PDF 보기.** iOS 사파리는 인라인 PDF를 보여 주지만 안드로이드 크롬은 내려받는다. 핵심 조건을 텍스트로 먼저 보이고 PDF는 ‘내려받기’로 둔다. `pdfjs-dist`로 화면에 그리지 않는다.
@@ -158,7 +155,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 | 제안 경로·대상 | 권한과 계약 |
 |---|---|
 | `/api/erp/opportunities`, `/:id/stage`, `/tasks`, `/tasks/today`, `/tasks/:id/complete` | `requireErp`를 통과한 활성 직원. 조회·입력·배정·완료, 날짜·담당·단계 필터. 공개 홈페이지 응답에는 기회 ID와 직원 정보를 섞지 않는다. |
-| `/api/erp/quotes`, `/:id/revisions`, `/quote-revisions/:id/pdf`, `…/request-approval`, `/approvals/:id/approve` 또는 `…/reject` | 직원은 작성·검토·발송 승인 요청, 지정 owner는 웹에서 결정한다. 발송 서비스는 요청한 판·수신처·방식·해시와 결재 소비 여부를 검사한다. 재발송에도 같은 규칙을 적용한다. |
+| `/api/erp/quotes`, `/:id/revisions`, `/quote-revisions/:id/pdf`, `…/request-approval`, `/approvals/:id/approve` 또는 `…/reject` | 직원은 작성·검토·발송 승인 요청, 지정 owner는 ERP 또는 지정 슬랙 DM에서 결정한다. 발송 서비스는 요청한 판·수신처·방식·해시와 결재 소비 여부를 검사한다. 재발송에도 같은 규칙을 적용한다. |
 | `/sign`, `/api/erp/sign/{open,document,submit,decline,receipt}` | 직원 라우터와 분리한 최소 공개 라우터. 각 POST는 해당 초대/용도에만 유효, 문서도 서명 세션으로 확인한다. 공개 서명 라우트를 기존 ERP 직원 인증 예외 와일드카드에 넣지 않는다. 일반 50MB 파서 전에 전용 JSON 제한(초기 256KiB)·메서드·Content-Type·오류 가림 적용. [파서](../../server/body-parsers.ts) · [ERP 인증](../../server/erp/auth.ts) |
 | `/api/erp/contracts`, `/:id/bill-drafts`, `/:id/end`, `/drive/connections`, `/drive/files` | 직원은 권한 있는 계약·초안·첨부, owner는 해지·기존 청구 대조·공용 저장 대상 변경. OAuth·Picker는 현재 연결 소유자. 공개 서명 세션·MCP 토큰으로 내부 경로를 호출할 수 없다. |
 | 목록 ‘CSV 내보내기’ | 2A 기회·견적·계약·구독과 할 일 목록에 공통 동작. 서버가 동일 권한·검색·필터·정렬을 다시 적용해 페이지 전체를 스트리밍한다. UTF-8 BOM·원 단위 수·KST 날짜·열 이름, 쉼표/따옴표/줄바꿈 인용과 수식 접두(공백·탭 뒤 `= + - @` 포함) 무력화. 화면용 필드 허용 목록을 쓰고 연락처·전자서명 증거·토큰·미리보기 링크는 제외한다. Excel·Sheets에서 열 수 있다. |
@@ -167,9 +164,9 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 
 | 표면 | 읽기·쓰기 범위 |
 |---|---|
-| Slack 직원 DM | 연결된 직원만 `find_opportunities`, `find_quotes`로 거래처 표시명·단계·담당·기한·번호·판·금액을 본다. 허용된 비공개 업무 대화에 한정하고 일반 채널·AI 대체 경로에는 내보내지 않는다. 기회/할 일·견적 초안 쓰기는 직원·팀·DM·기한·대상 버전에 묶인 미리보기의 **확인 버튼**으로 저장한다. 발송은 최대 ‘승인 요청’까지, 버튼으로 고객 메일·링크를 보낼 수 없다. 갱신 알림은 권한 있는 담당자 DM, 실패 시 ERP 오늘에서 확인한다. |
-| Claude MCP | 같은 읽기 서비스를 사용하고 직원/연결 권한·범위·가림·호출 한도·최대 20행을 유지한다. 기회·할 일·견적 초안·발송 승인 요청은 **미리보기 → 5분 유효 ERP 링크 → 본인 ERP 세션에서 확인 POST** 뒤에만 업무가 저장된다. 요청 키·대상 버전·확정 지문·현재 역할을 재검사한다. 신규 영업 데이터/도구 범위를 추가하는 연결은 재동의 후 연다. 구 연결·구 티켓은 원래 범위만 쓴다. 모델에는 서명 URL·이메일·도장·PDF·첨부 링크·거절 사유 원문을 제공하지 않는다. |
-| 동시 요청 | 같은 직원/요청 키와 같은 입력은 기존 결과, 다른 입력은 409. 보관된 대상·버전 충돌·회수된 연결을 거부한다. Slack/MCP 모두 승인 결정·수동 전달 링크 발급·서명 대행·청구 발행 도구를 등록하지 않는다. 1B의 승인자 DM 기능은 기존 청구 종류에 계속 적용된다. |
+| Slack 직원 DM | 연결된 직원만 `find_opportunities`, `find_quotes`로 거래처 표시명·단계·담당·기한·번호·판·금액을 본다. 허용된 비공개 업무 대화에 한정하고 일반 채널·AI 대체 경로에는 내보내지 않는다. 기회/할 일·견적 초안 쓰기는 직원·팀·DM·기한·대상 버전에 묶인 미리보기의 **확인 버튼**으로 저장한다. 서명 진행은 견적 조회로 확인한다. 대표는 기존 결재 전용 DM 버튼으로 승인·반려한다. 갱신 알림은 권한 있는 담당자 DM, 실패 시 ERP 오늘에서 확인한다. |
+| Claude MCP | 같은 읽기 서비스를 사용하고 직원/연결 권한·범위·가림·호출 한도·최대 20행을 유지한다. 기회·할 일·견적 초안은 **미리보기 → 5분 유효 ERP 링크 → 본인 ERP 세션에서 확인 POST** 뒤에만 업무가 저장된다. 요청 키·대상 버전·확정 지문·현재 역할을 재검사한다. 신규 영업 데이터/도구 범위를 추가하는 연결은 재동의 후 연다. 구 연결·구 티켓은 원래 범위만 쓴다. 모델에는 서명 URL·이메일·도장·PDF·첨부 링크·거절 사유 원문을 제공하지 않는다. |
+| 동시 요청 | 같은 직원/요청 키와 같은 입력은 기존 결과, 다른 입력은 409. 보관된 대상·버전 충돌·회수된 연결을 거부한다. Slack/MCP 모두 승인 결정·수동 전달 링크 발급·서명 대행·청구 발행 도구를 등록하지 않는다. 지정 승인자 DM의 기존 결재 버튼은 청구·출금·견적 발송에 적용한다. |
 
 도구명 등록과 함께 입력 스키마·권한 있는 목록 노출·공통 읽기 결과·쓰기 영수증의 허용 도구 CHECK·MCP 활동 CHECK(erp_activity_mcp_fields)·연결/토큰 동의 범위 CHECK·확정 화면을 같은 묶음에서 확장한다. [Slack 도구](../../server/slack/erp-tools.ts) · [공용 읽기](../../server/erp/tool-reads.ts) · [MCP 쓰기 입력](../../server/erp/mcp/write-input.ts) · [ERP 확정](../../server/erp/mcp/confirm.ts) · [기존 범위·영수증 제약](PHASE1BP-B.sql)
 
@@ -235,7 +232,7 @@ CREATE INDEX erp_tasks_today ON public.erp_tasks(assigned_to, due_on, id)
   WHERE completed_at IS NULL AND archived_at IS NULL;
 ```
 
-원접수 ID는 홈페이지의 varchar 키와 같은 문자열이다. `event_key`는 만료·재배정 등 같은 시스템 할 일이 한 번만 생기게 한다. 공통 활동의 entity/action, 업무 대상 허용 목록, MCP 동의 범위·활동 도구명·쓰기 영수증에 새 도구를 묶음별로 추가한다. ① 기회·할 일 쓰기는 `create_opportunity`, `schedule_activity`, ② 견적 초안은 `create_quote_draft`, ③ 결재 요청은 `request_quote_approval`이다. 조회의 신규 동의 범위는 ① `erp:crm:read`, ② `erp:quotes:read`다. 해당 영역 쓰기는 그 범위와 기존 `erp:request`를 모두 요구한다. 기존 토큰·연결의 scopes 값은 그대로 유지한다.
+원접수 ID는 홈페이지의 varchar 키와 같은 문자열이다. `event_key`는 만료·재배정 등 같은 시스템 할 일이 한 번만 생기게 한다. 공통 활동의 entity/action, 업무 대상 허용 목록, MCP 동의 범위·활동 도구명·쓰기 영수증에 새 도구를 묶음별로 추가한다. ① 기회·할 일 쓰기는 `create_opportunity`, `schedule_activity`, ② 견적 초안은 `create_quote_draft`, ③ 서명 진행은 `find_quotes` 응답으로 조회한다. 발송 승인 요청은 ERP에서 접수한다. 조회의 신규 동의 범위는 ① `erp:crm:read`, ② `erp:quotes:read`다. 해당 영역 쓰기는 그 범위와 기존 `erp:request`를 모두 요구한다. 기존 토큰·연결의 scopes 값은 그대로 유지한다.
 
 ### ② 견적·불변 판과 PDF
 
@@ -431,7 +428,7 @@ END $$;
 | 준비물 | 준비 방법·없을 때 화면 |
 |---|---|
 | 회사 정보와 계약 서식 | 심다 상호·공급자 정보·대표 연락처, 수신자에게 보여 줄 정기관리/단건 조건, 개인정보 안내(수집 항목·목적·보존 기간)·동의 문안과 전자서명 약정 문구(3장)를 검토한다. 기존 공급자 정보를 재사용한다. 필수 계약 정보가 빠진 견적은 초안·미리보기까지 가능하고 고객 전달 시 누락 항목을 보여 준다. 직인 PNG는 선택이며 미등록 시 무직인 서식으로 출력한다. |
-| 발신·보관 메일 | 발신 주소(`simda.kr`)·회사 보관 수신함·회신 담당을 정하고 기존 SMTP에서 사용 승인한 주소를 설정한다. Vercel DNS에 `_dmarc.simda.kr` TXT `v=DMARC1; p=none; rua=mailto:<보고서 받을 주소>`를 추가하고, 카페24 관리에서 simda.kr DKIM 서명이 꺼져 있으면 켠다. 테스트 메일 한 건을 받아 발신 표시·첨부·스팸/반송을 확인한다. SMTP 또는 보관 주소가 없으면 해당 자동 송달만 ‘꺼짐’으로 표시하고 승인된 수동 전달·ERP 완료본 다운로드를 제공한다. |
+| 발신·보관 메일 | 발신 주소(`simda.kr`)·회사 보관 수신함(`ERP_SIGN_ARCHIVE_EMAIL`)·회신 담당을 정하고 기존 SMTP에서 사용 승인한 주소를 설정한다. Vercel DNS에 `_dmarc.simda.kr` TXT `v=DMARC1; p=none; rua=mailto:<보고서 받을 주소>`를 추가하고, 카페24 관리에서 simda.kr DKIM 서명이 꺼져 있으면 켠다. 테스트 메일 한 건을 받아 발신 표시·첨부·스팸/반송을 확인한다. SMTP 또는 보관 주소가 없으면 해당 자동 송달만 ‘꺼짐’으로 표시하고 승인된 수동 전달·ERP 완료본 다운로드를 제공한다. |
 | Google 계정·폴더 | 회사 구글 계정으로 Google Cloud 프로젝트(예: `simda-erp`)를 만들고 Google Drive API와 Google Picker API를 켠다. 브랜딩(앱 이름 ‘심다 ERP’, 지원 이메일, 홈페이지 `https://simda.kr`, 개인정보처리방침 주소, 승인된 도메인 `simda.kr`), 대상 **외부**와 테스트 사용자, 데이터 액세스 범위 `drive.file`·`openid`·`userinfo.email`만, 웹 애플리케이션 OAuth 클라이언트(리디렉션 URI `https://simda.kr/api/erp/drive/callback`과 로컬 콜백을 정확히 같은 문자열로), 리퍼러·API 제한을 건 API 키, 프로젝트 번호를 준비한다. 시험이 끝나면 **앱 게시(프로덕션)**를 누른다. 운영 담당이 5장 환경 변수 다섯 개를 Vercel에 넣는다. 대표/직원은 각자 해당 계정에 동의한다. 준비 전에는 ‘드라이브 연결 꺼짐’이다. |
 | 인수 시험 | 대표와 박근수의 ERP/Slack 연결을 확인하고 비식별 테스트 견적 한 건으로 승인→서명→ERP/양쪽 메일/두 계정 중 지정된 폴더→다음 공급월 초안을 대조한다. Slack 연결이 없으면 알림 대상 일은 ERP 오늘에서 본다. 운영 반영은 묶음별 SQL·권한 점검 결과를 확인한 뒤 진행한다. |
 

@@ -30,7 +30,7 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
-  {name:"find_quotes",description:"견적 번호·판·월 합계 또는 단건 총액을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
+  {name:"find_quotes",description:"견적 번호·판·월 합계 또는 단건 총액·서명 진행 상태를 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_opportunities",description:"기회와 다음 기한을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_tasks",description:"예정된 할 일을 기한순으로 최대 20건 조회합니다.",input_schema:{type:"object",properties:{page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:jsonFields.from,to:jsonFields.to}}},

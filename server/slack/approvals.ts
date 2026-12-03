@@ -50,7 +50,7 @@ export function approvalApi(request = createErpRequest()) {
     async record(id: string, data: Mark) {
       await checkedJson(await request("approval-notices/" + id, "POST", data));
     },
-    async inspect(id: string, click: SlackInteraction): Promise<{ self: boolean; summary?: BillSummary; withdrawal?:WithdrawalSnapshot }> {
+    async inspect(id: string, click: SlackInteraction): Promise<{ self: boolean; summary?: BillSummary; quote?:string; withdrawal?:WithdrawalSnapshot }> {
       return checkedJson(await request("approvals/" + id + "/interaction", "POST", click));
     },
     async decide(id: string, decision: Decision, click: SlackInteraction, reason?: string) {
@@ -110,7 +110,7 @@ export function createApprovalBot(
   }
   const linkBlock = (n: DeliveryNotice) => ({
     type: "section" as const,
-    text: { type: "mrkdwn" as const, text: "<" + erpUrl((n.withdrawal ? "/erp/payple/" : "/erp/approvals/") + n.id).href + "|ERP 결재 상세 열기>" },
+    text: { type: "mrkdwn" as const, text: "<" + erpUrl((n.quote ? "/erp/quote-approvals/" : n.withdrawal ? "/erp/payple/" : "/erp/approvals/") + n.id).href + "|ERP 결재 상세 열기>" },
   });
   async function updateOriginal(n: DeliveryNotice, force: boolean) {
     const id = n.id;
@@ -131,7 +131,7 @@ export function createApprovalBot(
       const channel = await openDm(n.user);
       const { ts } = await web.chat.postMessage({
         channel,
-        text: n.withdrawal ? "꺼내기 승인 요청을 확인하고 있습니다." : "청구 승인 요청을 확인하고 있습니다.",
+        text: n.quote ? "견적 발송 승인 요청" : n.withdrawal ? "꺼내기 승인 요청을 확인하고 있습니다." : "청구 승인 요청을 확인하고 있습니다.",
         blocks: [],
       });
       if (!ts) throw Error("메시지 위치가 없습니다.");
@@ -142,16 +142,16 @@ export function createApprovalBot(
     }
     if (!dm || (!force && n.rendered === n.key)) return;
     const content = [
-      n.state + " · " + (n.withdrawal ? "페이플 꺼내기" : n.billNo ?? "청구번호 미상"),
+      n.state + " · " + (n.quote ? "견적 발송" : n.withdrawal ? "페이플 꺼내기" : n.billNo ?? "청구번호 미상"),
       "요청자 · " + n.requester,
-      n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!),
-      n.withdrawal ? "승인 후 대표가 페이플 관리자에서 직접 꺼냅니다." : n.pending ? "승인하면 즉시 발행을 시도합니다." : "현재 청구 상태 · " + n.issueStatus,
+      n.quote ?? (n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!)),
+      n.quote ? "승인한 판과 수신처에만 전달합니다." : n.withdrawal ? "승인 후 대표가 페이플 관리자에서 직접 꺼냅니다." : n.pending ? "승인하면 즉시 발행을 시도합니다." : "현재 청구 상태 · " + n.issueStatus,
     ].join("\n");
     const value = JSON.stringify({ id, version: n.version, self: n.self } satisfies Ticket);
     await web.chat.update({
       channel: dm.channel,
       ts: dm.ts,
-      text: n.state + (n.withdrawal ? " · 페이플 꺼내기 결재" : " · ERP 청구 결재"),
+      text: n.state + (n.quote ? " · 견적 발송 결재" : n.withdrawal ? " · 페이플 꺼내기 결재" : " · ERP 청구 결재"),
       blocks: [
         ...sections(content),
         linkBlock(n),
@@ -179,16 +179,16 @@ export function createApprovalBot(
     const channel = await openDm(n.receiptUser);
     const at = n.decidedAt && new Date(n.decidedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" });
     const text = [
-      n.withdrawal ? "페이플 꺼내기 승인 확인" : "청구 승인 확인 · " + (n.billNo ?? "청구번호 미상"),
+      n.quote ? "견적 발송 승인 확인" : n.withdrawal ? "페이플 꺼내기 승인 확인" : "청구 승인 확인 · " + (n.billNo ?? "청구번호 미상"),
       "승인자 · " + n.owner + " / " + at + " (한국시간) / " + n.via,
       n.self ? "자기승인" : "지정 대표 승인",
-      n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!),
-      (n.withdrawal ? "꺼내기 상태 · " : "발행 상태 · ") + n.issueStatus,
+      n.quote ?? (n.withdrawal ? withdrawalText(n.withdrawal) : summaryText(n.summary!)),
+      (n.quote ? "견적 결재 상태 · " : n.withdrawal ? "꺼내기 상태 · " : "발행 상태 · ") + n.issueStatus,
     ].join("\n");
     const receipt = {
       channel,
       client_msg_id: n.id,
-      text: n.withdrawal ? "꺼내기 승인 확인" : "청구 승인 확인",
+      text: n.quote ? "견적 발송 승인 확인" : n.withdrawal ? "꺼내기 승인 확인" : "청구 승인 확인",
       blocks: [...sections(text), linkBlock(n)],
     };
     const { ts } = await web.chat.postMessage(receipt);
@@ -306,7 +306,7 @@ export function createApprovalBot(
             callback_id: callback,
             private_metadata: JSON.stringify({ ...click, id, decision } satisfies Meta),
             submit: plain(label),
-            blocks: [...sections(checked.withdrawal ? withdrawalText(checked.withdrawal) : summaryText(checked.summary!)), {
+            blocks: [...sections(checked.quote ?? (checked.withdrawal ? withdrawalText(checked.withdrawal) : summaryText(checked.summary!))), {
               type: "input",
               block_id: "reason",
               label: plain(label + " 사유"),

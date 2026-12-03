@@ -210,10 +210,10 @@ export class McpAccess {
     }
   }
 
-  async limit(kind: "intake" | "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
+  async limit(kind: "sign_view" | "sign_submit" | "intake" | "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
     const hash = createHmac("sha256", this.secret).update(kind + "/" + subject).digest();
     // 공개 폼만 쓰는 기간에도 만료된 IP 카운터를 회수한다.
-    const expire = kind === "intake" ? "WITH expired AS (DELETE FROM erp_mcp_rate_buckets WHERE starts_at<now()-interval '2 days') " : "";
+    const expire = ["intake","sign_view","sign_submit"].includes(kind) ? "WITH expired AS (DELETE FROM erp_mcp_rate_buckets WHERE starts_at<now()-interval '2 days') " : "";
     const { rows } = await db.query(
       expire + `INSERT INTO erp_mcp_rate_buckets(bucket_hash,window_kind,starts_at,hits)
       SELECT $1::bytea,'minute',date_trunc('minute',now()),1
@@ -222,7 +222,7 @@ export class McpAccess {
       RETURNING window_kind,hits`,
       [hash, kind === "staff"],
     );
-    const perMinute = kind === "protocol" ? 60 : kind === "preview" ? 2 : 10;
+    const perMinute = kind === "sign_submit" ? 3 : kind === "protocol" ? 60 : kind === "preview" ? 2 : 10;
     return rows.every((r) => r.hits <= (r.window_kind === "minute" ? perMinute : 100));
   }
 

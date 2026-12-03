@@ -9,10 +9,9 @@ import { quoteSeal } from "./quote-pdf";
 const uuid = z.string().uuid(),
   positive = z.coerce.number().int().positive().safe(),
   digest = z.string().regex(/^[a-f0-9]{64}$/);
-const handle =
-  (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
-    void fn(req, res).catch(next);
-  };
+const handle = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
+  void fn(req, res).catch(next);
+};
 export function quoteWebRoutes(store: ErpStore) {
   const router = Router(), service = store.quotes, staff = (res: Response) => String(res.locals.erpStaff.id);
   router.get(
@@ -100,6 +99,70 @@ export function quoteWebRoutes(store: ErpStore) {
         "Content-Disposition",
         (download ? "attachment" : "inline") + '; filename="' + file.quoteNo + "-v" + revision + '.pdf"',
       ).set("X-Quote-SHA256", file.hash).send(file.pdf);
+    }),
+  );
+  const signing = store.signing;
+  router.get(
+    "/quotes/:id/signing",
+    handle(async (req, res) => res.json(await signing.detail(uuid.parse(req.params.id), staff(res)))),
+  );
+  router.post(
+    "/quotes/:id/send-approval",
+    handle(async (req, res) =>
+      res.json(
+        await signing.request(
+          uuid.parse(req.params.id),
+          staff(res),
+          expectedQuote.extend({
+            requestKey: uuid,
+            mode: z.enum(["manual", "smtp"]),
+            replyTo: z.string().max(254).optional(),
+          }).strict().parse(req.body),
+        ),
+      )
+    ),
+  );
+  router.post(
+    "/quote-approvals/:id/withdraw",
+    handle(async (req, res) => {
+      await signing.withdraw(uuid.parse(req.params.id), staff(res));
+      res.json({ ok: true });
+    }),
+  );
+  router.get(
+    "/quote-approvals/:id",
+    handle(async (req, res) => res.json(await signing.approvalDetail(uuid.parse(req.params.id), staff(res)))),
+  );
+  router.post(
+    "/signature-requests/:id/link",
+    handle(async (req, res) => res.json(await signing.issue(uuid.parse(req.params.id), staff(res), "manual"))),
+  );
+  router.post(
+    "/signature-requests/:id/manual-done",
+    handle(async (req, res) => {
+      await signing.manualDone(uuid.parse(req.params.id), staff(res));
+      res.json({ ok: true });
+    }),
+  );
+  router.get(
+    "/signature-requests/:id/completed",
+    handle(async (req, res) =>
+      res.attachment("signed.pdf").type("application/pdf").send(
+        await signing.staffFile(uuid.parse(req.params.id), staff(res)),
+      )
+    ),
+  );
+  router.post(
+    "/signature-requests/:id/retry",
+    handle(async (req, res) => {
+      if (res.locals.erpStaff.role !== "owner") {
+        throw new ErpStoreError(403, "대표만 송달을 재시도할 수 있습니다.");
+      }
+      const { purpose } = z.object({ purpose: z.enum(["signed_customer", "signed_company"]) }).strict().parse(
+        req.body,
+      );
+      await signing.sendCompleted(uuid.parse(req.params.id), purpose, staff(res));
+      res.json({ ok: true });
     }),
   );
   return router;

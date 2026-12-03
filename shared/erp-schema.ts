@@ -1,4 +1,5 @@
-import {customType} from "drizzle-orm/pg-core";
+import { signStates, purposes, deliveryLabels } from "./erp-options";
+import { customType, inet } from "drizzle-orm/pg-core";
 import type {QuoteTerms,SignatureBox} from "./erp-quotes";
 import { paypleWithdrawals } from "./erp-payple-schema";
 export * from "./erp-payple-schema";
@@ -150,8 +151,9 @@ export const erpBills = pgTable("erp_bills", {
 ]).enableRLS();
 
 export const erpApprovals = pgTable("erp_approvals", {
-  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal"] }).notNull(),
+  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal","quote_send"] }).notNull(),
   billId: uuid("bill_id").references(() => erpBills.id), withdrawalId: uuid("withdrawal_id").references(() => paypleWithdrawals.id),
+  quoteRevisionId: uuid("quote_revision_id").references(() => erpQuoteRevisions.id),
   requestedBy: uuid("requested_by").notNull().references(() => erpStaff.id), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
   requestedAt: time("requested_at").notNull().defaultNow(), requestKey: uuid("request_key").notNull(),
   targetVersion: whole("target_version").notNull(), snapshot: jsonb("snapshot").notNull(), snapshotTotal: whole("snapshot_total").notNull(),
@@ -165,11 +167,13 @@ export const erpApprovals = pgTable("erp_approvals", {
   unique("erp_approval_request_unique").on(t.requestedBy, t.requestKey), unique("erp_approval_target_unique").on(t.billId, t.id),
   unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
   uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
+  unique("erp_approval_quote_pair").on(t.quoteRevisionId, t.id),
+  uniqueIndex("erp_quote_pending_approval").on(t.quoteRevisionId).where(sql`kind='quote_send' AND state IN ('pending','approved')`),
   uniqueIndex("erp_withdrawal_active").on(t.withdrawalId).where(sql`state IN ('pending','approved','consumed')`),
   index("erp_approval_inbox_idx").on(t.assignedTo, t.state, t.requestedAt, t.id),
   check("erp_approval_decision_via", sql`decision_via IN ('web','slack')`),
   check("erp_approval_dm", sql`num_nonnulls(slack_team_id,slack_dm_channel,slack_dm_ts) IN (0,3)`),
-  check("erp_approval_request_v2", sql`((kind = 'tax_invoice_issue' AND bill_id IS NOT NULL AND withdrawal_id IS NULL) OR (kind = 'payple_withdrawal' AND withdrawal_id IS NOT NULL AND bill_id IS NULL)) AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
+  check("erp_approval_request_v3", sql`num_nonnulls(bill_id, withdrawal_id, quote_revision_id)=1 AND ((kind = 'tax_invoice_issue' AND bill_id IS NOT NULL AND withdrawal_id IS NULL) OR (kind = 'payple_withdrawal' AND withdrawal_id IS NOT NULL AND bill_id IS NULL) OR (kind='quote_send' AND quote_revision_id IS NOT NULL)) AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
   check("erp_approval_state", sql`state IN ('pending','approved','rejected','closed','consumed')`),
   check("erp_approval_decision", sql`(decided_by IS NULL) = (decided_at IS NULL) AND (decided_by IS NULL OR decided_by = assigned_to)
     AND (state NOT IN ('approved','rejected','consumed') OR decided_by IS NOT NULL) AND (state <> 'pending' OR decided_by IS NULL)`),
@@ -491,3 +495,51 @@ export const erpQuoteFiles = pgTable(
     check("erp_quote_files_signature_box_check", sql`jsonb_typeof(signature_box) = 'object'`),
   ],
 ).enableRLS();
+
+export const signRequests = pgTable("erp_sign_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  quoteId: uuid("quote_id").notNull(), revisionId: uuid("revision_id").notNull(),
+  approvalId: uuid("approval_id").unique().notNull(), tokenHash: text("token_hash").unique(),
+  expiresAt: time("expires_at").notNull(), state: text("state", { enum: signStates }).notNull(),
+  createdAt: time("created_at").notNull().defaultNow(), closedAt: time("closed_at"),
+  closeReason: text("close_reason"), purgeViewsAfter: date("purge_views_after"),
+}, t => [
+  unique().on(t.id, t.revisionId),
+  uniqueIndex("erp_quote_live_request").on(t.quoteId).where(sql`state IN ('preparing','open')`),
+  index("erp_sign_expiry").on(t.expiresAt).where(sql`state IN ('open','preparing')`),
+  foreignKey({columns: [t.revisionId, t.quoteId], foreignColumns: [erpQuoteRevisions.id, erpQuoteRevisions.quoteId]}),
+  foreignKey({columns: [t.revisionId, t.approvalId], foreignColumns: [erpApprovals.quoteRevisionId, erpApprovals.id]}),
+]).enableRLS();
+export const signEvents = pgTable("erp_sign_events", {
+  id: uuid("id").primaryKey().defaultRandom(), requestId: uuid("request_id").notNull().references(() => signRequests.id),
+  event: text("event").notNull(), at: time("at").defaultNow().notNull(), ip: inet("ip"), device: text("device"),
+}, t => [unique().on(t.id, t.requestId), index("erp_sign_events_request").on(t.requestId, t.at)]).enableRLS();
+export const signEvidence = pgTable("erp_signature_evidence", {
+  requestId: uuid("request_id").primaryKey(), revisionId: uuid("revision_id").notNull(), viewId: uuid("view_id").notNull(),
+  signerName: text("signer_name").notNull(), capacity: text("capacity").notNull(), method: text("method", {enum: ["draw","typed"]}).notNull(),
+  typed: text("typed"), signaturePng: pdfBytes("signature_png"), signedAt: time("signed_at").notNull(),
+  ip: inet("ip"), device: text("device"), consentAt: time("consent_at").notNull(), consentVersion: text("consent_version").notNull(),
+  consentText: text("consent_text").notNull(), privacyVersion: text("privacy_version").notNull(), privacyText: text("privacy_text").notNull(),
+  originalHash: text("original_hash").notNull(), completedHash: text("completed_hash").notNull(), verification: text("verification").notNull(),
+}, t => [
+  foreignKey({columns: [t.viewId, t.requestId], foreignColumns: [signEvents.id, signEvents.requestId]}),
+  foreignKey({columns: [t.requestId, t.revisionId], foreignColumns: [signRequests.id, signRequests.revisionId]}),
+]).enableRLS();
+export const signContracts = pgTable("erp_contracts", {
+  id: uuid("id").defaultRandom().primaryKey(), quoteId: uuid("quote_id").unique().notNull(), revisionId: uuid("revision_id").unique().notNull(),
+  requestId: uuid("request_id").unique().notNull().references(() => signEvidence.requestId),
+  clientId: uuid("client_id").notNull().references(() => erpClients.id), siteId: uuid("site_id"),
+  assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
+  serviceKind: text("service_kind", {enum: ["monthly","once"]}).notNull(),
+  createdAt: time("created_at").defaultNow().notNull(), retainThrough: date("retain_through"), archivedAt: time("archived_at"),
+}, t => [
+  foreignKey({columns: [t.requestId, t.revisionId], foreignColumns: [signRequests.id, signRequests.revisionId]}),
+  foreignKey({columns: [t.revisionId, t.quoteId], foreignColumns: [erpQuoteRevisions.id, erpQuoteRevisions.quoteId]}),
+  foreignKey({columns: [t.siteId, t.clientId], foreignColumns: [erpSites.id, erpSites.clientId]}),
+]).enableRLS();
+export const signDeliveries = pgTable("erp_quote_deliveries", {
+  id: uuid("id").defaultRandom().primaryKey(), requestId: uuid("request_id").notNull().references(() => signRequests.id),
+  purpose: text("purpose", {enum: purposes}).notNull(), mode: text("mode", {enum: ["manual","smtp"]}).notNull(),
+  state: text("state").$type<keyof typeof deliveryLabels>().notNull(), messageId: text("message_id").unique(),
+  claimedAt: time("claimed_at"), resultAt: time("result_at"), errorClass: text("error_class"), attempts: integer("attempts").notNull().default(0),
+}, t => [unique().on(t.requestId, t.purpose)]).enableRLS();

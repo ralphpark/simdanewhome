@@ -1,3 +1,4 @@
+import { SigningService } from "./sign-service";
 import {QuoteService} from "./quotes";
 import {erpQuotes} from "../../shared/erp-schema";
 import {CrmService} from "./crm";
@@ -55,6 +56,7 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  signing: SigningService;
   quotes: QuoteService;
   crm: CrmService;
   withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T>;
@@ -202,6 +204,7 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly signing: SigningService;
   readonly quotes: QuoteService;
   readonly crm: CrmService;
   readonly payple: PaypleBalance;
@@ -210,6 +213,7 @@ export class DrizzleErpStore implements ErpStore {
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);
     this.crm = new CrmService(db);
     this.payple = new PaypleBalance(db);

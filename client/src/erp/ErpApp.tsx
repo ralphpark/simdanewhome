@@ -1,3 +1,4 @@
+import {QuoteApproval} from "./Signing";
 import {QuoteList,QuoteRecord} from "./Quotes";
 import { ClaudeConfirm } from "./ClaudeConfirm";
 import { ClaudeConnections, OAuthReturn } from "./ClaudeConnections";
@@ -97,6 +98,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/bills/new"><NewBill/></Route>
       <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>
       <Route path="/erp/approvals">{me.role==="owner"?<ApprovalInbox/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
+      <Route path="/erp/quote-approvals/:id">{p=>me.role==="owner"?<QuoteApproval key={p.id} id={p.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/approvals/:id">{p=>me.role==="owner"?<ApprovalPage key={p.id} id={p.id} me={me}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>
       <Route path="/erp/channels"><ErpList key="channels" kind="channels" /></Route>

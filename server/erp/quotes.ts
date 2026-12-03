@@ -1,4 +1,7 @@
-import { and, asc, desc, eq, ilike, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { closeQuoteSigning } from "./sign-service";
+import { signRequests, erpApprovals } from "../../shared/erp-schema";
+import { signLabels, type SendSnapshot } from "../../shared/erp-sign";
+import { and, asc, desc, eq, ilike, isNotNull, isNull, inArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import {
   erpActivity,
@@ -61,7 +64,7 @@ async function termsFor(tx: BillingTx, input: QuoteInput, op: Awaited<ReturnType
     ...fields,
     ...quoteAmounts(input.lines, input.taxType),
     schemaVersion: 1,
-    templateVersion: "견적-1",
+    templateVersion: "견적-2",
     consentVersion: "계약-1",
     validUntil: input.validUntil ?? defaultValidity(input.writtenOn),
     sealVersion: seal ? sha256(seal) : null,
@@ -93,7 +96,7 @@ async function head(tx: BillingTx, id: string, expected: Expected, allowArchive 
 async function bytes(db: BillingDb | BillingTx, quote: typeof q.$inferSelect, rev: typeof r.$inferSelect) {
   if (rev.frozenAt) {
     const [file] = await db.select().from(f).where(and(eq(f.revisionId, rev.id), eq(f.kind, "original")));
-    if (!file || !file.sha256Sum) throw conflict("보관 원본을 확인해 주세요.");
+    if (!file?.sha256Sum || sha256(Buffer.from(file.pdf))!==Buffer.from(file.sha256Sum).toString("hex")) throw conflict("보관 원본을 확인해 주세요.");
     return {
       pdf: Buffer.from(file.pdf),
       hash: Buffer.from(file.sha256Sum).toString("hex"),
@@ -117,6 +120,7 @@ export class QuoteService {
       opportunityId: q.opportunityId,
       archivedAt: q.archivedAt,
       revision: r.revision,
+      revisionId: r.id,
       frozenAt: r.frozenAt,
       validUntil: r.validUntil,
       terms: r.terms,
@@ -140,8 +144,27 @@ export class QuoteService {
   }
   async toolRows(name: string | undefined, offset: number, limit: number) {
     const rows = await this.list({ q: name && cleanErpText(name) }, offset, limit + 1);
+    const page = rows.slice(0, limit), revisions = page.map(row => row.revisionId);
+    const progress = new Map<string, string>();
+    if (revisions.length) {
+      const [invites, pending] = await Promise.all([
+        this.db.select({ revisionId: signRequests.revisionId, state: signRequests.state, expiresAt: signRequests.expiresAt })
+          .from(signRequests).where(inArray(signRequests.revisionId, revisions)).orderBy(desc(signRequests.createdAt), desc(signRequests.id)),
+        this.db.select({ revisionId: erpApprovals.quoteRevisionId }).from(erpApprovals)
+          .where(and(inArray(erpApprovals.quoteRevisionId, revisions), eq(erpApprovals.state, "pending"))),
+      ]);
+      for (const inv of invites) {
+        if (progress.has(inv.revisionId)) continue;
+        const expired = (inv.state === "open" || inv.state === "preparing") && Date.parse(inv.expiresAt) <= +this.clock();
+        progress.set(inv.revisionId, signLabels[expired ? "expired" : inv.state]);
+      }
+      for (const request of pending) {
+        if (request.revisionId) progress.set(request.revisionId, "발송 승인 대기");
+      }
+    }
     return {
-      items: rows.slice(0, limit).map((v) => ({
+      items: page.map(v => ({
+        signingStatus: progress.get(v.revisionId) ?? "서명 요청 전",
         id: v.id,
         quoteNo: v.quoteNo,
         title: publicText(v.title),
@@ -174,6 +197,7 @@ export class QuoteService {
         archivedAt: quote.archivedAt,
         latest: quote.latest,
         rev,
+        approvedForSeal:rev.terms.useSeal&&!!(await tx.select({id:erpApprovals.id}).from(erpApprovals).where(and(eq(erpApprovals.quoteRevisionId,rev.id),eq(erpApprovals.state,"consumed"))).limit(1))[0],
         revisions,
       };
     });
@@ -184,10 +208,20 @@ export class QuoteService {
       if (!quote) throw missing();
       const [rev] = await tx.select().from(r).where(and(eq(r.quoteId, id), eq(r.revision, revision)));
       if (!rev) throw missing();
-      // ③에서 발송 승인이 도입되면 해당 판의 승인자를 별도로 확인한다.
-      await actor(tx, staffId, rev.terms.useSeal);
+      const staff = await actor(tx, staffId);
       if (rev.contentVersion !== version) throw conflict();
-      return { ...await bytes(tx, quote, rev), quoteNo: quote.quoteNo };
+      let approvedHash: string | undefined;
+      if (rev.terms.useSeal && staff.role !== "owner") {
+        const [approved] = await tx.select().from(erpApprovals).where(and(
+          eq(erpApprovals.quoteRevisionId, rev.id), eq(erpApprovals.state, "consumed"),
+        )).limit(1);
+        if (!rev.frozenAt || !approved?.decidedBy || approved.decidedBy !== approved.assignedTo) throw denied();
+        approvedHash = (approved.snapshot as SendSnapshot).hash;
+        if (!approvedHash) throw conflict();
+      }
+      const file = await bytes(tx, quote, rev);
+      if (approvedHash && file.hash !== approvedHash) throw conflict("승인한 원본 해시를 확인해 주세요.");
+      return { ...file, quoteNo: quote.quoteNo };
     });
   }
   async create(staffId: string, input: QuoteInput, key: string, slackUser?: string) {
@@ -285,6 +319,7 @@ export class QuoteService {
       if (!rev.frozenAt) throw conflict("현재 초안을 편집해 주세요.");
       const op = await opportunity(tx, quote.opportunityId);
       if (op.clientId !== rev.clientId) throw conflict("기회의 거래처가 변경되었습니다.");
+      await closeQuoteSigning(tx,id,rev.id,"새 견적 판",this.clock().toISOString());
       const revision = quote.latest + 1, writtenOn = seoulDay(this.clock()), validUntil = defaultValidity(writtenOn);
       await tx.insert(r).values({
         quoteId: id,
@@ -293,7 +328,7 @@ export class QuoteService {
         clientId: rev.clientId,
         siteId: rev.siteId,
         validUntil,
-        terms: { ...rev.terms, writtenOn, validUntil, useSeal: false, sealVersion: null },
+        terms: { ...rev.terms, templateVersion: "견적-2", writtenOn, validUntil, useSeal: false, sealVersion: null },
       });
       await tx.update(q).set({ latest: revision }).where(eq(q.id, id));
       await audit(tx, staffId, id, "create", revision + "판으로 복사");
@@ -303,8 +338,9 @@ export class QuoteService {
   archive(id: string, staffId: string, e: Expected, archive: boolean) {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
-      const { quote } = await head(tx, id, e, true);
+      const { quote, rev } = await head(tx, id, e, true);
       if (!!quote.archivedAt === archive) throw conflict();
+      if(archive)await closeQuoteSigning(tx,id,rev.id,"견적 보관",this.clock().toISOString(),true);
       await tx.update(q).set({ archivedAt: archive ? now() : null }).where(eq(q.id, id));
       await audit(tx, staffId, id, archive ? "archive" : "restore", "견적 " + (archive ? "보관" : "복원"));
       return { id };

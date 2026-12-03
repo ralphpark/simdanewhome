@@ -15,14 +15,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -184,6 +184,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                   }
                   r.sha256Sum = createHash("sha256").update(r.pdf).digest();
                 }
+                if (table === signDeliveries) r.attempts ??= 0;
                 if (table === erpOpportunities || table === erpTasks) r.version ??= 1;
                 if (table === erpOpportunities) {
                   r.stage ??= "inquiry";

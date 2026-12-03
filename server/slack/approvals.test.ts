@@ -67,7 +67,7 @@ function fixture(self = false) {
       if (!n.pending || c.expectedVersion !== n.version) {
         throw new ErpApiError(409, "결재 상태나 내용이 변경되었습니다.");
       }
-      return n.withdrawal ? {self:n.self, withdrawal:n.withdrawal} : { self: n.self, summary };
+      return n.quote ? {self:n.self,quote:n.quote} : n.withdrawal ? {self:n.self, withdrawal:n.withdrawal} : { self: n.self, summary };
     },
     async decide(a, decision, c, reason) {
       await this.inspect(a, c);
@@ -309,4 +309,13 @@ test("꺼내기 결재 DM과 자기승인 모달은 같은 6자·금액·별칭�
   await f.click();
   const modal=JSON.stringify(f.views.at(-1));assert.match(modal,/심다AB12/);assert.match(modal,/자기승인/);
   assert.doesNotMatch(modal,/계산서 수신처/);
+});
+
+test("견적 발송은 지정 DM의 기존 결재 버튼·자기승인 사유를 사용하고 고객 링크는 게시하지 않는다",async()=>{
+  const f=fixture(true);f.n.summary=null;f.n.quote="Q-2026-000019 · 2판 · 월 합계 330000원 · 수동 전달";
+  await f.poll();const blocks=JSON.stringify(f.edits.at(-1));
+  assert.match(blocks,/quote-approvals/);assert.match(blocks,/월 합계 330000원/);assert.match(blocks,/erp_bill_approve/);
+  assert.doesNotMatch(blocks,/sign#|즉시 발행/);
+  await f.click();assert.match(JSON.stringify(f.views.at(-1)),/수동 전달/);
+  await f.submit("거래처와 월 금액을 확인함");assert.equal(f.decisions(),1);
 });

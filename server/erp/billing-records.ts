@@ -157,7 +157,7 @@ export async function invalidateMasterBills(
 }
 export async function invalidateOwnerBills(tx: BillingTx, ownerId: string, staffId: string) {
   const withdrawn = await tx.update(a).set({state:"closed",closedReason:"지정 승인자 권한 변경",closedAt:sql`now()`})
-    .where(and(eq(a.kind,"payple_withdrawal"),eq(a.assignedTo,ownerId),inArray(a.state,["approved","pending"]))).returning({id:a.id});
+    .where(and(inArray(a.kind,["payple_withdrawal","quote_send"]),eq(a.assignedTo,ownerId),inArray(a.state,["approved","pending"]))).returning({id:a.id});
   for (const row of withdrawn) await logBill(tx,row.id,staffId,"지정 승인자 권한 변경","close_approval","approval");
   const rows = await tx
     .select({ id: b.id })
@@ -212,4 +212,24 @@ export async function hasOpenAttempt(tx: BillingTx, id: string) {
 }
 export function checkVersion(bill: BillContext["bill"], expected: number) {
   if (bill.contentVersion !== expected) throw new BillingRuleError("version_changed");
+}
+
+export async function approvalOwner(tx: BillingTx, assignedTo?: string | null) {
+  const [owner] = await tx
+    .select({ id: erpStaff.id, name: erpStaff.name })
+    .from(erpStaff)
+    .where(
+      and(
+        eq(erpStaff.role, "owner"),
+        eq(erpStaff.active, true),
+        isNull(erpStaff.archivedAt),
+        or(isNull(erpStaff.lockedUntil), sql`${erpStaff.lockedUntil} <= now()`),
+        assignedTo ? eq(erpStaff.id, assignedTo) : undefined,
+      ),
+    )
+    .orderBy(asc(erpStaff.id))
+    .limit(1)
+    .for("share");
+  if (!owner) throw new BillingRuleError("owner_missing");
+  return owner;
 }

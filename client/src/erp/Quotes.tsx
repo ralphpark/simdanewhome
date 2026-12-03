@@ -1,3 +1,4 @@
+import {SignaturePanel} from "./Signing";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useSearch } from "wouter";
 import { billIndustries } from "@shared/erp-billing";
@@ -30,6 +31,7 @@ type Revision = {
   terms: QuoteTerms;
 };
 type Detail = {
+  approvedForSeal:boolean;
   id: string;
   quoteNo: string;
   opportunityId: string;
@@ -256,7 +258,7 @@ function QuoteSheet(
                         편집
                       </button>
                     ))}
-                  {(!t.useSeal || owner) ? (
+                  {(!t.useSeal || owner || data.approvedForSeal) ? (
                     <>
                       <button disabled={busy} onClick={() => void act(show)}>PDF 미리보기</button>
                       <a className="crm-action" href={pdfPath + "&download=1"} download>PDF 다운로드</a>
@@ -271,7 +273,7 @@ function QuoteSheet(
                     </button>
                   )}
                 </div>
-                {preview && (!t.useSeal || owner) && (
+                {preview && (!t.useSeal || owner || data.approvedForSeal) && (
                   <section>
                     <h2>PDF 미리보기</h2>
                     <a href={preview.url} target="_blank" rel="noreferrer">PDF 크게 열기</a>
@@ -326,6 +328,7 @@ function QuoteSheet(
                     </div>
                   ))}
                 </dl>
+                <SignaturePanel key={data.id + "/" + r.revision} defaultReplyTo={t.supplier.email} id={data.id} revision={r.revision} version={r.contentVersion} canRequest={!!(current&&!data.archivedAt&&r.frozenAt)} staffId={staffId} owner={owner}/>
                 <h2>판 이력</h2>
                 <nav className="crm-moves">
                   {data.revisions.map((v) => (

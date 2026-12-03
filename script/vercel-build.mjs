@@ -12,7 +12,7 @@ fs.cpSync("public", `${out}/static`, { recursive: true });
 fs.cpSync("dist/public", `${out}/static`, { recursive: true });
 
 await build({
-  entryPoints: { index: "server/vercel.ts", "quote-smoke": "server/erp/quote-pdf.ts" },
+  entryPoints: { index: "server/vercel.ts", "quote-smoke": "script/quote-smoke-entry.ts" },
   splitting: true,
   chunkNames: "shared-[hash]",
   outExtension: { ".js": ".mjs" },
@@ -39,6 +39,7 @@ fs.writeFileSync(
     version: 3,
     crons: JSON.parse(fs.readFileSync("vercel.json", "utf8")).crons,
     routes: [
+      { src: "^/sign/?$", dest: "/api" },
       { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
       { src: "^/(api/.*|sitemap\\.xml)$", dest: "/api" },
       {

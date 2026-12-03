@@ -17,6 +17,7 @@ export function registerTaxInvoiceRoutes(
   env = process.env,
   erpSync?: () => ReturnType<typeof syncTaxInvoices>,
   reconcileCrm?: CrmService["reconcile"],
+  maintainSignatures?: () => Promise<void>,
 ) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
@@ -34,6 +35,16 @@ export function registerTaxInvoiceRoutes(
     }
     return handler(req, res, next);
   };
+  if (maintainSignatures) {
+    app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
+      try {
+        await maintainSignatures();
+        res.json({ ok: true });
+      } catch {
+        res.status(503).json({ message: "서명 송달 원장을 다시 확인해 주세요." });
+      }
+    }));
+  }
   if (reconcileCrm) {
     let job: { done: ReturnType<typeof reconcileCrm>; deadline: number } | undefined;
     const reconcile: RequestHandler = async (_req, res) => {

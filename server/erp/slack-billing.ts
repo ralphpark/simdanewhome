@@ -1,3 +1,4 @@
+import { quoteApprovalSummary, type SendSnapshot } from "../../shared/erp-sign";
 import { BillingRuleError } from "./error";
 import { type WithdrawalSnapshot, stateText } from "../../shared/erp-payple";
 import { paypleWithdrawals as w } from "../../shared/erp-payple-schema";
@@ -125,7 +126,8 @@ export class ApprovalDelivery {
     if (!row) throw missing();
     const r = row.approval;
     const withdrawal=r.kind==="payple_withdrawal" ? r.snapshot as WithdrawalSnapshot : null;
-    const pending = withdrawal ? r.state==="pending" && row.withdrawalVersion===r.targetVersion : r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
+    const quote=r.kind==="quote_send"?quoteApprovalSummary(r.snapshot as SendSnapshot):undefined;
+    const pending = quote ? r.state==="pending" : withdrawal ? r.state==="pending" && row.withdrawalVersion===r.targetVersion : r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
     const state = withdrawal ? (row.recorded && r.state==="consumed" ? "완료 증빙 기록" : stateText[r.state]) : r.state === "rejected"
       ? "반려"
       : r.state === "closed"
@@ -140,12 +142,13 @@ export class ApprovalDelivery {
       state,
       billNo: row.billNo,
       self: r.requestedBy === r.assignedTo,
-      summary: withdrawal ? null : snapshotSummary(r.snapshot as Snapshot),
+      ...(quote && {quote}),
+      summary: withdrawal || quote ? null : snapshotSummary(r.snapshot as Snapshot),
       ...(withdrawal && {withdrawal}),
       requester: row.requester,
       owner: row.owner,
       user: row.eligible ? row.user : null,
-      receiptUser: (withdrawal ? row.eligible : row.available) && r.decidedBy === r.assignedTo ? row.user : null,
+      receiptUser: (withdrawal || quote ? row.eligible : row.available) && r.decidedBy === r.assignedTo ? row.user : null,
       location: r.slackDmTs
         ? { team: r.slackTeamId!, channel: r.slackDmChannel!, ts: r.slackDmTs, user: r.slackRecipientId }
         : null,
@@ -154,7 +157,7 @@ export class ApprovalDelivery {
       receiptNeeded: !!r.decidedAt && r.state !== "rejected" && !r.slackReceiptTs,
       decidedAt: r.decidedAt,
       via: r.decisionVia === "slack" ? "슬랙" : "웹",
-      issueStatus: withdrawal ? state : row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus!],
+      issueStatus: withdrawal || quote ? state : row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus!],
     };
   }
   async record(id: string, input: z.infer<typeof deliveryInput>) {
@@ -163,7 +166,7 @@ export class ApprovalDelivery {
         const [initial] = await tx.select({ staffId: a.assignedTo, kind:a.kind }).from(a).where(eq(a.id, id));
         if (!initial) throw missing();
         // 직원 변경·결정 트랜잭션과 같은 순서로 직원 → 결재를 잠근다.
-        await actor(tx, initial.staffId, input.action === "bind" || initial.kind==="payple_withdrawal", input.user);
+        await actor(tx, initial.staffId, input.action === "bind" || initial.kind!=="tax_invoice_issue", input.user);
       }
       const [row] = await tx.select().from(a).where(eq(a.id, id)).for("update");
       if (!row) throw missing();

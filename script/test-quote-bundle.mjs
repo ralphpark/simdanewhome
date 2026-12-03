@@ -21,7 +21,7 @@ try {
     return read.call(this, path, ...args);
   };
   syncBuiltinESMExports();
-  const { renderQuotePdf } = await import(pathToFileURL(join(dir, "quote-smoke.mjs")).href);
+  const { renderQuotePdf, completedPdf } = await import(pathToFileURL(join(dir, "quote-smoke.mjs")).href);
   const terms = {
     title: "똠방각하 뷁 햏",
     writtenOn: "2026-12-03",
@@ -43,6 +43,11 @@ try {
   assert.equal(signatureBox.page, 0);
   const doc = await PDFDocument.load(pdf);
   assert.equal(doc.getPageCount(), 1);
+  const signed = await completedPdf(pdf, signatureBox, "이정원", null, ["계약-1 · 원본 SHA-256"]);
+  assert.equal((await PDFDocument.load(signed)).getPageCount(), 2);
+  assert.ok(signed.length < 4194304);
+  for (const asset of ["sign.js", "sign.css"]) assert.ok(fs.statSync(join(".vercel/output/static/sign-assets", asset)).size > 0);
+  console.log("번들 서명 완료본 2쪽과 공개 페이지 자산 2개 검사 통과");
   const cmaps = doc.context.enumerateIndirectObjects().flatMap(([, obj]) =>
     obj instanceof PDFRawStream && obj.dict.toString().includes("/FlateDecode")
       ? [Buffer.from(decodePDFRawStream(obj).decode()).toString("latin1")] : []

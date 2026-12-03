@@ -41,3 +41,8 @@ export type OpportunityStage = typeof opportunityStages[number];
 export const opportunityStageLabels = { inquiry: "문의", consult: "상담", sent: "견적 발송", signed: "서명 완료", lost: "실패" };
 export const opportunitySources = ["booking", "b2b", "phone", "referral", "email", "other"] as const;
 export const opportunitySourceLabels = { booking: "홈페이지 예약", b2b: "홈페이지 B2B 문의", phone: "전화", referral: "소개", email: "이메일", other: "기타" };
+
+export const signStates = ["preparing","open","signed","declined","expired","revoked"] as const;
+export const signLabels = {preparing:"전달 준비",open:"서명 대기",signed:"서명 완료",declined:"거절",expired:"만료",revoked:"회수"} as const;
+export const deliveryLabels = {off:"자동 메일 꺼짐",pending:"대기",sending:"전송 중",accepted:"메일 서버 접수",manual_done:"수동 전달함",failed:"실패",review:"접수 확인 필요"} as const;
+export const purposes = ["invitation","signed_customer","signed_company"] as const;

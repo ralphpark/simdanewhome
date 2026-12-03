@@ -2,6 +2,7 @@ import PDFDocument from "pdfkit";
 import { createHash } from "node:crypto";
 import { crc32, inflateSync } from "node:zlib";
 import { readFileSync } from "node:fs";
+import { consentText } from "../../shared/erp-sign";
 import type { QuoteTerms, SignatureBox } from "../../shared/erp-quotes";
 import { ErpStoreError } from "./error";
 export const maxPdfBytes = 4 * 1024 * 1024;
@@ -14,7 +15,7 @@ function quoteFonts() {
   };
 }
 // PDFKit 0.21은 생성자에서도 글꼴 버퍼를 받는다. @types/pdfkit는 경로만 선언한다.
-const defaultFont = () => quoteFonts().regular as unknown as string;
+export const defaultFont = () => quoteFonts().regular as unknown as string;
 const invalidSeal = () => new ErpStoreError(503, "직인은 8비트 PNG의 Base64를 줄바꿈 없이 한 줄로 등록해 주세요.");
 let checkedSeal: { encoded: string; bytes: Buffer | null } | undefined;
 export function quoteSeal(encoded = process.env.ERP_QUOTE_SEAL_PNG_BASE64) {
@@ -179,6 +180,7 @@ async function drawQuotePdf(no: string, revision: number, t: QuoteTerms, seal: B
     );
   }
   if (st.description) text(st.description);
+  if (t.templateVersion === "견적-2") text(consentText, 9);
   space(95);
   text("계약 확인 · 고객 서명", 10, true);
   const height = 54, boxWidth = 240;

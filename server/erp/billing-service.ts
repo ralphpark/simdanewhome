@@ -1,3 +1,5 @@
+import {SigningService} from "./sign-service";
+import { approvalOwner } from "./billing-records";
 import { depositPayers, depositFingerprint, checkDeposit, attachDeposit } from "./deposit-billing";
 import type { DepositSource } from "../../shared/erp-slack-bank";
 import { PaypleWithdrawals } from "./payple-withdrawals";
@@ -193,7 +195,7 @@ export class BillingService {
         if (!isDeepStrictEqual(existing.creationInput, creationInput)) throw conflict("같은 요청 키에 다른 청구 내용이 있습니다.");
         return { id: existing.id, created:false, total:existing.totalAmount, owner:undefined };
       }
-      const owner=slack?.requestApproval ? await this.approvalOwner(tx) : undefined;
+      const owner=slack?.requestApproval ? await approvalOwner(tx) : undefined;
       if(slack) {
         const preview=await previewDraft(tx,draftPreviewInput.parse(input),slack.requestApproval);
         if(depositFingerprint(preview.fingerprint,slack.deposit)!==slack.fingerprint)
@@ -243,7 +245,7 @@ export class BillingService {
     const bolta = this.bolta();
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
-      const owner = requestVersion === undefined ? undefined : await this.approvalOwner(tx);
+      const owner = requestVersion === undefined ? undefined : await approvalOwner(tx);
       const ctx = await lockBill(tx, id);
       if (requestVersion !== undefined) await checkRequestable(tx, ctx.bill, requestVersion);
       return {
@@ -255,25 +257,6 @@ export class BillingService {
   }
   async request(id: string, staffId: string, input: RequestInput, slackUser?: string, snapshotVersion: 1 | 2 = 1) {
     return this.db.transaction(tx=>this.requestIn(tx,id,staffId,input,slackUser,undefined,snapshotVersion));
-  }
-  private async approvalOwner(tx:BillingTx,assignedTo?:string|null) {
-      const [owner] = await tx
-        .select({ id: s.id, name: s.name })
-        .from(s)
-        .where(
-          and(
-            eq(s.role, "owner"),
-            eq(s.active, true),
-            isNull(s.archivedAt),
-            or(isNull(s.lockedUntil), sql`${s.lockedUntil} <= now()`),
-            assignedTo ? eq(s.id, assignedTo) : undefined,
-          ),
-        )
-        .orderBy(asc(s.id))
-        .limit(1)
-        .for("share");
-      if (!owner) throw new BillingRuleError("owner_missing");
-      return owner;
   }
   private async requestIn(tx:BillingTx,id:string,staffId:string,input:RequestInput,slackUser?:string,prelockedOwner?:{id:string},snapshotVersion: 1 | 2 = 1) {
       await actor(tx, staffId, false, slackUser);
@@ -287,7 +270,7 @@ export class BillingService {
           throw conflict("같은 요청 키에 다른 결재 내용이 있습니다.");
         return { id: prior.id };
       }
-      const owner = prelockedOwner ?? await this.approvalOwner(tx,input.assignedTo);
+      const owner = prelockedOwner ?? await approvalOwner(tx,input.assignedTo);
       const ctx = await lockBill(tx, id),
         bill = ctx.bill;
       await checkRequestable(tx, bill, input.expectedVersion);
@@ -395,6 +378,7 @@ export class BillingService {
   }
   async slackInteraction(id:string, staffId:string, click:SlackInteraction) {
     const [target]=await this.db.select({kind:a.kind}).from(a).where(eq(a.id,id));
+    if(target?.kind==="quote_send")return new SigningService(this.db).decision(id,staffId,"inspect",{expectedVersion:click.expectedVersion},click);
     if(target?.kind==="payple_withdrawal") return new PaypleWithdrawals(this.db).decide(id,staffId,"inspect",{expectedVersion:click.expectedVersion},click);
     return this.db.transaction(async tx => {
       await actor(tx,staffId,true,click.slackUserId);
@@ -414,6 +398,10 @@ export class BillingService {
     const [initial] = await this.db.select().from(a).where(eq(a.id, id));
     if (!initial) throw missing();
     if (initial.assignedTo !== staffId) throw denied();
+    if(initial.kind==="quote_send"){
+      await new SigningService(this.db).decision(id,staffId,decision,input,click);
+      return {id,decision,issueNotice:undefined};
+    }
     if(initial.kind==="payple_withdrawal") {
       await new PaypleWithdrawals(this.db).decide(id,staffId,decision,input,click);
       return {id,decision,issueNotice:undefined};

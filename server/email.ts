@@ -38,7 +38,7 @@ const createTransporter = () => {
   return null;
 };
 
-const transporter = createTransporter();
+export const transporter = createTransporter();
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
