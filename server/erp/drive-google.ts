@@ -57,7 +57,7 @@ export function encryptRefresh(cfg: DriveConfig, id: Identity, token: string) {
 }
 export function decryptRefresh(cfg: DriveConfig, row: Identity & Secrets) {
   try {
-    const d = createDecipheriv("aes-256-gcm", cfg.keys.get(row.keyVersion!)!, row.iv!);
+    const d = createDecipheriv("aes-256-gcm", cfg.keys.get(row.keyVersion!)!, row.iv!, { authTagLength: 16 });
     d.setAAD(aad(row));
     d.setAuthTag(row.tag!);
     return Buffer.concat([d.update(row.cipher!), d.final()]).toString("utf8");
@@ -65,12 +65,29 @@ export function decryptRefresh(cfg: DriveConfig, row: Identity & Secrets) {
     throw new DriveFault("credential");
   }
 }
-export type Fault = "credential" | "folder" | "missing" | "transient" | "unknown" | "exists" | "verify";
+export type Fault =
+  | "credential"
+  | "folder"
+  | "missing"
+  | "transient"
+  | "unknown"
+  | "exists"
+  | "verify"
+  | "forbidden"
+  | "quota";
 export class DriveFault extends ErpStoreError {
   constructor(readonly kind: Fault) {
     super(
-      kind === "missing" ? 404 : kind === "transient" || kind === "unknown" ? 503 : 409,
+      kind === "forbidden"
+        ? 403
+        : kind === "missing"
+        ? 404
+        : kind === "transient" || kind === "unknown"
+        ? 503
+        : 409,
       {
+        forbidden: "이 파일에 접근할 수 없습니다.",
+        quota: "드라이브 용량 부족",
         credential: "드라이브 계정을 다시 연결해 주세요.",
         folder: "저장 폴더를 다시 선택해 주세요.",
         missing: "선택한 파일을 이 계정에서 확인할 수 없습니다.",
@@ -168,22 +185,23 @@ export class DriveGoogle {
       }
       const body = Buffer.concat(chunks);
       if (!response.ok) {
-        let reason: unknown;
+        let error;
         try {
-          reason = JSON.parse(body.toString()).error;
+          error = JSON.parse(body.toString()).error;
         } catch {}
+        if (response.status === 429 || response.status >= 500) throw new DriveFault("transient");
+        if (error === "invalid_grant" || error === "admin_policy_enforced" || response.status === 401) {
+          throw new DriveFault("credential");
+        }
+        if (response.status === 403) {
+          const reason = error?.errors?.[0]?.reason;
+          if (reason === "userRateLimitExceeded" || reason === "rateLimitExceeded") {
+            throw new DriveFault("transient");
+          }
+          throw new DriveFault(reason === "storageQuotaExceeded" ? "quota" : "forbidden");
+        }
         throw new DriveFault(
-          response.status === 429 || response.status >= 500
-            ? "transient"
-            : reason === "invalid_grant" || reason === "admin_policy_enforced" || response.status === 401
-            ? "credential"
-            : response.status === 409
-            ? "exists"
-            : response.status === 404
-            ? "missing"
-            : response.status === 403
-            ? "folder"
-            : "verify",
+          response.status === 409 ? "exists" : response.status === 404 ? "missing" : "verify",
         );
       }
       return body;
@@ -266,7 +284,9 @@ export class DriveGoogle {
     try {
       m = await this.metadata(token, id);
     } catch (e) {
-      if (e instanceof DriveFault && e.kind === "missing") throw new DriveFault("folder");
+      if (e instanceof DriveFault && (e.kind === "missing" || e.kind === "forbidden")) {
+        throw new DriveFault("folder");
+      }
       throw e;
     }
     if (m.trashed || m.mimeType !== folderMime || !m.capabilities?.canAddChildren) {

@@ -780,6 +780,7 @@ test("01→02→03→03-R1→04→05 SQL에서 교체하는 CHECK는 이전 항�
       defs.delete(old);
     }
   }
+  assert.match(sqls[5],/BEGIN;[\s\S]+?current_user[\s\S]+?LOCK TABLE[^;]+ IN SHARE ROW EXCLUSIVE MODE;/);
   const ddlNames = new Set<string>();
   for (const file of sqls) {
     for (const found of file.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) (?:public\.)?(\w+)/gi)) {

@@ -6,6 +6,9 @@ import type { ErpRequest } from "../../../client/src/erp/session";
 
 let opens = 0, folder = false;
 const requests: string[] = [];
+let status: "loading" | "error" | "off" | "on" = "loading";
+let release!: () => void;
+const waitSettings = new Promise<void>((r) => release = r);
 const accounts = ["회사", "개인"].map((label, i) => ({
   id: "a" + i,
   mine: true,
@@ -16,7 +19,11 @@ const accounts = ["회사", "개인"].map((label, i) => ({
   folderName: "심다 ERP",
 }));
 const send: ErpRequest = async <T,>(path: string, method = "GET", input?: unknown) => {
-  if (path === "drive/connections") return { enabled: true, allowPickedFolder: true, accounts } as T;
+  if (path === "drive/connections") {
+    if (status === "loading") await waitSettings;
+    if (status === "error") throw Error("조회 실패");
+    return { enabled: status === "on", allowPickedFolder: true, accounts } as T;
+  }
   if (path.endsWith("/picker") && method === "POST") {
     requests.push(path);
     return { accessToken: "mock-access", key: "mock-key", appId: "101" } as T;
@@ -121,7 +128,19 @@ async function run() {
     );
   }
   render(false);
-  await wait(() => !!button("드라이브 파일 붙이기"), "첨부 화면");
+  await wait(() => document.body.innerText.includes("연결 확인 중"), "설정 불러오는 중");
+  status = "error";
+  release();
+  await wait(() => !!document.querySelector(".drive-panel [role=alert]"), "설정 오류");
+  status = "off";
+  await cache.invalidateQueries();
+  await wait(() => document.body.innerText.includes("드라이브 연결 꺼짐"), "연결 꺼짐");
+  status = "on";
+  await cache.invalidateQueries();
+  await wait(
+    () => !!button("드라이브 파일 붙이기") && document.body.innerText.includes("붙인 파일이 없습니다."),
+    "빈 첨부 목록",
+  );
   check(
     innerWidth === 360 && document.documentElement.scrollWidth <= 360 &&
       button("드라이브 파일 붙이기")!.offsetHeight >= 44,
@@ -140,8 +159,10 @@ async function run() {
     requests[0] === "drive/connections/a1/picker" && opens === 1 && !document.querySelector("iframe"),
     "첨부 Picker 수명",
   );
+  history.replaceState(null, "", "?result=folder");
   render(true);
   await wait(() => !!button("저장 폴더 선택"), "설정 화면");
+  check(document.body.innerText.includes("계정이 연결되었습니다. 저장 폴더를 다시 선택"), "폴더 선택 안내");
   check(
     document.documentElement.scrollWidth <= 360 && button("저장 폴더 선택")!.offsetHeight >= 44,
     "설정 너비와 터치 영역",

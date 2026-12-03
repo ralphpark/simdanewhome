@@ -8,6 +8,10 @@ const uuid = z.string().uuid();
 const label = z.string().max(320).transform((s) => cleanErpText(s).trim()).pipe(z.string().min(1).max(80)).pipe(
   safeNote,
 );
+export const pickerFrameHeaders: RequestHandler = (_req, res, next) => {
+  res.set({ "Content-Security-Policy": "frame-ancestors 'self'", "X-Frame-Options": "SAMEORIGIN" });
+  next();
+};
 export const driveCallback = (service: DriveService): RequestHandler => async (req, res) => {
   res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex" });
   let result = "failed";
@@ -17,8 +21,7 @@ export const driveCallback = (service: DriveService): RequestHandler => async (r
         code: z.string().min(1).max(4096).optional(),
         state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
       }).parse(req.query);
-      await service.callback(res.locals.erpStaff, req.sessionID, state, code);
-      result = "connected";
+      result = (await service.callback(res.locals.erpStaff, req.sessionID, state, code)).result;
     }
   } catch {}
   res.redirect(303, "/erp/settings/drive?result=" + result);

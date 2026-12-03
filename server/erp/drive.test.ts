@@ -32,6 +32,10 @@ import {
   erpStaff,
   signContracts,
 } from "../../shared/erp-schema";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { withErpJobLock } from "./job-lock";
+import { pickerFrameHeaders } from "./drive-routes";
+import { registerTaxInvoiceRoutes } from "./routes";
 import { apiLogger } from "../api-logging";
 import { createErpRouter } from "./workspace-routes";
 import type { ErpStore } from "./store";
@@ -71,7 +75,15 @@ type Remote = {
 };
 function setup() {
   let time = Date.now(), locked = true, key = env.ERP_DRIVE_TOKEN_KEYS, enabled = true;
-  const f = fixtureDatabase((sql) => sql.includes("pg_try_advisory_xact_lock") ? [{ locked }] : []);
+  const f = fixtureDatabase();
+  const inTx = new AsyncLocalStorage<boolean>();
+  const transaction: typeof f.db.transaction = (fn, options) =>
+    f.db.transaction((tx) => inTx.run(true, () => fn(tx)), options);
+  const db = { ...f.db, transaction };
+  let busy = false;
+  let intercept:
+    | ((url: URL, method: string, body: string) => Promise<Response | undefined> | Response | undefined)
+    | undefined;
   const staff = { id: randomUUID(), role: "owner" as const },
     member = { id: randomUUID(), role: "member" as const };
   f.rows(erpStaff).push({ ...staff, active: true }, { ...member, active: true });
@@ -93,7 +105,10 @@ function setup() {
       method = init.method ?? "GET",
       auth = new Headers(init.headers).get("Authorization");
     const body = init.body instanceof Uint8Array ? Buffer.from(init.body).toString() : String(init.body ?? "");
+    assert.ok(!inTx.getStore(), "Google 호출 동안 DB 트랜잭션이 열려 있습니다.");
     calls.push({ url, method, body, auth });
+    const mocked = await intercept?.(url, method, body);
+    if (mocked) return mocked;
     assert.ok(["oauth2.googleapis.com", "www.googleapis.com"].includes(url.host));
     assert.equal(init.redirect, "error");
     assert.ok(init.signal);
@@ -153,10 +168,19 @@ function setup() {
     return json(m);
   };
   const service = new DriveService(
-    f.db,
+    db,
     () => enabled ? driveConfig({ ...env, ERP_DRIVE_TOKEN_KEYS: key }) : null,
     new DriveGoogle(fetcher),
     () => new Date(time),
+    async (db, run) => {
+      if (!locked || busy) return;
+      busy = true;
+      try {
+        await run(db);
+      } finally {
+        busy = false;
+      }
+    },
   );
   async function start(who: { id: string; role: "owner" | "member" } = staff, id?: string) {
     const result = new URL((await service.begin(who, who.id + "-session", id)).url);
@@ -165,7 +189,7 @@ function setup() {
   async function connect(account = "one", who: { id: string; role: "owner" | "member" } = staff, old?: string) {
     sub = account;
     const a = await start(who, old);
-    return service.callback(who, who.id + "-session", a.state, "code-secret");
+    return (await service.callback(who, who.id + "-session", a.state, "code-secret")).id;
   }
   function quote() {
     const client = randomUUID(),
@@ -204,6 +228,9 @@ function setup() {
   }
   return {
     ...f,
+    intercept: (fn?: typeof intercept) => {
+      intercept = fn;
+    },
     service,
     staff,
     member,
@@ -240,7 +267,7 @@ test("꺼짐은 다섯 설정을 모두 요구하고 기존 표·Google·크론�
   const off = new DriveService(never as never, () => null);
   assert.equal((await off.settings({ id: "none", role: "member" })).enabled, false);
   await off.maintain();
-  await off.afterSigning(randomUUID());
+  await off.enqueueSigned(randomUUID());
   await off.afterFreeze({ id: "none", role: "member" }, randomUUID());
   const missingDb = {
     select() {
@@ -364,7 +391,7 @@ test("계정별 파일 다시 조회·공식 링크·대상 권한·개인 첨�
   }
   assert.equal(s.rows(driveLinks).length, 5);
   assert.equal(s.rows(driveLinks)[0].name, "정원 도면");
-  assert.equal((await s.service.attachments(s.member, "client", q.client)).length, 0);
+  assert.equal((await s.service.attachments(s.member, "client", q.client)).length, 1);
   await s.service.edit(s.staff, a, "회사", "team");
   assert.equal((await s.service.attachments(s.member, "client", q.client)).length, 1);
   await assert.rejects(s.service.archiveLink(s.member, "client", q.client, s.rows(driveLinks)[0].id), {
@@ -407,7 +434,7 @@ test("동결 원본과 완료본은 같은 해시의 지정 계정 사본 한 �
   await s.service.afterFreeze(s.member, q.rev);
   s.checksum(false);
   q.file("signed");
-  await s.service.afterSigning(q.request);
+  await s.service.enqueueSigned(q.request);
   await s.service.maintain();
   const rows = s.rows(driveCopies);
   assert.equal(rows.length, 2);
@@ -436,6 +463,14 @@ test("업로드 응답 유실 후 같은 ID 조회만으로 복구하고 다른 
     await s.service.maintain();
     s.tick();
     await s.service.maintain();
+    if (invalid === "삭제") {
+      assert.equal(s.rows(driveCopies)[0].state, "pending");
+      s.tick();
+      await s.service.maintain();
+      assert.equal(s.rows(driveCopies)[0].state, "stored");
+      assert.deepEqual(s.allocated, [id, id]);
+      continue;
+    }
     assert.equal(s.rows(driveCopies)[0].state, invalid === "없음" ? "stored" : "review");
     assert.deepEqual(s.allocated, [id]);
   }
@@ -618,4 +653,358 @@ test("ERP 세션이 만료된 OAuth 콜백은 코드와 상태 없이 설정으�
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("잘못 고른 폴더가 기존 폴더·예약을 멈추지 않는다", async () => {
+  const s = setup(), id = await s.connect(), q = s.quote(), root = s.rows(driveConnections)[0].folder;
+  await s.service.selectDestination(s.staff, q.rev, id);
+  q.file("original");
+  s.remote.set("read-only", {
+    id: "read-only",
+    mimeType: folderMime,
+    name: "읽기 전용",
+    trashed: false,
+    capabilities: { canAddChildren: false },
+  });
+  s.belongs.set("read-only", "one");
+  for (const folder of ["absent", "read-only"]) {
+    await assert.rejects(s.service.setFolder(s.staff, id, folder), /폴더를 다시 선택/);
+    assert.equal(s.rows(driveConnections)[0].state, "active");
+    assert.equal(s.rows(driveConnections)[0].folder, root);
+  }
+  await s.service.maintain();
+  assert.equal(s.rows(driveCopies)[0].state, "stored");
+});
+
+for (const reason of ["rateLimitExceeded", "userRateLimitExceeded", "storageQuotaExceeded"]) {
+  test("Google 403 " + reason + "은 계정과 폴더를 유지한다", async () => {
+    const s = setup(), a = await s.connect(), q = s.quote();
+    await s.service.selectDestination(s.staff, q.rev, a);
+    q.file("original");
+    s.intercept((url) =>
+      url.pathname.startsWith("/upload/")
+        ? Response.json({ error: { errors: [{ reason }], message: "provider-secret" } }, { status: 403 })
+        : undefined
+    );
+    await s.service.maintain();
+    const row = s.rows(driveCopies)[0], quota = reason === "storageQuotaExceeded";
+    assert.equal(s.rows(driveConnections)[0].state, "active");
+    assert.equal(row.state, quota ? "review" : "pending");
+    assert.equal(row.errorClass, quota ? "quota" : "transient");
+    assert.equal((await s.service.destination(s.staff, q.rev)).copies[0].quota, quota);
+    assert.doesNotMatch(JSON.stringify(row), /provider-secret/);
+    if (!quota) {
+      s.intercept();
+      s.tick();
+      await s.service.maintain();
+      assert.equal(s.rows(driveCopies)[0].state, "stored");
+      assert.deepEqual(s.allocated, [row.fileId]);
+    }
+  });
+}
+test("파일 403은 파일 접근 안내이고 폴더 403은 폴더 안내다", async () => {
+  const s = setup(), a = await s.connect(), q = s.quote();
+  s.intercept((url) =>
+    url.pathname.endsWith("/forbidden")
+      ? Response.json({ error: { errors: [{ reason: "insufficientFilePermissions" }] } }, { status: 403 })
+      : undefined
+  );
+  await assert.rejects(s.service.attach(s.staff, "client", q.client, a, "forbidden"), {
+    status: 403,
+    message: "이 파일에 접근할 수 없습니다.",
+  });
+  await assert.rejects(s.service.setFolder(s.staff, a, "forbidden"), /저장 폴더를 다시 선택/);
+  assert.equal(s.rows(driveConnections)[0].state, "active");
+});
+test("토큰·ID 할당·메타데이터·폴더 조회의 접속 실패는 업로드 전 지연 재시도한다", async () => {
+  for (const stage of ["token", "generateIds", "metadata", "folder"]) {
+    const s = setup(), a = await s.connect(), q = s.quote(), root = s.rows(driveConnections)[0].root;
+    await s.service.selectDestination(s.staff, q.rev, a);
+    q.file("original");
+    s.intercept((url, method) => {
+      if (
+        url.pathname.endsWith("/" + stage) ||
+        stage === "metadata" && method === "GET" && /\/drive-\d+$/.test(url.pathname) &&
+          !url.pathname.endsWith("/" + root) ||
+        stage === "folder" && url.pathname.endsWith("/" + root)
+      ) throw Error("모의 시간 초과");
+    });
+    await s.service.maintain();
+    const job = s.rows(driveCopies)[0];
+    assert.equal(job.state, "pending", stage);
+    const count = s.calls.length;
+    await s.service.maintain();
+    assert.equal(s.calls.length, count);
+    assert.equal(s.allocated.length, 0);
+    s.intercept();
+    s.tick();
+    await s.service.maintain();
+    assert.equal(s.rows(driveCopies)[0].state, "stored");
+    if (job.fileId) assert.deepEqual(s.allocated, [job.fileId]);
+  }
+});
+test("업로드 접수 불명·조회 404 반복은 같은 ID로 재시도하고 여섯 번 뒤 확인으로 보낸다", async () => {
+  const s = setup(), a = await s.connect(), q = s.quote(), ids: string[] = [];
+  await s.service.selectDestination(s.staff, q.rev, a);
+  q.file("original");
+  s.intercept((url, _method, body) => {
+    if (url.pathname.startsWith("/upload/")) {
+      ids.push(JSON.parse(body.split("\r\n\r\n")[1].split("\r\n")[0]).id);
+      throw Error("접수 불명");
+    }
+  });
+  for (let n = 0; n < 12; n++) {
+    await s.service.maintain();
+    s.tick(3600001);
+  }
+  const job = s.rows(driveCopies)[0];
+  assert.equal(job.state, "review");
+  assert.equal(job.attempts, 6);
+  assert.deepEqual(ids, Array(6).fill(job.fileId));
+});
+test("대상 조회 권한으로 타 직원의 개인 첨부·해제 이력을 읽고 작성자 또는 대표만 보관한다", async () => {
+  const s = setup(), id = await s.connect("member", s.member), q = s.quote();
+  const third = { id: randomUUID(), role: "member" as const };
+  s.rows(erpStaff).push({ ...third, active: true });
+  s.remote.set("drawing", {
+    id: "drawing",
+    name: "배치도",
+    mimeType: "image/png",
+    trashed: false,
+    webViewLink: "https://drive.google.com/open?id=drawing",
+  });
+  s.belongs.set("drawing", "member");
+  await s.service.attach(s.member, "client", q.client, id, "drawing");
+  const [link] = await s.service.attachments(third, "client", q.client);
+  assert.equal(link.canArchive, false);
+  await s.service.disconnect(s.member, id);
+  assert.deepEqual(await s.service.attachments(third, "client", q.client), [link]);
+  await assert.rejects(s.service.archiveLink(third, "client", q.client, link.id), { status: 403 });
+  await s.service.archiveLink(s.staff, "client", q.client, link.id);
+  assert.equal((await s.service.attachments(third, "client", q.client))[0].archived, true);
+});
+test("기회·견적 첨부는 담당·대표, 직인 또는 동결 판은 대표, 현장 첨부는 직원에게 허용한다", async () => {
+  const s = setup(), a = await s.connect("member", s.member), q = s.quote();
+  s.remote.set("plan", {
+    id: "plan",
+    name: "계획",
+    mimeType: "text/plain",
+    trashed: false,
+    webViewLink: "https://docs.google.com/document/d/plan/edit",
+  });
+  s.belongs.set("plan", "member");
+  for (const [entity, id] of [["opportunity", q.op], ["quote", q.quote]] as const) {
+    s.rows(erpOpportunities)[0].assignedTo = s.staff.id;
+    const n = s.calls.length;
+    await assert.rejects(s.service.attach(s.member, entity, id, a, "plan"), { status: 403 });
+    assert.equal(s.calls.length, n);
+    s.rows(erpOpportunities)[0].assignedTo = s.member.id;
+    await s.service.attach(s.member, entity, id, a, "plan");
+  }
+  s.rows(erpQuoteRevisions)[0].terms.useSeal = true;
+  await assert.rejects(s.service.attach(s.member, "quote", q.quote, a, "plan"), { status: 403 });
+  s.rows(erpQuoteRevisions)[0].terms.useSeal = false;
+  q.file("original");
+  await assert.rejects(s.service.attach(s.member, "quote", q.quote, a, "plan"), { status: 403 });
+  await s.service.attach(s.member, "site", q.site, a, "plan");
+});
+test("완료 세션은 반복해도 완료본 하나만 예약하고, 크론이 저장하는 동안 공개·직원 재요청은 Google을 호출하지 않는다", async () => {
+  const s = setup(), a = await s.connect(), q = s.quote();
+  await s.service.selectDestination(s.staff, q.rev, a);
+  q.file("original");
+  const signed = q.file("signed");
+  const before = s.calls.length;
+  await Promise.all([s.service.enqueueSigned(q.request), s.service.enqueueSigned(q.request)]);
+  assert.equal(s.calls.length, before);
+  assert.deepEqual(s.rows(driveCopies).map((v) => v.documentId), [signed]);
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  s.intercept(async (u) => {
+    if (u.pathname.endsWith("/generateIds")) {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  const running = s.service.maintain();
+  await entered.promise;
+  const at = s.calls.length;
+  try {
+    await s.service.enqueueSigned(q.request);
+    await s.service.afterFreeze(s.staff, q.rev);
+    assert.equal(s.calls.length, at);
+  } finally {
+    release.resolve();
+    await running;
+  }
+  assert.ok(s.rows(driveCopies).every((v) => v.state === "stored"));
+  assert.equal(s.allocated.length, 2);
+});
+test("네트워크 응답 대기 중 해제가 커밋되면 옛 승인으로 PDF를 올리지 않는다", async () => {
+  const s = setup(), a = await s.connect(), q = s.quote();
+  await s.service.selectDestination(s.staff, q.rev, a);
+  q.file("original");
+  const folder = s.rows(driveConnections)[0].folder,
+    entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  s.intercept(async (u) => {
+    if (u.pathname.endsWith("/" + folder)) {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  const running = s.service.maintain();
+  await entered.promise;
+  try {
+    await s.service.disconnect(s.staff, a);
+  } finally {
+    release.resolve();
+    await running;
+  }
+  assert.equal(s.rows(driveConnections)[0].state, "disconnected");
+  assert.equal(s.allocated.length, 0);
+  assert.equal(s.rows(driveCopies)[0].state, "paused");
+});
+test("05 SQL 미적용은 사본 저장·유지·첨부 조회에서 꺼짐과 같고 다른 DB 오류는 전달한다", async () => {
+  const s = setup(), q = s.quote();
+  const connection = await s.connect();
+  await s.service.selectDestination(s.staff, q.rev, connection);
+  let code = "42P01";
+  const fail = () => {
+    throw Object.assign(Error("SQL hidden"), { cause: { code } });
+  };
+  const drive = new DriveService(s.db, () => driveConfig(env), undefined, undefined, async () => fail());
+  const reads = new DriveService(
+    { ...s.db, transaction: async () => fail() } as typeof s.db,
+    () => driveConfig(env),
+  );
+  await drive.afterFreeze(s.staff, q.rev);
+  await drive.maintain();
+  await reads.enqueueSigned(q.request);
+  assert.deepEqual(await reads.attachments(s.staff, "quote", q.quote), []);
+  code = "08006";
+  await assert.rejects(drive.afterFreeze(s.staff, q.rev));
+  await assert.rejects(reads.attachments(s.staff, "quote", q.quote));
+});
+test("기본 폴더 생성 실패도 연결과 갱신 비밀을 보존하고 폴더 선택 결과를 반환한다", async () => {
+  const s = setup(), a = await s.start();
+  s.intercept((u, method) =>
+    u.pathname === "/drive/v3/files" && method === "POST" ? Response.json({}, { status: 403 }) : undefined
+  );
+  const result = await s.service.callback(s.staff, s.staff.id + "-session", a.state, "code");
+  assert.equal(result.result, "folder");
+  assert.equal(s.rows(driveConnections)[0].state, "folder");
+  assert.ok(s.rows(driveConnections)[0].cipher);
+  s.intercept();
+  await s.service.setFolder(s.staff, result.id, null);
+  assert.equal(s.rows(driveConnections)[0].state, "active");
+});
+test("축약된 GCM 태그를 거부한다", () => {
+  const cfg = driveConfig(env)!, row = { id: randomUUID(), staffId: randomUUID(), account: "sub" };
+  const encrypted = encryptRefresh(cfg, row, "secret");
+  assert.throws(
+    () => decryptRefresh(cfg, { ...row, ...encrypted, tag: encrypted.tag.subarray(0, 12) }),
+    /다시 연결/,
+  );
+});
+test("Picker HTML은 같은 출처 프레임만 허용하고 크론 오류 로그에는 종류만 남는다", async (t) => {
+  const app = express(), logs: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => logs.push(args));
+  app.get(
+    "/erp-drive-picker.html",
+    pickerFrameHeaders,
+    (_req, res) => res.sendFile("erp-drive-picker.html", { root: "public" }),
+  );
+  registerTaxInvoiceRoutes(
+    app,
+    undefined,
+    { CRON_SECRET: "test" },
+    undefined,
+    undefined,
+    async () => {},
+    undefined,
+    async () => {
+      throw new TypeError("비밀 원문입니다.");
+    },
+  );
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const base = "http://127.0.0.1:" + addr.port;
+  try {
+    const picker = await fetch(base + "/erp-drive-picker.html");
+    assert.equal(picker.headers.get("content-security-policy"), "frame-ancestors 'self'");
+    assert.equal(picker.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.match(await picker.text(), /erp-drive-picker\.js/);
+    const cron = await fetch(base + "/api/erp/signature-maintenance", {
+      headers: { authorization: "Bearer test" },
+    });
+    assert.deepEqual(await cron.json(), { ok: true, drivePending: true });
+    assert.deepEqual(logs, [["[드라이브 유지 작업]", "TypeError"]]);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("세션 잠금은 작업 종료까지 같은 연결을 쓰고 해제가 불확실하면 폐기한다", async () => {
+  for (const unlock of ["ok", "unknown", "exception"]) {
+    const calls: { q: string; key: string }[] = [], releases: boolean[] = [];
+    const client = {
+      query: async (q: string, params: string[]) => {
+        calls.push({ q, key: params[0] });
+        if (q.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (unlock === "exception") throw Error("해제 오류");
+        return { rows: [{ unlocked: unlock === "ok" }] };
+      },
+      release: (discard: boolean) => releases.push(discard),
+    };
+    const db = { $client: { connect: async () => client } } as unknown as Parameters<typeof withErpJobLock>[0];
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const run = withErpJobLock(db, "erp-drive-copies", false, async (session) => {
+      assert.equal((session as typeof db).$client, client);
+      entered.resolve();
+      await release.promise;
+      return true;
+    });
+    await entered.promise;
+    assert.equal(calls.length, 1);
+    assert.deepEqual(releases, []);
+    release.resolve();
+    if (unlock === "exception") await assert.rejects(run, /해제 오류/);
+    else assert.equal(await run, true);
+    assert.deepEqual(calls.map((v) => v.key), ["erp-drive-copies", "erp-drive-copies"]);
+    assert.match(calls[1].q, /pg_advisory_unlock/);
+    assert.deepEqual(releases, [unlock !== "ok"]);
+  }
+});
+test("이전 폴더 전송 오류는 통신 중 새로 지정한 기본 폴더를 중지하지 않는다", async () => {
+  const s = setup(), a = await s.connect(), q = s.quote();
+  await s.service.selectDestination(s.staff, q.rev, a);
+  q.file("original");
+  s.remote.set("new-folder", {
+    id: "new-folder",
+    name: "새 폴더",
+    mimeType: folderMime,
+    trashed: false,
+    capabilities: { canAddChildren: true },
+  });
+  s.belongs.set("new-folder", "one");
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  s.intercept(async (url) => {
+    if (url.pathname.startsWith("/upload/")) {
+      entered.resolve();
+      await release.promise;
+      return Response.json({}, { status: 403 });
+    }
+  });
+  const running = s.service.maintain();
+  await entered.promise;
+  try {
+    await s.service.setFolder(s.staff, a, "new-folder");
+  } finally {
+    release.resolve();
+    await running;
+  }
+  assert.equal(s.rows(driveConnections)[0].folder, "new-folder");
+  assert.equal(s.rows(driveConnections)[0].state, "active");
+  assert.equal(s.rows(driveCopies)[0].state, "paused");
 });

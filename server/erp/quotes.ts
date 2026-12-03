@@ -181,8 +181,9 @@ export class QuoteService {
   }
   async detail(id: string, revision?: number) {
     return this.db.transaction(async (tx) => {
-      const [quote] = await tx.select().from(q).where(eq(q.id, id)).for("share");
-      if (!quote) throw missing();
+      const [record] = await tx.select({quote:q, assignedTo:o.assignedTo}).from(q).innerJoin(o,eq(o.id,q.opportunityId)).where(eq(q.id,id)).for("share");
+      if (!record) throw missing();
+      const {quote, assignedTo}=record;
       const [rev] = await tx.select().from(r).where(
         and(eq(r.quoteId, id), eq(r.revision, revision ?? quote.latest)),
       );
@@ -194,6 +195,7 @@ export class QuoteService {
         id,
         quoteNo: quote.quoteNo,
         opportunityId: quote.opportunityId,
+        assignedTo,
         archivedAt: quote.archivedAt,
         latest: quote.latest,
         rev,

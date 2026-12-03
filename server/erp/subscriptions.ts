@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import * as schema from "../../shared/schema";
+import { withErpJobLock } from "./job-lock";
 import { z } from "zod";
 import {
   contractBills as links,
@@ -484,31 +483,8 @@ type RunDb = Pick<BillingDb, "select" | "update" | "transaction">;
 type SyncCounts = { locked: boolean; processed: number; drafts: number; failed: number };
 type RunLocked = (db: BillingDb, run: (session: RunDb) => Promise<SyncCounts>) => Promise<SyncCounts>;
 const emptyRun = (locked: boolean): SyncCounts => ({ locked, processed: 0, drafts: 0, failed: 0 });
-export const withSubscriptionLock: RunLocked = async (db, run) => {
-  const client = await db.$client.connect();
-  let acquired = false, discard = true;
-  try {
-    const lock = await client.query(
-      "SELECT pg_try_advisory_lock(hashtextextended('erp-subscriptions/sync',0)) AS locked",
-    );
-    acquired = lock.rows[0].locked;
-    discard = false;
-    if (!acquired) return emptyRun(false);
-    return await run(drizzle(client, { schema }));
-  } finally {
-    try {
-      if (acquired) {
-        discard = true;
-        const unlock = await client.query(
-          "SELECT pg_advisory_unlock(hashtextextended('erp-subscriptions/sync',0)) AS unlocked",
-        );
-        discard = unlock.rows[0]?.unlocked !== true;
-      }
-    } finally {
-      client.release(discard);
-    }
-  }
-};
+export const withSubscriptionLock: RunLocked = (db, run) =>
+  withErpJobLock(db, "erp-subscriptions/sync", emptyRun(false), run);
 
 export class SubscriptionService {
   private billing: BillingService;
@@ -812,6 +788,7 @@ export class SubscriptionService {
         quoteId: ctx.quote.id,
         quoteNo: ctx.quote.quoteNo,
         revision: ctx.rev.revision,
+        archivedAt: ctx.contract.archivedAt,
         requestId: ctx.contract.requestId,
         assignedTo: ctx.contract.assignedTo,
         clientId: ctx.contract.clientId,

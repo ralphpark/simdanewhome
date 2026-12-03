@@ -280,6 +280,12 @@ export function DriveSettings({ owner }: { owner: boolean }) {
       {result === "failed" && (
         <p role="alert">연결을 마치지 못했습니다. 선택한 Google 계정과 저장 폴더를 확인해 주세요.</p>
       )}
+      {result === "folder" && (
+        <p role="status">
+          Google 계정이 연결되었습니다. 저장 폴더를 다시 선택해 주세요.
+        </p>
+      )}
+      {result === "reconnect" && <p role="alert">Google 계정을 다시 연결해 주세요.</p>}
       {result === "connected" && <p role="status">Google 계정을 연결했습니다.</p>}
       {q.error
         ? <p role="alert">{errorText(q.error)}</p>
@@ -310,7 +316,12 @@ export function DriveSettings({ owner }: { owner: boolean }) {
   );
 }
 export function DriveFiles(
-  { entity, id, archived = false }: { entity: Entity; id: string; archived?: boolean },
+  { entity, id, archived = false, canAttach = true }: {
+    entity: Entity;
+    id: string;
+    archived?: boolean;
+    canAttach?: boolean;
+  },
 ) {
   const cfg = useErpQuery<Settings>(settings),
     path = "drive/files/" + entity + "/" + id,
@@ -319,17 +330,28 @@ export function DriveFiles(
     action = useAction();
   const q = useErpQuery<Awaited<ReturnType<DriveService["attachments"]>>>(path, !!cfg.data?.enabled);
   const [selection, setSelection] = useState("");
-  if (!cfg.data?.enabled) return cfg.data && entity === "client" ? <p>드라이브 연결 꺼짐</p> : null;
+  if (cfg.error || !cfg.data?.enabled) {
+    return (
+      <section className="drive-panel">
+        <h2>드라이브 첨부</h2>
+        {cfg.error
+          ? <p role="alert">{errorText(cfg.error)}</p>
+          : <p role="status">{cfg.data ? "드라이브 연결 꺼짐" : "연결 확인 중…"}</p>}
+      </section>
+    );
+  }
   const accounts = cfg.data.accounts.filter((a) => a.mine && ["active", "folder"].includes(a.state));
   const a = accounts.find((v) => v.id === selection) ?? accounts[0];
   return (
     <section className="drive-panel">
       <h2>드라이브 첨부</h2>
       {q.error && <p role="alert">{errorText(q.error)}</p>}
-      {q.data?.map((v) => (
+      {q.isPending && <p role="status">첨부 확인 중…</p>}
+      {q.data && !q.data.some((v) => !v.archived) && <p>붙인 파일이 없습니다.</p>}
+      {q.data?.filter((v) => !v.archived).map((v) => (
         <div key={v.id}>
           <a href={v.url} target="_blank" rel="noopener noreferrer">{v.name}</a> · {v.account}{" "}
-          {v.archived ? " · 보관됨" : v.canArchive && !archived && (
+          {v.canArchive && !archived && (
             <button
               disabled={action.busy}
               onClick={() =>
@@ -342,7 +364,17 @@ export function DriveFiles(
           )}
         </div>
       ))}
-      {!archived && (a
+      {q.data?.some((v) => v.archived) && (
+        <details>
+          <summary>보관된 첨부</summary>
+          {q.data.filter((v) => v.archived).map((v) => (
+            <p key={v.id}>
+              <a href={v.url} target="_blank" rel="noopener noreferrer">{v.name}</a> · {v.account}
+            </p>
+          ))}
+        </details>
+      )}
+      {!archived && canAttach && (a
         ? (
           <>
             <label>
@@ -411,7 +443,10 @@ export function DriveDestination({ id }: { id: string }) {
           </p>
         )}
       {q.data.copies.map((v, i) => (
-        <p key={i}>{v.kind === "signed" ? "서명 완료본" : "견적 원본"} · {v.label} · {copyStates[v.state]}</p>
+        <p key={i}>
+          {v.kind === "signed" ? "서명 완료본" : "견적 원본"} · {v.label} ·{" "}
+          {v.quota ? "드라이브 용량 부족" : copyStates[v.state]}
+        </p>
       ))}
       <p role="status">{action.message}</p>
     </section>

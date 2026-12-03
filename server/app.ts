@@ -1,3 +1,4 @@
+import { pickerFrameHeaders } from "./erp/drive-routes";
 import { type Server } from "node:http";
 import path from "node:path";
 import { inspect } from "node:util";
@@ -40,13 +41,14 @@ export function log(message: string, source = "express") {
 }
 
 export const app = express();
+app.get("/erp-drive-picker.html", pickerFrameHeaders);
 const erpStore = new DrizzleErpStore(db);
 registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync(),
   (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync(), () => erpStore.drive.maintain());
 
 const secret = process.env.SESSION_SECRET!;
 const access = new McpAccess(pool, secret);
-app.use(signPublic(erpStore.signing, secret, (kind, key) => access.limit(kind, key), undefined, id=>erpStore.drive.afterSigning(id)));
+app.use(signPublic(erpStore.signing, secret, (kind, key) => access.limit(kind, key), undefined, id=>erpStore.drive.enqueueSigned(id)));
 installBodyParsers(app);
 
 app.use(apiLogger(log));

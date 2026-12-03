@@ -16,6 +16,8 @@ import {
   erpStaff,
   signContracts,
 } from "../../shared/erp-schema";
+import { type JobDb, withErpJobLock } from "./job-lock";
+import { canMoveOpportunity } from "../../shared/erp-crm";
 import { publicLabel } from "../../shared/erp-validation";
 import { actor, type BillingDb, type BillingTx as Tx } from "./billing-records";
 import { conflict, denied, missing } from "./billing-domain";
@@ -41,6 +43,18 @@ type Staff = Pick<ErpStaff, "id" | "role">;
 type Connection = typeof c.$inferSelect;
 type Copy = typeof copies.$inferSelect;
 const noSecrets = { cipher: null, iv: null, tag: null, keyVersion: null };
+function isMissingTable(e: unknown) {
+  const err = e as { code?: string; cause?: { code?: string } } | undefined;
+  return err?.code === "42P01" || err?.cause?.code === "42P01";
+}
+function sameGrant(a: Connection, b: Connection) {
+  return a.id === b.id && a.disconnectedAt === b.disconnectedAt &&
+    Buffer.from(a.iv ?? []).equals(Buffer.from(b.iv ?? []));
+}
+function checkGrant(live: Connection, snapshot: Connection) {
+  if (live.state === "disconnected" || live.state === "reconnect") throw new DriveFault("credential");
+  if (!sameGrant(live, snapshot)) throw new DriveFault("transient");
+}
 const off = () => new ErpStoreError(503, "드라이브 연결 꺼짐");
 async function resume(tx: Tx, id: string, folder: string, now: string) {
   await tx.update(copies).set({ state: "pending", due: now, attempts: 0, errorClass: null }).where(and(
@@ -67,14 +81,34 @@ async function connection(tx: Tx, id: string) {
   if (!row) throw missing();
   return row;
 }
-async function target(tx: Tx, type: Target, id: string, staff: Staff, write: boolean) {
+async function target(tx: Tx, type: Target, id: string, staff: Staff, write: boolean | "attach") {
   const table =
     { client: erpClients, site: erpSites, opportunity: ops, quote: quotes, contract: signContracts }[type];
   const [row] = await tx.select({ archived: table.archivedAt }).from(table).where(eq(table.id, id)).for(
     "share",
   );
   if (!row) throw missing();
+  if (type === "contract" && !write && row.archived) throw missing();
   if (write && row.archived) throw conflict("보관한 대상입니다.");
+  if (write === "attach" && staff.role !== "owner") {
+    if (type === "opportunity") {
+      const [op] = await tx.select({ assigned: ops.assignedTo }).from(ops).where(eq(ops.id, id));
+      if (!op || !canMoveOpportunity(op.assigned, staff)) throw denied();
+    } else if (type === "quote") {
+      const [head] = await tx.select({
+        assigned: ops.assignedTo,
+        terms: revisions.terms,
+        frozen: revisions.frozenAt,
+      }).from(quotes)
+        .innerJoin(ops, eq(quotes.opportunityId, ops.id)).innerJoin(
+          revisions,
+          and(eq(revisions.quoteId, quotes.id), eq(revisions.revision, quotes.latest)),
+        ).where(eq(quotes.id, id)).for("share");
+      if (!head || !canMoveOpportunity(head.assigned, staff) || head.terms.useSeal || head.frozen) {
+        throw denied();
+      }
+    }
+  }
   if (type === "contract" && staff.role !== "owner") {
     const [own] = await tx.select({ id: signContracts.id }).from(signContracts).where(
       and(eq(signContracts.id, id), eq(signContracts.assignedTo, staff.id)),
@@ -104,6 +138,8 @@ export class DriveService {
     private config = driveConfig,
     private google = new DriveGoogle(),
     private clock = () => new Date(),
+    private runLocked = (db: BillingDb, work: (session: JobDb) => Promise<void>) =>
+      withErpJobLock(db, "erp-drive-copies", undefined, work),
   ) {}
   private cfg() {
     const cfg = this.config();
@@ -143,10 +179,7 @@ export class DriveService {
         })),
       };
     } catch (e) {
-      if (
-        (e as { code?: string })?.code === "42P01" ||
-        (e as { cause?: { code?: string } })?.cause?.code === "42P01"
-      ) return { enabled: false, accounts: [], allowPickedFolder: false };
+      if (isMissingTable(e)) return { enabled: false, accounts: [], allowPickedFolder: false };
       throw e;
     }
   }
@@ -178,6 +211,23 @@ export class DriveService {
     ).returning({ connectionId: states.connectionId });
     if (!nonce || !code) throw denied();
     const tokens = await this.google.exchange(cfg, code, oauthVerifier(cfg, state, session));
+    const [prior] = await this.db.select().from(c).where(
+      and(eq(c.staffId, staff.id), eq(c.account, tokens.account)),
+    );
+    if (nonce.connectionId && nonce.connectionId !== prior?.id) throw denied();
+    let refresh = tokens.refresh_token;
+    if (!refresh) {
+      if (!prior || prior.state === "disconnected") throw new DriveFault("credential");
+      try {
+        const old = decryptRefresh(cfg, prior);
+        const checked = await this.google.tokens(cfg, { grant_type: "refresh_token", refresh_token: old });
+        refresh = checked.refresh_token ?? old;
+      } catch (e) {
+        if (e instanceof DriveFault && e.kind === "credential") await this.markFault(this.db, prior, e.kind);
+        throw e;
+      }
+    }
+    const secret = refresh;
     const saved = await this.db.transaction(async (tx) => {
       await actor(tx, staff.id);
       await tx.execute(
@@ -185,30 +235,17 @@ export class DriveService {
       );
       const [old] = await tx.select().from(c).where(and(eq(c.staffId, staff.id), eq(c.account, tokens.account)))
         .for("update");
-      if (nonce.connectionId && nonce.connectionId !== old?.id) throw denied();
-      const id = old?.id ?? randomUUID(), identity = { id, staffId: staff.id, account: tokens.account };
-      let refresh = tokens.refresh_token;
-      if (!refresh) {
-        if (!old || old.state === "disconnected") throw new DriveFault("credential");
-        try {
-          refresh = decryptRefresh(cfg, old);
-          const checked = await this.google.tokens(cfg, {
-            grant_type: "refresh_token",
-            refresh_token: refresh,
-          });
-          refresh = checked.refresh_token ?? refresh;
-        } catch (e) {
-          if (!(e instanceof DriveFault) || e.kind !== "credential") throw e;
-          await tx.update(c).set({ state: "reconnect" }).where(eq(c.id, id));
-          return null;
-        }
+      if (old?.id !== prior?.id || (old && prior && !sameGrant(old, prior))) {
+        throw conflict("계정 연결 상태가 바뀌었습니다. 다시 연결해 주세요.");
       }
+      const id = old?.id ?? randomUUID(), identity = { id, staffId: staff.id, account: tokens.account };
+      const active = !!old?.folder && old.state !== "folder";
       const values = {
         email: tokens.email,
-        ...encryptRefresh(cfg, identity, refresh),
+        ...encryptRefresh(cfg, identity, secret),
         revokeResult: null,
         disconnectedAt: null,
-        state: old?.folder && old.state !== "folder" ? "active" as const : "folder" as const,
+        state: active ? "active" as const : "folder" as const,
       };
       if (old) await tx.update(c).set(values).where(eq(c.id, id));
       else {await tx.insert(c).values({
@@ -217,62 +254,79 @@ export class DriveService {
           label: "내 드라이브 " + digest(tokens.account).slice(0, 6),
           audience: "private",
         });}
-      if (old?.folder && values.state === "active") await resume(tx, id, old.folder, this.now());
-      return { id, needsFolder: !old?.folder };
+      if (active) await resume(tx, id, old!.folder!, this.now());
+      return { id, needsRoot: !old?.folder, result: active ? "connected" : "folder" };
     });
-    if (!saved) throw new DriveFault("credential");
-    if (saved.needsFolder) await this.setFolder(staff, saved.id, null);
-    return saved.id;
-  }
-  private async access(tx: Tx, cfg: DriveConfig, row: Connection) {
-    const [staff] = await tx.select({
-      active: erpStaff.active,
-      archived: erpStaff.archivedAt,
-      role: erpStaff.role,
-    }).from(erpStaff).where(eq(erpStaff.id, row.staffId)).for("share");
-    if (!staff?.active || staff.archived) throw new DriveFault("credential");
-    if (row.state === "disconnected" || row.state === "reconnect") throw new DriveFault("credential");
-    const refresh = decryptRefresh(cfg, row),
-      tokens = await this.google.tokens(cfg, { grant_type: "refresh_token", refresh_token: refresh });
-    if (row.keyVersion !== cfg.current || tokens.refresh_token) {
-      await tx.update(c).set(encryptRefresh(cfg, row, tokens.refresh_token ?? refresh)).where(eq(c.id, row.id));
+    if (saved.needsRoot) {
+      try {
+        await this.setFolder(staff, saved.id, null);
+        saved.result = "connected";
+      } catch (e) {
+        if (!(e instanceof DriveFault)) throw e;
+        saved.result = e.kind === "credential" ? "reconnect" : "folder";
+      }
     }
+    return { id: saved.id, result: saved.result };
+  }
+
+  private async markFault(db: JobDb, row: Connection, kind: "folder" | "credential") {
+    await db.transaction(async (tx) => {
+      const live = await connection(tx, row.id);
+      if (
+        !sameGrant(live, row) || live.state === "disconnected" ||
+        kind === "folder" && (live.folder !== row.folder || live.state === "reconnect")
+      ) return;
+      await tx.update(c).set({ state: kind === "folder" ? "folder" : "reconnect" }).where(eq(c.id, row.id));
+    });
+  }
+
+  // Network calls use an authorization snapshot. A replacement consent or revocation wins before its result is used.
+  private async access(db: JobDb, row: Connection) {
+    const cfg = this.cfg();
+    let refresh, tokens;
+    try {
+      refresh = decryptRefresh(cfg, row);
+      tokens = await this.google.tokens(cfg, { grant_type: "refresh_token", refresh_token: refresh });
+    } catch (e) {
+      if (e instanceof DriveFault && e.kind === "credential") await this.markFault(db, row, "credential");
+      throw e;
+    }
+    await db.transaction(async (tx) => {
+      await actor(tx, row.staffId);
+      const live = await connection(tx, row.id);
+      checkGrant(live, row);
+      if (row.keyVersion !== cfg.current || tokens.refresh_token) {
+        const secrets = encryptRefresh(cfg, row, tokens.refresh_token ?? refresh);
+        await tx.update(c).set(secrets).where(eq(c.id, row.id));
+        Object.assign(row, secrets);
+      }
+    });
     return tokens.access_token;
   }
-  private async own<T>(
-    staff: Staff,
-    id: string,
-    work: (tx: Tx, row: Connection, token: string) => Promise<T>,
-    folder = false,
-  ): Promise<T> {
-    const cfg = this.cfg();
-    const result = await this.db.transaction(async (tx) => {
+
+  private async own(staff: Staff, id: string) {
+    this.cfg();
+    const row = await this.db.transaction(async (tx) => {
       await actor(tx, staff.id);
       const row = await connection(tx, id);
       if (row.staffId !== staff.id) throw denied();
-      if (row.state === "disconnected") throw conflict("해제된 계정입니다.");
-      try {
-        return { value: await work(tx, row, await this.access(tx, cfg, row)) };
-      } catch (e) {
-        if (!(e instanceof DriveFault)) throw e;
-        if (e.kind === "credential" || (folder && e.kind === "folder")) {
-          await tx.update(c).set({ state: e.kind === "credential" ? "reconnect" : "folder" }).where(
-            eq(c.id, id),
-          );
-        }
-        return { error: e };
-      }
+      checkGrant(row, row);
+      return row;
     });
-    if (result.error) throw result.error;
-    return result.value!;
+    return { row, token: await this.access(this.db, row) };
   }
-  picker(staff: Staff, id: string) {
+  private commitOwned<T>(row: Connection, work: (tx: Tx, live: Connection) => Promise<T>) {
+    return this.db.transaction(async (tx) => {
+      await actor(tx, row.staffId);
+      const live = await connection(tx, row.id);
+      checkGrant(live, row);
+      return work(tx, live);
+    });
+  }
+  async picker(staff: Staff, id: string) {
     const cfg = this.cfg();
-    return this.own(
-      staff,
-      id,
-      async (_tx, _row, token) => ({ accessToken: token, key: cfg.picker, appId: cfg.project }),
-    );
+    const { token } = await this.own(staff, id);
+    return { accessToken: token, key: cfg.picker, appId: cfg.project };
   }
   async edit(staff: Staff, id: string, label: string, audience: "private" | "team") {
     this.cfg();
@@ -284,8 +338,10 @@ export class DriveService {
   }
   async setFolder(staff: Staff, id: string, folderId: string | null) {
     if (folderId && !allowPickedFolder) throw denied();
-    return this.own(staff, id, async (tx, row, token) => {
-      let folder = folderId ?? row.root, name: string;
+    const { row, token } = await this.own(staff, id);
+    try {
+      let folder = folderId ?? row.root;
+      let name = "";
       if (folder) {
         try {
           name = await this.google.folder(token, folder);
@@ -295,52 +351,74 @@ export class DriveService {
         }
       }
       if (!folder) {
-        folder = await this.google.generate(token);
-        await this.google.makeRoot(token, folder);
+        // Reserve before creating so retries can reconcile a lost folder-create response by ID.
+        const proposed = row.root && !row.folder ? row.root : await this.google.generate(token);
+        folder = await this.commitOwned(row, async (tx, live) => {
+          if (live.root !== row.root && live.root) return live.root;
+          await tx.update(c).set({ root: proposed }).where(eq(c.id, id));
+          return proposed;
+        });
+        try {
+          await this.google.makeRoot(token, folder);
+        } catch (e) {
+          if (e instanceof DriveFault && e.kind === "forbidden") throw new DriveFault("folder");
+          if (!(e instanceof DriveFault) || e.kind !== "exists") throw e;
+          await this.google.folder(token, folder);
+        }
         name = "심다 ERP";
       }
-      await tx.update(c).set({
-        folder,
-        folderName: name!,
-        state: "active",
-        ...(!folderId ? { root: folder } : {}),
-      }).where(eq(c.id, id));
-      await resume(tx, id, folder, this.now());
-      return { ok: true };
-    }, true);
+      const checkedFolder = folder;
+      return await this.commitOwned(row, async (tx, live) => {
+        if (live.folder !== row.folder) throw conflict("저장 폴더가 바뀌었습니다. 다시 선택해 주세요.");
+        await tx.update(c).set({ folder: checkedFolder, folderName: name, state: "active" }).where(
+          eq(c.id, id),
+        );
+        await resume(tx, id, checkedFolder, this.now());
+        return { ok: true };
+      });
+    } catch (e) {
+      if (folderId === null && e instanceof DriveFault && e.kind === "folder") {
+        await this.markFault(this.db, row, "folder");
+      }
+      throw e;
+    }
   }
   async disconnect(staff: Staff, id: string) {
     const cfg = this.cfg();
-    return this.db.transaction(async (tx) => {
+    const stopped = await this.db.transaction(async (tx) => {
       await actor(tx, staff.id);
       const row = await connection(tx, id);
       if (row.staffId !== staff.id) throw denied();
-      if (row.state === "disconnected") return { result: row.revokeResult };
-      let result = "revoked";
-      try {
-        await this.google.revoke(decryptRefresh(cfg, row));
-      } catch {
-        result = "unconfirmed";
-      }
+      if (row.state === "disconnected") return { row, at: null };
+      const at = this.now();
       await tx.update(c).set({
         state: "disconnected",
-        disconnectedAt: this.now(),
+        disconnectedAt: at,
         audience: "private",
         ...noSecrets,
-        revokeResult: result,
-      })
-        .where(eq(c.id, id));
+        revokeResult: "unconfirmed",
+      }).where(eq(c.id, id));
       await tx.update(copies).set({ state: "paused", errorClass: "disconnected" }).where(
         and(eq(copies.connectionId, id), ne(copies.state, "stored")),
       );
       await tx.update(dest).set({ connectionId: null, folder: null, folderName: null }).where(
         eq(dest.connectionId, id),
       );
-      return { result };
+      return { row, at };
     });
+    if (!stopped.at) return { result: stopped.row.revokeResult };
+    try {
+      await this.google.revoke(decryptRefresh(cfg, stopped.row));
+    } catch {
+      return { result: "unconfirmed" };
+    }
+    await this.db.update(c).set({ revokeResult: "revoked" }).where(
+      and(eq(c.id, id), eq(c.state, "disconnected"), eq(c.disconnectedAt, stopped.at)),
+    );
+    return { result: "revoked" };
   }
   async attachments(staff: Staff, entity: Target, id: string) {
-    this.cfg();
+    if (!this.config()) return [];
     return this.db.transaction(async (tx) => {
       await target(tx, entity, id, staff, false);
       const rows = await tx.select({
@@ -349,30 +427,32 @@ export class DriveService {
         url: links.url,
         archived: links.archivedAt,
         label: c.label,
-        owner: c.staffId,
         audience: c.audience,
-        role: erpStaff.role,
-        active: erpStaff.active,
+        createdBy: links.createdBy,
       }).from(links)
-        .innerJoin(c, eq(c.id, links.connectionId)).innerJoin(erpStaff, eq(erpStaff.id, c.staffId)).where(
+        .innerJoin(c, eq(c.id, links.connectionId)).where(
           and(eq(links.entity, entity), eq(links.entityId, id)),
         );
-      return rows.filter((r) =>
-        r.owner === staff.id || (r.audience === "team" && r.role === "owner" && r.active)
-      ).map((r) => ({
+      return rows.map((r) => ({
         id: r.id,
         name: publicLabel(r.name),
         url: r.url,
-        account: publicLabel(r.label),
+        account: r.createdBy === staff.id || r.audience === "team" ? publicLabel(r.label) : "개인 드라이브",
         archived: !!r.archived,
-        canArchive: r.owner === staff.id || staff.role === "owner",
+        canArchive: r.createdBy === staff.id || staff.role === "owner",
       }));
+    }).catch((e) => {
+      if (isMissingTable(e)) return [];
+      throw e;
     });
   }
-  attach(staff: Staff, entity: Target, id: string, connectionId: string, file: string) {
-    return this.own(staff, connectionId, async (tx, row, token) => {
-      await target(tx, entity, id, staff, true);
-      const m = fileLink(await this.google.metadata(token, file));
+  async attach(staff: Staff, entity: Target, id: string, connectionId: string, file: string) {
+    this.cfg();
+    await this.db.transaction(async (tx) => target(tx, entity, id, await actor(tx, staff.id), "attach"));
+    const { row, token } = await this.own(staff, connectionId);
+    const m = fileLink(await this.google.metadata(token, file));
+    return this.commitOwned(row, async (tx) => {
+      await target(tx, entity, id, await actor(tx, staff.id), "attach");
       const [prior] = await tx.select().from(links).where(
         and(
           eq(links.connectionId, row.id),
@@ -389,13 +469,13 @@ export class DriveService {
   async archiveLink(staff: Staff, entity: Target, id: string, linkId: string) {
     this.cfg();
     await this.db.transaction(async (tx) => {
-      await target(tx, entity, id, staff, true);
+      const me = await actor(tx, staff.id);
+      await target(tx, entity, id, me, true);
       const [link] = await tx.select().from(links).where(
         and(eq(links.id, linkId), eq(links.entity, entity), eq(links.entityId, id)),
       );
       if (!link) throw missing();
-      const row = await connection(tx, link.connectionId);
-      if (row.staffId !== staff.id && (staff.role !== "owner" || row.audience !== "team")) throw denied();
+      if (link.createdBy !== me.id && me.role !== "owner") throw denied();
       await tx.update(links).set({ archivedAt: this.now() }).where(eq(links.id, link.id));
     });
   }
@@ -416,6 +496,7 @@ export class DriveService {
       const history = await tx.select({
         kind: files.kind,
         state: copies.state,
+        errorClass: copies.errorClass,
         label: c.label,
         owner: c.staffId,
         audience: c.audience,
@@ -436,7 +517,12 @@ export class DriveService {
           (staff.role === "owner" || (!r.frozen && !r.terms.useSeal && r.latest === r.revision && mine)),
         copies: history.filter((v) =>
           mine && (v.owner === staff.id || (v.audience === "team" && v.role === "owner" && v.active))
-        ).map((v) => ({ kind: v.kind, state: v.state, label: publicLabel(v.label) })),
+        ).map((v) => ({
+          kind: v.kind,
+          state: v.state,
+          quota: v.errorClass === "quota",
+          label: publicLabel(v.label),
+        })),
       };
     });
   }
@@ -485,87 +571,134 @@ export class DriveService {
       }
     });
   }
-  private async process(id: string, reserve: boolean) {
-    const cfg = this.cfg();
-    return this.db.transaction(async (tx) => {
-      const [hint] = await tx.select({ connection: copies.connectionId, staff: c.staffId }).from(copies)
-        .innerJoin(c, eq(c.id, copies.connectionId)).where(eq(copies.id, id));
-      if (!hint) return;
-      // 직원 비활성 트리거와 같은 순서로 직원과 연결을 잠근다.
-      const [owner] = await tx.select().from(erpStaff).where(eq(erpStaff.id, hint.staff)).for("share");
-      const row = await connection(tx, hint.connection);
-      const [job] = await tx.select().from(copies).where(eq(copies.id, id)).for("update");
-      if (!job || !["pending", "uploading"].includes(job.state) || Date.parse(job.due) > +this.clock()) return;
-      if (reserve && job.fileId) return;
-      if (!reserve && !job.fileId) return;
-      const [source] = await tx.select({
-        pdf: files.pdf,
-        kind: files.kind,
-        revisionId: files.revisionId,
-        number: quotes.quoteNo,
-        revision: revisions.revision,
-        terms: revisions.terms,
-        assigned: ops.assignedTo,
-        selected: dest.connectionId,
-        selector: dest.staffId,
-        folder: dest.folder,
-        contractStaff: signContracts.assignedTo,
-      }).from(files)
-        .innerJoin(revisions, eq(revisions.id, files.revisionId)).innerJoin(
-          quotes,
-          eq(quotes.id, revisions.quoteId),
-        )
-        .innerJoin(ops, eq(ops.id, quotes.opportunityId)).innerJoin(dest, eq(dest.revisionId, files.revisionId))
-        .leftJoin(signContracts, eq(signContracts.revisionId, revisions.id)).where(eq(files.id, job.documentId))
-        .for("share", { of: dest });
-      const pause = async (errorClass: string) => {
-        await tx.update(copies).set({ state: "paused", errorClass }).where(eq(copies.id, id));
-      };
-      if (
-        !source || source.selected !== row.id || source.folder !== job.folder ||
-        (row.staffId !== source.selector && row.folder !== job.folder) || row.state !== "active"
-      ) {
-        await pause(
-          row.state === "reconnect" ? "credential" : row.state === "folder" ? "folder" : "destination",
-        );
-        return;
+  private async enqueue(tx: Tx, revisionId?: string, signedOnly = false) {
+    const pending = await tx.select({
+      documentId: files.id,
+      connectionId: dest.connectionId,
+      folder: dest.folder,
+      hash: files.sha256Sum,
+    }).from(dest)
+      .innerJoin(files, eq(files.revisionId, dest.revisionId)).innerJoin(c, eq(c.id, dest.connectionId))
+      .leftJoin(
+        copies,
+        and(eq(copies.documentId, files.id), eq(copies.connectionId, c.id), eq(copies.folder, dest.folder)),
+      )
+      .where(
+        and(
+          isNull(copies.id),
+          signedOnly ? eq(files.kind, "signed") : undefined,
+          eq(c.state, "active"),
+          revisionId ? eq(dest.revisionId, revisionId) : undefined,
+        ),
+      ).orderBy(asc(files.createdAt), asc(files.id)).limit(8);
+    for (const p of pending) {
+      await tx.insert(copies).values({
+        documentId: p.documentId,
+        connectionId: p.connectionId!,
+        folder: p.folder!,
+        hash: Buffer.from(p.hash!).toString("hex"),
+        state: "pending",
+        attempts: 0,
+        due: this.now(),
+      }).onConflictDoNothing();
+    }
+  }
+  private async ready(tx: Tx, id: string) {
+    const [hint] = await tx.select({ connection: copies.connectionId, staff: c.staffId }).from(copies)
+      .innerJoin(c, eq(c.id, copies.connectionId)).where(eq(copies.id, id));
+    if (!hint) return;
+    // 직원 비활성 트리거와 같은 순서로 직원과 연결을 잠근다.
+    const [owner] = await tx.select().from(erpStaff).where(eq(erpStaff.id, hint.staff)).for("share");
+    const row = await connection(tx, hint.connection);
+    const [job] = await tx.select().from(copies).where(eq(copies.id, id)).for("update");
+    if (!job || !["pending", "uploading"].includes(job.state) || Date.parse(job.due) > +this.clock()) return;
+    const [source] = await tx.select({
+      kind: files.kind,
+      revisionId: files.revisionId,
+      number: quotes.quoteNo,
+      revision: revisions.revision,
+      terms: revisions.terms,
+      assigned: ops.assignedTo,
+      selected: dest.connectionId,
+      selector: dest.staffId,
+      folder: dest.folder,
+      contractStaff: signContracts.assignedTo,
+    }).from(files)
+      .innerJoin(revisions, eq(revisions.id, files.revisionId)).innerJoin(
+        quotes,
+        eq(quotes.id, revisions.quoteId),
+      )
+      .innerJoin(ops, eq(ops.id, quotes.opportunityId)).innerJoin(dest, eq(dest.revisionId, files.revisionId))
+      .leftJoin(signContracts, eq(signContracts.revisionId, revisions.id)).where(eq(files.id, job.documentId))
+      .for("share", { of: dest });
+    const pause = async (errorClass: string) => {
+      await tx.update(copies).set({ state: "paused", errorClass }).where(eq(copies.id, id));
+    };
+    if (
+      !source || source.selected !== row.id || source.folder !== job.folder ||
+      (row.staffId !== source.selector && row.folder !== job.folder) || row.state !== "active"
+    ) {
+      await pause(
+        row.state === "reconnect" ? "credential" : row.state === "folder" ? "folder" : "destination",
+      );
+      return;
+    }
+    if (!owner?.active || owner.archivedAt) {
+      await tx.update(c).set({ state: "reconnect" }).where(eq(c.id, row.id));
+      await pause("credential");
+      return;
+    }
+    const [selector] = await tx.select().from(erpStaff).where(eq(erpStaff.id, source.selector)).for("share");
+    if (
+      !selector?.active || selector.archivedAt || (!canUse(row, selector)) ||
+      (row.staffId !== selector.id && owner.role !== "owner") ||
+      (selector.role !== "owner" &&
+        (source.terms.useSeal ||
+          (source.kind === "signed" ? source.contractStaff : source.assigned) !== selector.id))
+    ) {
+      await pause("permission");
+      return;
+    }
+    return { row, job, source };
+  }
+  private async process(db: JobDb, id: string) {
+    const work = await db.transaction((tx) => this.ready(tx, id));
+    if (!work) return;
+    const { row, source, job } = work;
+    // Recheck the grant and destination before uploading or applying a result from the network.
+    const apply = async (fn?: (tx: Tx, live: Connection) => Promise<unknown>) =>
+      db.transaction(async (tx) => {
+        const current = await this.ready(tx, id);
+        if (
+          !current || !sameGrant(current.row, row) || current.source.selector !== source.selector ||
+          current.job.fileId !== job.fileId
+        ) return false;
+        if (fn) await fn(tx, current.row);
+        return true;
+      });
+    let posted = false;
+    try {
+      const [document] = await db.select({ pdf: files.pdf }).from(files).where(eq(files.id, job.documentId));
+      if (!document || digest(Buffer.from(document.pdf)) !== job.hash) throw new DriveFault("verify");
+      const token = await this.access(db, row);
+      if (!job.fileId) {
+        const fileId = await this.google.generate(token);
+        if (!await apply((tx) => tx.update(copies).set({ fileId }).where(eq(copies.id, id)))) return;
+        job.fileId = fileId;
       }
-      if (!owner?.active || owner.archivedAt) {
-        await tx.update(c).set({ state: "reconnect" }).where(eq(c.id, row.id));
-        await pause("credential");
-        return;
-      }
-      const [selector] = await tx.select().from(erpStaff).where(eq(erpStaff.id, source.selector)).for("share");
-      if (
-        !selector?.active || selector.archivedAt || (!canUse(row, selector)) ||
-        (row.staffId !== selector.id && owner.role !== "owner") ||
-        (selector.role !== "owner" &&
-          (source.terms.useSeal ||
-            (source.kind === "signed" ? source.contractStaff : source.assigned) !== selector.id))
-      ) {
-        await pause("permission");
-        return;
-      }
-      const verifyOnly = job.state === "uploading";
+      const file = job.fileId;
+      let remote;
       try {
-        const pdf = Buffer.from(source.pdf);
-        if (digest(pdf) !== job.hash) throw new DriveFault("verify");
-        const token = await this.access(tx, cfg, row);
-        if (reserve) {
-          const fileId = await this.google.generate(token);
-          await tx.update(copies).set({ fileId }).where(eq(copies.id, id));
-          return;
-        }
-        const file = job.fileId!;
-        let remote;
+        remote = await this.google.metadata(token, file);
+      } catch (e) {
+        if (!(e instanceof DriveFault) || e.kind !== "missing") throw e;
+      }
+      if (!remote) {
+        if (job.state === "uploading") throw new DriveFault("missing");
+        await this.google.folder(token, job.folder);
+        if (!await apply()) return;
+        posted = true;
         try {
-          remote = await this.google.metadata(token, file);
-        } catch (e) {
-          if (!(e instanceof DriveFault) || e.kind !== "missing") throw e;
-        }
-        if (!remote) {
-          if (verifyOnly) throw new DriveFault("verify");
-          await this.google.folder(token, job.folder);
           remote = await this.google.upload(
             token,
             file,
@@ -574,27 +707,40 @@ export class DriveService {
             job.hash,
             source.number + "-" + source.revision + "판-" + (source.kind === "original" ? "원본" : "서명완료") +
               ".pdf",
-            pdf,
+            Buffer.from(document.pdf),
           );
+        } catch (e) {
+          if (e instanceof DriveFault && (e.kind === "forbidden" || e.kind === "missing")) {
+            throw new DriveFault("folder");
+          }
+          throw e;
         }
-        await this.google.verify(token, remote, file, job.folder, job.documentId, job.hash);
-        await tx.update(copies).set({ state: "stored", checked: this.now(), errorClass: null }).where(
+      }
+      await this.google.verify(token, remote, file, job.folder, job.documentId, job.hash);
+      await apply((tx) =>
+        tx.update(copies).set({ state: "stored", checked: this.now(), errorClass: null }).where(
           eq(copies.id, id),
-        );
-      } catch (e) {
-        if (!(e instanceof DriveFault)) throw e;
-        const attempts = job.attempts + 1;
-        if (e.kind === "credential" || e.kind === "folder") {
-          await tx.update(c).set({ state: e.kind === "credential" ? "reconnect" : "folder" }).where(
-            eq(c.id, row.id),
-          );
-          await pause(e.kind);
-          return;
-        }
+        )
+      );
+    } catch (e) {
+      if (!(e instanceof DriveFault)) throw e;
+      await apply(async (tx, live) => {
+        const notAccepted = e.kind === "missing" && job.state === "uploading";
+        // A successful negative receipt check is not another failed upload attempt.
+        const attempts = job.attempts + (notAccepted ? 0 : 1);
         let state: Copy["state"] = "review";
-        if (e.kind === "transient" && attempts < 6) state = job.state;
-        else if ((e.kind === "unknown" || e.kind === "exists") && job.fileId && !verifyOnly) {
-          state = "uploading";
+        if (e.kind === "folder" || e.kind === "credential") {
+          if (e.kind === "credential" || live.folder === job.folder) {
+            await tx.update(c).set({ state: e.kind === "credential" ? "reconnect" : "folder" }).where(
+              eq(c.id, row.id),
+            );
+          }
+          state = "paused";
+        } else if (posted && (e.kind === "unknown" || e.kind === "exists")) {
+          state = "uploading"; // Even the final POST gets a receipt check.
+        } else if (attempts < 6) {
+          if (notAccepted) state = "pending";
+          else if (e.kind === "transient" || e.kind === "unknown") state = job.state;
         }
         await tx.update(copies).set({
           state,
@@ -602,94 +748,84 @@ export class DriveService {
           errorClass: e.kind,
           due: new Date(+this.clock() + Math.min(60, 2 ** attempts) * 60000).toISOString(),
         }).where(eq(copies.id, id));
-      }
-    });
+      });
+    }
   }
-  async afterSigning(requestId: string) {
+  async enqueueSigned(requestId: string) {
     if (!this.config()) return;
-    const [contract] = await this.db.select({ id: signContracts.revisionId }).from(signContracts).where(
-      eq(signContracts.requestId, requestId),
-    );
-    if (contract) await this.maintain(contract.id);
+    try {
+      await this.db.transaction(async (tx) => {
+        const [contract] = await tx.select({ id: signContracts.revisionId }).from(signContracts).where(
+          eq(signContracts.requestId, requestId),
+        );
+        if (contract) await this.enqueue(tx, contract.id, true);
+      });
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
+    }
   }
   async afterFreeze(staff: Staff, id: string) {
     if (!this.config()) return;
-    await this.db.transaction(async (tx) => {
-      const r = await assignment(tx, id);
-      if (staff.role !== "owner" && staff.id !== r.assignedTo) throw denied();
-    });
-    await this.maintain(id);
+    try {
+      const selected = await this.db.transaction(async (tx) => {
+        const [v] = await tx.select({ connectionId: dest.connectionId }).from(dest).where(
+          eq(dest.revisionId, id),
+        );
+        if (!v?.connectionId) return false;
+        const r = await assignment(tx, id);
+        if (staff.role !== "owner" && staff.id !== r.assignedTo) throw denied();
+        return true;
+      });
+      if (selected) await this.maintain(id);
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
+    }
   }
   async maintain(revisionId?: string) {
     if (!this.config()) return;
-    const ids = await this.db.transaction(async (tx) => {
-      const lock = await tx.execute<{ locked: boolean }>(
-        sql`select pg_try_advisory_xact_lock(hashtextextended('erp-drive-copies',0)) as locked`,
-      );
-      if (!lock.rows[0]?.locked) return [];
-      if (!revisionId) {
-        await tx.delete(states).where(lt(states.expires, this.now()));
-        const cfg = this.cfg();
-        const outdated = await tx.select().from(c).where(
-          and(ne(c.keyVersion, cfg.current), inArray(c.state, ["active", "folder"])),
-        ).orderBy(asc(c.id)).limit(8).for("update");
-        for (const account of outdated) {
+    try {
+      await this.runLocked(this.db, async (db) => {
+        const ids = await db.transaction(async (tx) => {
+          if (!revisionId) {
+            await tx.delete(states).where(lt(states.expires, this.now()));
+            const cfg = this.cfg();
+            const outdated = await tx.select().from(c).where(
+              and(ne(c.keyVersion, cfg.current), inArray(c.state, ["active", "folder"])),
+            ).orderBy(asc(c.id)).limit(8).for("update");
+            for (const account of outdated) {
+              try {
+                await tx.update(c).set(encryptRefresh(cfg, account, decryptRefresh(cfg, account))).where(
+                  eq(c.id, account.id),
+                );
+              } catch (e) {
+                if (!(e instanceof DriveFault)) throw e;
+                await tx.update(c).set({ state: "reconnect" }).where(eq(c.id, account.id));
+              }
+            }
+          }
+          await this.enqueue(tx, revisionId);
+          return tx.select({ id: copies.id }).from(copies).innerJoin(files, eq(files.id, copies.documentId))
+            .where(
+              and(
+                revisionId ? eq(files.revisionId, revisionId) : undefined,
+                inArray(copies.state, ["pending", "uploading"]),
+                lte(copies.due, this.now()),
+              ),
+            ).orderBy(asc(copies.due), asc(copies.id)).limit(8);
+        });
+        const deadline = Date.now() + 40000;
+        for (const { id } of ids) {
+          if (Date.now() > deadline) break;
           try {
-            await tx.update(c).set(encryptRefresh(cfg, account, decryptRefresh(cfg, account))).where(
-              eq(c.id, account.id),
-            );
+            await this.process(db, id);
           } catch (e) {
-            if (!(e instanceof DriveFault)) throw e;
-            await tx.update(c).set({ state: "reconnect" }).where(eq(c.id, account.id));
+            if (isMissingTable(e)) throw e;
+            console.warn("[ERP 드라이브] 사본 처리 보류");
           }
         }
-      }
-      const pending = await tx.select({
-        documentId: files.id,
-        connectionId: dest.connectionId,
-        folder: dest.folder,
-        hash: files.sha256Sum,
-      }).from(dest)
-        .innerJoin(files, eq(files.revisionId, dest.revisionId)).innerJoin(c, eq(c.id, dest.connectionId))
-        .leftJoin(
-          copies,
-          and(eq(copies.documentId, files.id), eq(copies.connectionId, c.id), eq(copies.folder, dest.folder)),
-        )
-        .where(
-          and(
-            isNull(copies.id),
-            eq(c.state, "active"),
-            revisionId ? eq(dest.revisionId, revisionId) : undefined,
-          ),
-        ).orderBy(asc(files.createdAt), asc(files.id)).limit(8);
-      for (const p of pending) {
-        await tx.insert(copies).values({
-          documentId: p.documentId,
-          connectionId: p.connectionId!,
-          folder: p.folder!,
-          hash: Buffer.from(p.hash!).toString("hex"),
-          state: "pending",
-          attempts: 0,
-          due: this.now(),
-        }).onConflictDoNothing();
-      }
-      return tx.select({ id: copies.id }).from(copies).innerJoin(files, eq(files.id, copies.documentId)).where(
-        and(
-          revisionId ? eq(files.revisionId, revisionId) : undefined,
-          inArray(copies.state, ["pending", "uploading"]),
-          lte(copies.due, this.now()),
-        ),
-      ).orderBy(asc(copies.due), asc(copies.id)).limit(8);
-    });
-    const deadline = Date.now() + 40000;
-    for (const { id } of ids) {
-      if (Date.now() > deadline) break;
-      try {
-        await this.process(id, true);
-        await this.process(id, false);
-      } catch {
-        console.warn("[ERP 드라이브] 사본 처리 보류");
-      }
+      });
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
     }
   }
 }

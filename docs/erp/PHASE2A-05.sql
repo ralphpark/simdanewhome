@@ -1,6 +1,6 @@
 BEGIN;
 DO $$ BEGIN IF current_user <> 'simda_app' THEN RAISE EXCEPTION 'simda_app 필요'; END IF; END $$;
-LOCK TABLE public.erp_staff, public.erp_quotes, public.erp_quote_revisions, public.erp_quote_files, public.erp_contracts IN SHARE MODE;
+LOCK TABLE public.erp_staff, public.erp_quotes, public.erp_quote_revisions, public.erp_quote_files, public.erp_contracts IN SHARE ROW EXCLUSIVE MODE;
 CREATE TEMP TABLE drive_before ON COMMIT DROP AS SELECT
  (SELECT count(*) FROM public.erp_staff) staff,(SELECT count(*) FROM public.erp_quotes) quotes,
  (SELECT count(*) FROM public.erp_quote_revisions) revisions,(SELECT count(*) FROM public.erp_quote_files) files,

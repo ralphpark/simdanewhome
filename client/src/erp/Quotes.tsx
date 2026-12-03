@@ -36,6 +36,7 @@ type Detail = {
   id: string;
   quoteNo: string;
   opportunityId: string;
+  assignedTo: string;
   archivedAt: string | null;
   latest: number;
   rev: Revision;
@@ -332,7 +333,7 @@ function QuoteSheet(
                 </dl>
                 {current && !data.archivedAt && r.frozenAt && t.templateVersion!=="견적-2" && <p>전자서명 약정이 포함된 새 견적 판을 만들어 주세요.</p>}
                 <SignaturePanel key={data.id + "/" + r.revision} defaultReplyTo={t.supplier.email} id={data.id} revision={r.revision} version={r.contentVersion} canRequest={!!(current&&!data.archivedAt&&r.frozenAt&&t.templateVersion==="견적-2")} staffId={staffId} owner={owner}/>
-                <DriveDestination key={r.id} id={r.id}/><DriveFiles entity="quote" id={data.id} archived={!!data.archivedAt}/>
+                <DriveDestination key={r.id} id={r.id}/><DriveFiles entity="quote" id={data.id} canAttach={owner || !!(current && !r.frozenAt && !t.useSeal && data.assignedTo===staffId)} archived={!!data.archivedAt}/>
                 <h2>판 이력</h2>
                 <nav className="crm-moves">
                   {data.revisions.map((v) => (

@@ -136,7 +136,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 | 비밀 보관 | 갱신 토큰은 연결마다 AES-256-GCM으로 암호화한다. 무작위 96비트 IV를 암호화마다 새로 만들고 인증 태그·키 버전과 함께 저장한다. AAD로 연결 ID·직원·계정 ID를 결합한다. 256비트 키는 서버 환경 변수에만 두며 키 교체 때 기존 키 버전을 읽어 순차 재암호화한다. 브라우저와 로그에는 갱신 토큰·인증 코드·키를 보내지 않는다. Picker가 요구하는 짧은 수명의 액세스 토큰만 현재 연결 소유자에게 `no-store`로 전달하고 메모리에 둔다. 다른 직원에게 같은 계정 토큰을 대여하지 않는다. |
 | 파일 붙이기 | 대상 ERP 상세 → ‘드라이브 파일 붙이기’ → 내 계정 배지 확인 → Picker에서 파일 선택. 서버가 **같은 연결의** Drive API로 파일 ID를 다시 조회해 휴지통 여부·종류·권한·공식 열기 링크를 확인한다. ERP에는 계정 ID·파일 ID·이름·MIME·검증한 링크와 대상만 저장한다. 다른 계정 파일 ID 바꿔치기는 실패한다. 파일을 붙일 수 있는 대상과 조회 권한은 ERP가 검사하고 Google에서 열 때의 권한은 Google이 검사한다. 임의 공유·‘링크가 있는 모든 사용자’ 허용은 수행하지 않는다. |
 | 자동 저장 | 기본은 그 계정의 ‘심다 ERP’ 폴더(아래 표)다. 다른 폴더는 그 계정의 Picker에서 고르고 실제 폴더·쓰기 권한을 확인한다. 견적 원본과 완료본은 각각 문서 ID·SHA-256·고른 연결/폴더로 저장 예약한다. 미리 할당한 Drive 파일 ID를 먼저 영속화하고 **같은 ID**로 생성/대조한다. 연결 오류 뒤에는 ID·부모 폴더·원본 표식/해시·실제 바이트를 확인한 뒤 저장 완료 처리한다. 같은 이름의 기존 파일을 덮어쓰지 않는다. 검증 실패는 ‘사본 확인 필요’, ERP에서 완료본을 계속 내려받을 수 있다. |
-| 연결 해제·실패 | 해제 즉시 로컬 사용을 막고 예약 작업을 멈춘다. Google 권한 폐기 결과를 구분해 표시하고 로컬 갱신 비밀을 지운다. 폐기 실패 시 Google 계정의 접근권한 삭제 안내를 제공한다. 직원 비활성·동의 철회·`invalid_grant`는 ‘재연결 필요’, 삭제된 폴더/권한 부족은 ‘폴더 다시 선택’이다. 일시 429/5xx만 같은 파일 ID로 지연 재시도한다. 해제 뒤 ERP 원본·첨부 이력·Google의 기존 파일은 보존한다. 다른 계정/폴더로 백필하려면 owner가 대상 사본과 범위를 다시 고른다. |
+| 연결 해제·실패 | 해제 즉시 로컬 사용을 막고 예약 작업을 멈춘다. Google 권한 폐기 결과를 구분해 표시하고 로컬 갱신 비밀을 지운다. 폐기 실패 시 Google 계정의 접근권한 삭제 안내를 제공한다. 직원 비활성·동의 철회·`invalid_grant`는 ‘재연결 필요’, 삭제된 폴더/권한 부족은 ‘폴더 다시 선택’이다. 429·5xx와 403 속도 제한, 업로드 전 연결 실패는 지연 재시도한다. 해제 뒤 ERP 원본·첨부 이력·Google의 기존 파일은 보존한다. 다른 계정/폴더로 백필하려면 owner가 대상 사본과 범위를 다시 고른다. |
 
 저장 위치 미지정 또는 Google 설정 미완료 상태에서는 ‘드라이브 저장 꺼짐’과 ERP 다운로드를 보여 준다. 개인/회사 계정의 ‘내 드라이브’ 폴더 두 곳으로 기본 인수를 진행한다. 계정 전체 탐색 권한은 요구하지 않는다.
 
@@ -149,6 +149,12 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 | 공유 드라이브 | Drive 요청마다 `supportsAllDrives=true`를 붙여 Picker로 고른 공유 드라이브 폴더에도 저장한다. 공유 드라이브 전체 탐색은 하지 않는다. `drive.readonly`·`drive`는 제한 범위라 요청하지 않는다. |
 | REST 호출 | `googleapis`(압축 해제 246MB)와 `@googleapis/drive`는 넣지 않고 Node 24 `fetch`로 직접 부른다. 인가 `https://accounts.google.com/o/oauth2/v2/auth`, 토큰 교환·갱신 `POST https://oauth2.googleapis.com/token`, 해제 `POST https://oauth2.googleapis.com/revoke`, 파일 ID 할당 `GET https://www.googleapis.com/drive/v3/files/generateIds?count=1`, 폴더 만들기 `POST https://www.googleapis.com/drive/v3/files`(`mimeType: application/vnd.google-apps.folder`), 올리기 `POST https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,webViewLink,sha256Checksum`. 올리기 메타데이터에 할당한 `id`를 넣는다. 멀티파트 업로드는 5MB 이하용이고 PDF 상한 4MiB 안이다. 저장 확인은 응답의 `sha256Checksum`을 원장 SHA-256과 대조하고, 값이 없으면 내려받아 해시한다. |
 | 환경 변수 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_PICKER_API_KEY`, `GOOGLE_CLOUD_PROJECT_NUMBER`, `ERP_DRIVE_TOKEN_KEYS`(`버전:base64 32바이트` 쉼표 목록, 맨 앞이 현재 키). 하나라도 없으면 ‘드라이브 연결 꺼짐’이다. |
+
+첨부 목록과 보관 이력은 해당 ERP 기록을 조회할 수 있는 직원에게 보인다. 개인 연결을 해제한 뒤에도 목록에 남으며 실제 파일을 열 수 있는지는 Google이 결정한다. 붙인 직원과 대표는 첨부를 보관할 수 있다. 거래처·현장은 활성 직원, 기회는 담당·대표, 견적은 담당자의 수정 가능한 최신 초안 또는 대표, 계약은 계약 담당·대표가 붙인다.
+
+공개 서명 송달은 서명 완료본 사본 한 건만 예약하고 204로 응답한다. 완료 메일은 응답 뒤 송달하고 미처리 건은 기존 서명 유지 크론이 이어받는다. 기존 크론과 직원 저장 요청이 같은 세션 잠금으로 Google 작업을 직렬화한다. Google 통신 전후에 권한과 저장 위치를 재검사하고 파일 ID와 결과를 짧은 트랜잭션으로 기록한다. 업로드 접수 불명은 같은 ID로 조회한다. 원격 파일이 없으면 잠시 뒤 같은 ID로 다시 생성하며 여섯 번 실패하면 사본 확인이 필요하다. 속도 제한은 지연 재시도하고 용량 부족은 해당 사본에 표시한다. 다른 폴더를 고르다 실패해도 이전 폴더 예약은 계속 처리한다.
+
+Picker의 Google 스크립트는 SPA 번들·다른 화면에서 분리한다. Picker 페이지는 같은 출처에서만 프레임으로 열 수 있다. 같은 출처라 스크립트가 부모 DOM과 직원 세션 쿠키를 사용하는 ERP 요청에 접근할 수 있다. 이 위험을 수용한다. 실 Picker 최소 크기는 566×350이며, 360px 폰의 잘림·선택 완료 여부는 운영 확인 10에서 실기기로 확인한다.
 
 ## 6. 공통 화면·API·슬랙·MCP
 
@@ -384,7 +390,7 @@ CREATE TABLE public.erp_drive_copies (
 );
 ```
 
-⑤ 운영 SQL은 `PHASE2A-05.sql`이다. 판별 연결·폴더를 `erp_drive_destinations`에, 직원·세션에 묶은 일회용 상태 해시를 `erp_drive_oauth_states`에 저장한다. ②·③의 실제 PDF 원장은 `erp_quote_files`이며 `original`과 `signed`가 같은 판에 속한다. 재시도 가능한 사본은 다음 실행 시각을 기록하고, 전송 결과를 검증할 수 없는 사본은 ‘사본 확인 필요’로 보낸다. 원본 고정·서명 제출이 커밋된 뒤에 사본을 처리하고, 탭을 닫았거나 전송이 밀렸으면 기존 09:30 서명 유지 작업이 한 번에 최대 8건을 이어받는다. 키를 교체하면 해당 작업이 미사용 계정도 한 번에 최대 8건까지 Google 호출 없이 재암호화한다.
+⑤ 운영 SQL은 `PHASE2A-05.sql`이다. 판별 연결·폴더를 `erp_drive_destinations`에, 직원·세션에 묶은 일회용 상태 해시를 `erp_drive_oauth_states`에 저장한다. ②·③의 실제 PDF 원장은 `erp_quote_files`이며 `original`과 `signed`가 같은 판에 속한다. 재시도 가능한 사본은 다음 실행 시각을 기록하고, 전송 결과를 검증할 수 없는 사본은 ‘사본 확인 필요’로 보낸다. 원본 고정·서명 제출이 커밋된 뒤에 사본을 예약하고, 탭을 닫았거나 전송이 밀렸으면 기존 09:30 서명 유지 작업이 한 번에 최대 8건을 이어받는다. 키를 교체하면 해당 작업이 미사용 계정도 한 번에 최대 8건까지 Google 호출 없이 재암호화한다.
 
 개발은 `NODE_ENV=development`에서 `http://localhost:5000`에 로그인한다. 등록할 콜백은 `http://localhost:5000/api/erp/drive/callback`이다. 운영은 `https://simda.kr/api/erp/drive/callback`을 사용한다. 운영 확인 8·9의 전환 상수는 `server/erp/drive-google.ts`의 `drivePkce`와 `allowPickedFolder`다.
 

@@ -614,7 +614,7 @@ function OpportunityForm({ row, me, onMoveEnd }: { row?: Detail; me: Viewer; onM
             )
             : row && (
               <>
-                <DriveFiles entity="opportunity" id={row.id} archived={!!row.archivedAt}/>
+                <DriveFiles entity="opportunity" id={row.id} canAttach={canManage} archived={!!row.archivedAt}/>
                 <OpportunityQuotes id={row.id} canCreate={!!row.clientId && !row.archivedAt}/>
               <dl className="crm-facts">
                   {[

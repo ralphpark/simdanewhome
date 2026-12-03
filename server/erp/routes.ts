@@ -49,6 +49,7 @@ export function registerTaxInvoiceRoutes(
     app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
       try {
         const [sign, drive] = await Promise.allSettled([maintainSignatures(), maintainDrive?.()]);
+        if (drive.status === "rejected") console.warn("[드라이브 유지 작업]", intakeError(drive.reason).name);
         if (sign.status === "rejected") throw sign.reason;
         res.json({ ok: true, ...(drive.status === "rejected" && {drivePending:true}) });
       } catch {

@@ -15,6 +15,8 @@ import { ErpStoreError } from "./error";
 import type { SigningService } from "./sign-service";
 import { sha256 } from "./quote-pdf";
 
+const requestContext=Symbol.for("@vercel/request-context");
+type FunctionRuntime = { [requestContext]?: { get(): {waitUntil?(work:Promise<void>):void} | undefined } };
 const base = "/api/erp/sign", cookie = "__Host-simda-sign-";
 const headers = {
   "Cache-Control": "no-store",
@@ -31,7 +33,7 @@ export function signPublic(
   secret: string,
   limit: (k: "sign_view" | "sign_submit", key: string) => Promise<boolean>,
   origin = "https://simda.kr",
-  copyCompleted?: (requestId:string) => Promise<void>,
+  enqueueCopy?: (requestId:string) => Promise<void>,
 ) {
   const router = Router(),
     mac = (value: string) => createHmac("sha256", secret).update("sign-v1/" + value).digest("base64url");
@@ -150,7 +152,16 @@ export function signPublic(
     handle(async (_req, res) => {
       const v = res.locals.sign;
       if (!v.done) throw fail();
-      await Promise.all([s.dispatchCompleted(v.id), copyCompleted?.(v.id).catch(() => {})]);
+      // 서명 원본에서 크론이 누락을 대조하므로 사본 예약 실패도 고객 송달을 막지 않는다.
+      try {
+        await enqueueCopy?.(v.id);
+      } catch {
+        console.warn("[서명] 드라이브 사본 예약 보류");
+      }
+      const mail = Promise.resolve().then(() => s.dispatchCompleted(v.id))
+        .catch(() => console.warn("[서명] 완료 메일 송달 보류"));
+      // Vercel can suspend the invocation immediately after 204; retain the existing SMTP attempt.
+      (globalThis as FunctionRuntime)[requestContext]?.get()?.waitUntil?.(mail);
       res.sendStatus(204);
     }),
   );

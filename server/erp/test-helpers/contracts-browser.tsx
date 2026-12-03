@@ -23,8 +23,12 @@ const terms = {
     autoRenew: false,
   },
 };
-let posted = 0;
+let posted = 0, archived = false;
 const send: ErpRequest = async <T,>(path: string, method = "GET", input?: unknown) => {
+  if (path === "drive/connections") {
+    return { enabled: true, accounts: [{ id: "a", label: "계정", mine: true, state: "active" }] } as T;
+  }
+  if (path === "drive/files/contract/contract") return [] as T;
   if (path === "contracts") {
     return [{
       id,
@@ -41,6 +45,7 @@ const send: ErpRequest = async <T,>(path: string, method = "GET", input?: unknow
   if (path === "contracts/contract") {
     return {
       id,
+      archivedAt: archived ? date : null,
       assignedTo: staffId,
       quoteId: "quote",
       requestId: "signature",
@@ -100,6 +105,12 @@ async function run() {
   button("청구 초안 만들기")!.click();
   await wait(() => !!document.querySelector('a[href="/erp/bills/bill"]'));
   if (posted !== 1) throw Error("중복 요청");
+  await wait(() => !!button("드라이브 파일 붙이기"));
+  archived = true;
+  await cache.invalidateQueries();
+  await wait(() =>
+    !button("드라이브 파일 붙이기") && document.body.innerText.includes("붙인 파일이 없습니다.")
+  );
 }
 void run().then(() => parent.postMessage("통과", location.origin)).catch((e) =>
   parent.postMessage(String(e), location.origin)

@@ -47,6 +47,7 @@ fs.writeFileSync(
         dest: "/index.html",
         headers: { "Content-Security-Policy": "frame-ancestors 'none'", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" },
       },
+      { src: "^/erp-drive-picker\\.html$", headers: { "Content-Security-Policy": "frame-ancestors 'self'", "X-Frame-Options": "SAMEORIGIN" }, continue: true },
       { handle: "filesystem" },
       { src: "/.*", dest: "/index.html" },
     ],

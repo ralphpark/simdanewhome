@@ -20,6 +20,7 @@ async function local(
   t: import("node:test").TestContext,
   limit = async (_k: string, _v: string) => true,
   mail?: typeof sendSignMail,
+  enqueue?: (id:string)=>Promise<void>,
 ) {
   const s = await signFixture(!!mail, mail),
     inv = await s.manual(),
@@ -38,7 +39,7 @@ async function local(
     next();
   });
   app.use(apiLogger((v) => logs.push(v)));
-  app.use(signPublic(s.service, "fixture-secret", limit, origin));
+  app.use(signPublic(s.service, "fixture-secret", limit, origin,enqueue));
   app.use("/sign-assets", express.static("public/sign-assets"));
   const post = (path: string, body: unknown, cookie = "", csrf = "", from = origin) =>
     fetch(
@@ -351,11 +352,15 @@ test("SMTP가 대기 중이어도 서명 응답과 완료본 PDF를 바로 받�
     entered = new Promise<void>((r) => {
       started = r;
     });
-  const { s, post, inv, origin } = await local(t, undefined, async () => {
+  const ctx=Symbol.for("@vercel/request-context"),previous=Reflect.get(globalThis,ctx);
+  let background:Promise<void>|undefined;
+  Reflect.set(globalThis,ctx,{get:()=>({waitUntil:(p:Promise<void>)=>{background=p;}})});
+  t.after(()=>{if(previous===undefined)Reflect.deleteProperty(globalThis,ctx);else Reflect.set(globalThis,ctx,previous);});
+  const queued:string[]=[];const { s, post, inv, origin } = await local(t, undefined, async () => {
     started();
     await gate;
     return "accepted";
-  });
+  },async id=>{queued.push(id);});
   const res = await post("view", { token: inv.token }),
     tab = await res.json(),
     cookie = res.headers.get("set-cookie")!.split(";")[0];
@@ -365,6 +370,7 @@ test("SMTP가 대기 중이어도 서명 응답과 완료본 PDF를 바로 받�
   const done = signed.headers.get("set-cookie")!.split(";")[0], dispatch = post("delivery", {}, done, tab.csrf);
   try {
     await entered;
+    assert.equal((await dispatch).status,204);assert.equal(queued.length,1);assert.ok(background);
     const pdf = await fetch(origin + "/api/erp/sign/completed?v=" + tab.viewId, {
       headers: { cookie: done, "X-Sign-CSRF": tab.csrf },
     });
@@ -374,5 +380,6 @@ test("SMTP가 대기 중이어도 서명 응답과 완료본 PDF를 바로 받�
     release();
   }
   assert.equal((await dispatch).status, 204);
+  await background;
   assert.deepEqual(s.messages.map((m) => m.purpose), ["signed_customer", "signed_company"]);
 });

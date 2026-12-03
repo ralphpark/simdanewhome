@@ -316,7 +316,7 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
           )}
         </section>
       )}
-      <DriveFiles entity="contract" id={d.id}/>
+      <DriveFiles entity="contract" id={d.id} archived={!!d.archivedAt}/>
       <p role="status">{message}</p>
       <details>
         <summary>계약 이력</summary>

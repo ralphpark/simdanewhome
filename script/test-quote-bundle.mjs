@@ -51,6 +51,11 @@ try {
   const firstRoute=path=>routes.find(r=>r.handle==="filesystem" || r.src && new RegExp(r.src).test(path));
   for (const path of ["/sign","/sign/","/sign/잘못된주소","/sign/one/two"]) assert.equal(firstRoute(path).dest,"/api");
   for (const name of ["sign.js","sign.css"]) assert.equal(firstRoute("/sign-assets/"+name).handle,"filesystem");
+  const pickerRoute=firstRoute("/erp-drive-picker.html");
+  assert.equal(pickerRoute.headers["Content-Security-Policy"],"frame-ancestors 'self'");
+  assert.equal(pickerRoute.headers["X-Frame-Options"],"SAMEORIGIN");
+  assert.equal(pickerRoute.continue,true);
+  assert.ok(fs.statSync(".vercel/output/static/erp-drive-picker.html").size>0);
   console.log("번들 서명 완료본 2쪽과 공개 페이지 자산 2개 검사 통과");
   const cmaps = doc.context.enumerateIndirectObjects().flatMap(([, obj]) =>
     obj instanceof PDFRawStream && obj.dict.toString().includes("/FlateDecode")
