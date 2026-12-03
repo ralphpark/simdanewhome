@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { billIndustries, lineAmounts } from "./erp-billing";
+import { alignedTerm } from "./erp-subscriptions";
 import { taxTypes } from "./erp-options";
 import { cleanErpText, publicLabel, publicText, safeNote } from "./erp-validation";
 
@@ -94,6 +95,12 @@ export const quoteInput = quoteFields.extend({
       path: ["serviceTerms"],
       message: "종료일을 시작일 이후로 선택해 주세요.",
     });
+  }
+  const { autoRenew, startOn, endOn } = v.serviceTerms;
+  if (v.serviceKind === "monthly" && autoRenew &&
+      (!startOn || !endOn || !day.safeParse(startOn).success || !day.safeParse(endOn).success || !alignedTerm(startOn, endOn))) {
+    ctx.addIssue({ code: "custom", path: ["serviceTerms","endOn"],
+      message: "자동 갱신 종료일을 시작일 기준 개월 만료일로 선택해 주세요." });
   }
   try {
     quoteAmounts(v.lines, v.taxType);

@@ -31,12 +31,21 @@ export function ContractList() {
           </button>
         ))}
       </nav>
+      <a
+        download
+        href={"/api/erp/contracts/export.csv" +
+          (tab === "전체" ? "" : "?kind=" + (tab === "정기관리" ? "monthly" : "once"))}
+      >
+        CSV 내보내기
+      </a>
       <ul className="contract-list">
         {rows.map((v) => (
           <li key={v.id}>
             <ErpLink href={"/erp/contracts/" + v.id}>{v.title}</ErpLink>
             <p>{v.client} · {v.site ?? "현장 미지정"} · {v.status}</p>
-            <small>{v.number} · {v.revision}판 {v.monthlyTotal != null && " · 월 " + won(v.monthlyTotal)}</small>
+            <small>
+              {v.number} · {v.revision}판 {v.monthlyTotal != null && " · 월 " + won(v.monthlyTotal)}
+            </small>
           </li>
         ))}
       </ul>
@@ -60,7 +69,8 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
   const [reason, setReason] = useState(""),
     [link, setLink] = useState(""),
     [result, setResult] = useState<Result | null>(null);
-  const [agreed, setAgreed] = useState(q.lines.map((l) => ({ name: l.name, amount: String(l.supplyAmount) })));
+  const blankLines = () => q.lines.map((l) => ({ name: l.name, amount: "" }));
+  const [agreed, setAgreed] = useState(blankLines);
   const lines = agreed.map((l) => ({ name: l.name, supplyAmount: Number(l.amount) }));
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
@@ -164,6 +174,7 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
               value={date}
               onChange={(e) => {
                 setDate(e.target.value);
+                setAgreed(blankLines());
                 setResult(null);
                 setLink("");
                 setReason("");
@@ -187,7 +198,8 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
                   <option
                     key={v.id}
                     value={v.id}
-                    disabled={!!v.contractId || v.siteId !== d.siteId || v.status === "cancelled"}
+                    disabled={!!v.contractId || (!!v.siteId && v.siteId !== d.siteId) ||
+                      v.status === "cancelled"}
                   >
                     {v.no} · {v.total != null ? won(v.total) : "금액 미정"} · {billStatusLabels[v.status]}
                   </option>
@@ -257,7 +269,9 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
       </section>
       {owner && p && !p.stopOn && (
         <section>
-          <button aria-expanded={editingStop} onClick={() => setEditingStop(!editingStop)}>해지·교체 등록</button>
+          <button aria-expanded={editingStop} onClick={() => setEditingStop(!editingStop)}>
+            해지·교체 등록
+          </button>
           {editingStop && (
             <form
               onSubmit={(e) => {

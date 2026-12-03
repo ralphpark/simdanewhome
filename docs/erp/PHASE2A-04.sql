@@ -19,17 +19,19 @@ CREATE TABLE public.erp_subscription_terms (
 );
 CREATE TABLE public.erp_contract_events (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),contract_id uuid NOT NULL REFERENCES public.erp_contracts(id),
- event text NOT NULL,effective_on date NOT NULL,note text NOT NULL,old_end date,new_end date,staff_id uuid REFERENCES public.erp_staff(id),
- task_id uuid UNIQUE REFERENCES public.erp_tasks(id),dm_claimed_at timestamptz,dm_state text CHECK(dm_state IN ('pending','claimed','sent','off','review')),at timestamptz NOT NULL DEFAULT now(),
+ event text NOT NULL CHECK(event IN ('activate','conditions','reassign','renew','renew_backlog','ended','notice7','notice30','review','backlog','sync_failure','bill','replacement','stop','stop_bill')),effective_on date NOT NULL,note text NOT NULL,old_end date,new_end date,staff_id uuid REFERENCES public.erp_staff(id),
+ task_id uuid UNIQUE REFERENCES public.erp_tasks(id),dm_claimed_at timestamptz,dm_attempts integer NOT NULL DEFAULT 0 CHECK(dm_attempts>=0),dm_next_attempt_at timestamptz,dm_state text CHECK(dm_state IN ('pending','claimed','sent','off','review')),at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(contract_id,event,effective_on)
 );
-CREATE INDEX erp_contract_dm_pending ON public.erp_contract_events(at,id) WHERE dm_state='pending';
+CREATE INDEX erp_contract_dm_pending ON public.erp_contract_events(dm_next_attempt_at,at,id) WHERE dm_state='pending';
+ALTER TABLE public.erp_contracts ADD COLUMN sync_failures integer NOT NULL DEFAULT 0 CHECK(sync_failures>=0);
 ALTER TABLE public.erp_contracts ADD CONSTRAINT erp_contract_id_kind UNIQUE(id,service_kind);
 CREATE TABLE public.erp_contract_bills (
  contract_id uuid NOT NULL REFERENCES public.erp_contracts(id),supply_month date NOT NULL CHECK(extract(day from supply_month)=1),
  service_kind text NOT NULL CHECK(service_kind IN ('once','monthly')),bill_id uuid NOT NULL UNIQUE REFERENCES public.erp_bills(id),
  origin text NOT NULL CHECK(origin IN ('automatic','staff','linked')),staff_id uuid REFERENCES public.erp_staff(id),reason text, created_at timestamptz NOT NULL DEFAULT now(),
  FOREIGN KEY(contract_id,service_kind) REFERENCES public.erp_contracts(id,service_kind),
+ CHECK(origin<>'linked' OR (reason IS NOT NULL AND btrim(reason)<>'')),
  PRIMARY KEY(contract_id,supply_month), CHECK((origin='automatic')=(staff_id IS NULL))
 );
 CREATE UNIQUE INDEX erp_contract_once_bill ON public.erp_contract_bills(contract_id) WHERE service_kind='once';
@@ -84,7 +86,7 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.erp_contract_bills FOR EACH
 DO $$ DECLARE t regclass; who text; priv text; BEGIN
  IF NOT EXISTS(SELECT FROM subscription_before WHERE contracts=(SELECT count(*) FROM public.erp_contracts) AND bills=(SELECT count(*) FROM public.erp_bills)
    AND tokens=(SELECT count(*) FROM public.erp_mcp_tokens) AND connections=(SELECT count(*) FROM public.erp_mcp_connections) AND activities=(SELECT count(*) FROM public.erp_activity) AND tasks=(SELECT count(*) FROM public.erp_tasks)) THEN RAISE EXCEPTION '기존 행 수 변경'; END IF;
- FOREACH t IN ARRAY ARRAY['public.erp_subscription_terms'::regclass,'public.erp_contract_events'::regclass,'public.erp_contract_bills'::regclass,'public.erp_activity'::regclass,'public.erp_mcp_connections'::regclass,'public.erp_mcp_tokens'::regclass] LOOP
+ FOREACH t IN ARRAY ARRAY['public.erp_contracts'::regclass,'public.erp_bills'::regclass,'public.erp_subscription_terms'::regclass,'public.erp_contract_events'::regclass,'public.erp_contract_bills'::regclass,'public.erp_activity'::regclass,'public.erp_mcp_connections'::regclass,'public.erp_mcp_tokens'::regclass] LOOP
  IF NOT EXISTS(SELECT FROM pg_class WHERE oid=t AND relrowsecurity AND pg_get_userbyid(relowner)='simda_app') OR EXISTS(SELECT FROM pg_policy WHERE polrelid=t) THEN RAISE EXCEPTION '소유자·RLS 검사 실패 %',t; END IF;
  FOREACH who IN ARRAY ARRAY['anon','authenticated'] LOOP
  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','REFERENCES','TRIGGER','TRUNCATE'] LOOP

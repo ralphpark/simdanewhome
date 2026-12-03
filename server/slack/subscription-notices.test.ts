@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { WebClient } from "@slack/web-api";
 import { subscriptionNotices } from "./subscription-notices";
 const n = {
+  attempt: 2,
   id: randomUUID(),
   staffId: randomUUID(),
   contractId: randomUUID(),
@@ -32,6 +33,7 @@ test("구독 알림은 연결된 담당자 DM에만 한 번 전송하고 접수 
       web,
       async (path, _method, body) => {
         if (path.endsWith("/claim")) return Response.json({ notice: states.length ? null : n });
+        assert.equal((body as { attempt: number }).attempt, n.attempt);
         states.push((body as { state: string }).state);
         return Response.json({ ok: true });
       },

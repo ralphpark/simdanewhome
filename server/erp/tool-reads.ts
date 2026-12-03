@@ -200,7 +200,7 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
-    case "find_subscriptions": return list(await store.subscriptions.toolRows(q.name,offset,limit),subscriptionRow);
+    case "find_subscriptions": return list(await store.subscriptions.toolRows({ id: auth.staffId, role: auth.role },q.name,offset,limit),subscriptionRow);
     case "find_quotes": return list(await store.quotes.toolRows(q.name, offset, limit), quoteReadRow);
     case "find_tasks":
     case "find_opportunities": {

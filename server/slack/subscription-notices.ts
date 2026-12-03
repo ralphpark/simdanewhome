@@ -2,6 +2,7 @@ import type { WebClient } from "@slack/web-api";
 import { checkedJson, createErpRequest, erpUrl } from "./erp-api";
 import { z } from "zod";
 const notice = z.object({
+  attempt: z.number().int().min(1).max(4),
   id: z.string().uuid(),
   staffId: z.string().uuid(),
   contractId: z.string().uuid(),
@@ -33,6 +34,7 @@ export function subscriptionNotices(
               channel: dm,
               client_msg_id: n.id,
               text: n.text + "\n" + erpUrl("/erp/contracts/" + n.contractId).href,
+              mrkdwn: false,
               unfurl_links: false,
               unfurl_media: false,
             };
@@ -41,7 +43,9 @@ export function subscriptionNotices(
           }
         } else state = "off";
       } finally {
-        await checkedJson(await request("crm/subscription-notices/" + n.id + "/result", "POST", { state }));
+        await checkedJson(
+          await request("crm/subscription-notices/" + n.id + "/result", "POST", { state, attempt: n.attempt }),
+        );
       }
     } finally {
       busy = false;

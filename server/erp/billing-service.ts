@@ -173,8 +173,8 @@ export class BillingService {
   async create(staffId: string, input: z.infer<typeof createBillInput>, slack?: {user:string; fingerprint:string}) {
     return this.db.transaction(tx=>this.createDraftIn(tx,staffId,input,slack));
   }
-  async createDraftIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string}) {
-    return {id:(await this.createIn(tx,staffId,input,slack)).id};
+  async createDraftIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string},automaticQuoteNo?:string) {
+    return {id:(await this.createIn(tx,staffId,input,slack,automaticQuoteNo)).id};
   }
   async createAndRequest(staffId:string,input:z.infer<typeof draftPreviewInput>,slack:{user:string;fingerprint:string},duplicateIds:string[],deposit?:DepositSource) {
     return this.db.transaction(async tx=>{
@@ -187,7 +187,7 @@ export class BillingService {
       return {id:bill.id,approvalId:approval.id};
     });
   }
-  private async createIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string;requestApproval?:boolean;deposit?:DepositSource}) {
+  private async createIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string;requestApproval?:boolean;deposit?:DepositSource},automaticQuoteNo?:string) {
       const creationInput=slack?.requestApproval ? {...input,requestApproval:true,...(slack.deposit && {deposit:slack.deposit})} : input;
       await actor(tx, staffId, false, slack?.user);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${staffId + input.requestKey}))`);
@@ -212,7 +212,7 @@ export class BillingService {
         .insert(b)
         .values({ ...data, createdBy: staffId, creationKey: input.requestKey, creationInput })
         .returning({ id: b.id, total:b.totalAmount });
-      await logBill(tx, row.id, staffId, (slack ? "via: slack\n" : "") + "청구 초안 등록", "create");
+      await logBill(tx, row.id, staffId, (automaticQuoteNo ? "정기 자동(" + automaticQuoteNo + ") " : slack ? "via: slack\n" : "") + "청구 초안 등록", "create");
       return {...row,created:true,owner};
   }
   async patch(id: string, staffId: string, input: z.infer<typeof patchBillInput>) {

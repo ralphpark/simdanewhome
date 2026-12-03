@@ -312,7 +312,7 @@ export class CrmService {
           or(isNull(o.id), ne(o.stage, "lost"), isNotNull(t.completedAt)),
           or(isNotNull(o.id), isNotNull(clients.id), isNotNull(sites.id)),
           isNull(o.archivedAt),
-          isNull(clients.archivedAt),
+          or(isNull(clients.archivedAt), eq(contractEvents.event, "sync_failure")),
           isNull(sites.archivedAt),
           f.entity && eq(t.entity, f.entity),
           f.entityId ? eq(t.entityId, f.entityId) : undefined,

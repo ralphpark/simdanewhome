@@ -41,7 +41,7 @@ export function registerTaxInvoiceRoutes(
     if(req.method!=="GET")return res.status(405).end();
     if(!matches(req.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1],env.CRON_SECRET))
       return res.status(401).json({message:"크론 인증이 필요합니다."});
-    try {const result=await syncSubscriptions(); res.status(result.failed?503:200).json(result);}
+    try {const result=await syncSubscriptions(); res.json(result);}
     catch {res.status(503).json({message:"구독 청구 대조를 다시 실행해 주세요."});}
   });
   if (maintainSignatures) {

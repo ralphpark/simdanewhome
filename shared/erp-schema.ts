@@ -532,6 +532,7 @@ export const signContracts = pgTable("erp_contracts", {
   clientId: uuid("client_id").notNull().references(() => erpClients.id), siteId: uuid("site_id"),
   assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
   serviceKind: text("service_kind", {enum: ["monthly","once"]}).notNull(),
+  syncFailures: integer("sync_failures").notNull().default(0),
   createdAt: time("created_at").defaultNow().notNull(), retainThrough: date("retain_through"), archivedAt: time("archived_at"),
 }, t => [
   unique("erp_contract_id_kind").on(t.id,t.serviceKind),
@@ -559,6 +560,7 @@ export const contractEvents = pgTable("erp_contract_events", {
   id: uuid("id").primaryKey().defaultRandom(), contractId: uuid("contract_id").notNull().references(() => signContracts.id),
   event: text("event").notNull(), effectiveOn: date("effective_on").notNull(), note: text("note").notNull(),
   oldEnd: date("old_end"), newEnd: date("new_end"), staffId: uuid("staff_id").references(() => erpStaff.id),
+  dmAttempts: integer("dm_attempts").notNull().default(0), dmNextAttemptAt: time("dm_next_attempt_at"),
   taskId: uuid("task_id").unique().references(() => erpTasks.id), dmClaimedAt:time("dm_claimed_at"), dmState: text("dm_state", {enum:["pending","claimed","sent","off","review"]}),
   at: time("at").notNull().defaultNow(),
 }, t=>[unique().on(t.contractId,t.event,t.effectiveOn)]).enableRLS();

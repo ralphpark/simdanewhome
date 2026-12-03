@@ -176,7 +176,7 @@ async function drawQuotePdf(no: string, revision: number, t: QuoteTerms, seal: B
     );
     text(
       "일부 월   " +
-        { confirm: "금액 별도 확인", full: "월 전액", prorate: "일할 계산" }[st.partialMonthRule],
+        { confirm: "금액 별도 확인", full: "월 전액", prorate: "일할 계산(품목별 공급가 × 공급일수 ÷ 월 일수, 원 단위 반올림)" }[st.partialMonthRule],
     );
   }
   if (st.description) text(st.description);
