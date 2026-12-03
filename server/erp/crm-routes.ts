@@ -82,9 +82,9 @@ export function crmWebRoutes(store: ErpStore) {
   r.post(
     "/opportunities/:id/client",
     handle(async (req, res) => {
-      const { name, expectedVersion } = version.extend({ name: recordNameInput }).parse(req.body);
+      const { name, expectedVersion, createDespiteMatch } = version.extend({ name: recordNameInput, createDespiteMatch: z.boolean().optional() }).parse(req.body);
       res.json(
-        await crm.quickClient(uuid.parse(req.params.id), res.locals.erpStaff.id, expectedVersion, name),
+        await crm.quickClient(uuid.parse(req.params.id), res.locals.erpStaff.id, expectedVersion, name, createDespiteMatch),
       );
     }),
   );

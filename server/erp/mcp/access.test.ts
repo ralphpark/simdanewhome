@@ -266,6 +266,8 @@ test("한도 버킷은 직원 전체 연결을 공유하고, 분 10회·하루 1
   assert.ok(await api.limit("staff", "employee-b"));
   for (let i = 0; i < 10; i++) assert.ok(await api.limit("ip", "unknown"));
   assert.equal(await api.limit("ip", "unknown"), false);
+  for (let i = 0; i < 10; i++) assert.ok(await api.limit("intake", "unknown"));
+  assert.equal(await api.limit("intake", "unknown"), false);
   for (let i = 0; i < 60; i++) assert.ok(await api.limit("protocol", "employee-a"));
   assert.equal(await api.limit("protocol", "employee-a"), false);
   for(let i=0;i<2;i++) assert.ok(await api.limit("preview","employee-a"));

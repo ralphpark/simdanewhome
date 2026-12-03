@@ -202,7 +202,7 @@ export function b2bProposalNotificationTemplate(proposal: B2bProposal): EmailTem
 
 async function sendEmail(template: EmailTemplate): Promise<void> {
   if (!transporter) {
-    console.log("Email skipped (SMTP not configured):", { to: template.to, subject: template.subject });
+    console.info("[접수 메일 건너뜀]", { code: "SMTP_NOT_CONFIGURED" });
     return;
   }
 

@@ -154,17 +154,17 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
       return ["이 스레드의 이전 대화를 조회할 권한이 없습니다."];
     }
     // The reply marker identifies the originating user turn even when its text contains no financial terms.
+    const direct = incoming.target.channel.startsWith("D");
     const hidden = new Set<string>();
     for (const msg of messages) {
       const crmMarker=msg.blocks?.find(b=>b.block_id?.startsWith("crm_reply:"))?.block_id;
       if(crmMarker) hidden.add(crmMarker.slice("crm_reply:".length));
       const marker = financeMarker(msg) || crmMarker;
-      if (!marker && !(msg.text && (financialQuestion(msg.text)||crmQuestion(msg.text)))) continue;
+      if (!marker && !(msg.text && (financialQuestion(msg.text) || (direct && crmQuestion(msg.text))))) continue;
       if (msg.ts) hidden.add(msg.ts);
       if (msg.thread_ts) hidden.add(msg.thread_ts);
       if (marker?.startsWith(financePrefix)) hidden.add(marker.slice(financePrefix.length));
     }
-    const direct = incoming.target.channel.startsWith("D");
     let afterFinance = false;
     const lines = [];
     for (const msg of messages) {
@@ -258,9 +258,9 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
         return;
       }
     }
-    const crm = !financial && (crmQuestion(question) || loadedThread?.some(m=>m.blocks?.some(b=>b.block_id?.startsWith("crm_reply:"))));
+    const crm = isDM && !financial && (crmQuestion(question) || loadedThread?.some(m=>m.blocks?.some(b=>b.block_id?.startsWith("crm_reply:"))));
     if(crm) {
-      if(!isDM || !finance || body.team_id!==finance.team || body.is_ext_shared_channel || !await finance.linked(incoming.user)) {
+      if(!finance || body.team_id!==finance.team || body.is_ext_shared_channel || !await finance.linked(incoming.user)) {
         await web.chat.postMessage({...incoming.target,text:"영업 기회와 할 일은 연결된 직원의 DM에서 이용해 주세요."});return;
       }
       incoming={...incoming,role:"crm"};

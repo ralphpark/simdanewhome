@@ -15,7 +15,7 @@ export const clientWrites = ["create_client", "update_client", "archive_client",
 export const channelWrites = ["update_channel", "note_channel"] as const;
 export const crmWrites = ["create_opportunity","schedule_activity","create_quote_draft"] as const;
 export const isCrmWrite = (name:string):name is typeof crmWrites[number] => name==="create_opportunity" || name==="schedule_activity" || name==="create_quote_draft";
-export const crmQuestion = (text:string) => /CRM|견적|영업\s*기회|기회|할\s*일|상담\s*(등록|문의|일정)/i.test(text);
+export const crmQuestion = (text:string) => /\bCRM\b|영업\s*기회|기회(?:를|의)?\s*(?:등록|조회|목록|생성|만들|찾)|할\s*일(?:을)?\s*(?:예약|목록|등록|조회|추가)|견적(?:서)?(?:를|을)?\s*(?:조회|목록|등록|작성|초안|생성|만들|찾|보여|검색|확인|보내|발송|서명)|상담\s*(?:등록|예약)/i.test(text);
 export const billWrites = ["create_bill_draft","request_bill_approval"] as const;
 export type RecordWrite = typeof clientWrites[number] | typeof channelWrites[number];
 export type WriteTool = "create_bill_from_deposit" | typeof crmWrites[number] | RecordWrite | typeof billWrites[number];

@@ -210,10 +210,12 @@ export class McpAccess {
     }
   }
 
-  async limit(kind: "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
+  async limit(kind: "intake" | "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
     const hash = createHmac("sha256", this.secret).update(kind + "/" + subject).digest();
+    // 공개 폼만 쓰는 기간에도 만료된 IP 카운터를 회수한다.
+    const expire = kind === "intake" ? "WITH expired AS (DELETE FROM erp_mcp_rate_buckets WHERE starts_at<now()-interval '2 days') " : "";
     const { rows } = await db.query(
-      `INSERT INTO erp_mcp_rate_buckets(bucket_hash,window_kind,starts_at,hits)
+      expire + `INSERT INTO erp_mcp_rate_buckets(bucket_hash,window_kind,starts_at,hits)
       SELECT $1::bytea,'minute',date_trunc('minute',now()),1
       UNION ALL SELECT $1::bytea,'day_kst', date_trunc('day',now(),'Asia/Seoul'),1 WHERE $2::boolean
       ON CONFLICT (bucket_hash,window_kind,starts_at) DO UPDATE SET hits=erp_mcp_rate_buckets.hits+1

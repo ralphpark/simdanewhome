@@ -32,6 +32,7 @@ fs.writeFileSync(
   `${out}/config.json`,
   JSON.stringify({
     version: 3,
+    crons: JSON.parse(fs.readFileSync("vercel.json", "utf8")).crons,
     routes: [
       { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
       { src: "^/(api/.*|sitemap\\.xml)$", dest: "/api" },

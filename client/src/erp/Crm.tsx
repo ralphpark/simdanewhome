@@ -1,6 +1,7 @@
 import {OpportunityQuotes} from "./Quotes";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useSearch } from "wouter";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   allowedStages,
   canMoveOpportunity,
@@ -18,7 +19,7 @@ import {
 } from "@shared/erp-options";
 import type { ClientDetail, ErpClient, Opportunity, StaffOption } from "@shared/erp-schema";
 import { Breadcrumbs, Busy, Chatter, Failure } from "./components";
-import { errorText, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
+import { ErpError, errorText, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
 import { ErpLink, go, useDirty } from "./navigation";
 import { ErpKanban } from "./ErpKanban";
 import type { CrmTask } from "@shared/erp-schema";
@@ -52,35 +53,56 @@ function exportLink(kind: string, q: URLSearchParams) {
     <a className="crm-action" href={"/api/erp/" + kind + "/export?" + q.toString()} download>CSV 내보내기</a>
   );
 }
-function MoveForm({ row, stage, done }: { row: OpportunityCard; stage: OpportunityStage; done: () => void }) {
-  const write = useWrite(), reason = stage === "lost" || row.stage === "lost";
+type MoveResult = "cancel" | "saved" | "conflict";
+const conflictNotice = "다른 직원이 기회를 변경했습니다. 최신 단계를 확인하고 다시 선택해 주세요.";
+function useMoveFocus() {
+  const [returnTo, setReturnTo] = useState("");
+  useEffect(() => {
+    if (!returnTo) return;
+    const controls = document.querySelectorAll<HTMLElement>(`[data-move-for="${returnTo}"]`);
+    const button = Array.from(controls).find(el => el.getClientRects().length && !el.matches(":disabled"));
+    (button ?? document.querySelector<HTMLElement>(`[data-card-for="${returnTo}"], .crm-sheet h1, .crm-stage-tabs [aria-pressed=true]`))?.focus();
+    setReturnTo("");
+  }, [returnTo]);
+  return setReturnTo;
+}
+function MoveForm({ row, stage, done }: { row: OpportunityCard; stage: OpportunityStage; done: (result: MoveResult) => void }) {
+  const send = useWorkspaceRequest(), dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const reason = stage === "lost" || row.stage === "lost";
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    el.querySelector<HTMLElement>(reason ? "input" : "button[type=submit]")?.focus();
+    return () => el.close();
+  }, [reason]);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const data = new FormData(e.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      await send("opportunities/" + row.id + "/stage", "POST", {
+        expectedVersion: row.version, stage, ...(reason && { reason: data.get("reason") }),
+      });
+      done("saved");
+    } catch (e) {
+      if (e instanceof ErpError && e.status === 409) done("conflict");
+      else { setBusy(false); setError(errorText(e)); }
+    }
+  }
   return (
-    <form
-      className="crm-panel crm-change"
-      aria-label="단계 변경 확인"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const data = new FormData(e.currentTarget);
-        void write.run(async () => {
-          await write.send("opportunities/" + row.id + "/stage", "POST", {
-            expectedVersion: row.version,
-            stage,
-            ...(reason && { reason: data.get("reason") }),
-          });
-          done();
-        });
-      }}
-    >
-      <strong>{row.title} · {stages[row.stage]} → {stages[stage]}</strong>
-      {reason && (
-        <label>
-          변경 사유<input autoFocus required name="reason" maxLength={500} />
-        </label>
-      )}
-      <button type="submit" disabled={write.busy}>단계 변경</button>
-      <button type="button" onClick={done}>취소</button>
-      {write.notice}
-    </form>
+    <dialog ref={dialog} className="crm-move-dialog" aria-label="단계 변경 확인"
+      onCancel={e => { e.preventDefault(); if (!busy) done("cancel"); }}>
+      <form className="crm-panel crm-change" onSubmit={submit}>
+        <strong>{row.title} · {stages[row.stage]} → {stages[stage]}</strong>
+        {reason && <label>변경 사유<input required name="reason" maxLength={500} /></label>}
+        <button type="submit" disabled={busy}>단계 변경</button>
+        <button type="button" disabled={busy} onClick={() => done("cancel")}>취소</button>
+        {error && <p className="field-error" role="alert">{error}</p>}
+      </form>
+    </dialog>
   );
 }
 type Viewer = { id: string; role: "owner" | "member" };
@@ -90,9 +112,29 @@ export function CrmBoard({ me }: { me: Viewer }) {
     selected = params.get("tab") as OpportunityStage;
   const filter = new URLSearchParams(params);
   filter.delete("tab");
-  const list = useErpQuery<OpportunityCard[]>("opportunities?" + filter.toString()),
+  const listPath = "opportunities?" + filter.toString();
+  const cache = useQueryClient(), refresh = useRefresh();
+  const list = useErpQuery<OpportunityCard[]>(listPath),
     staff = useErpQuery<StaffOption[]>("staff/options");
   const [move, setMove] = useState<{ row: OpportunityCard; stage: OpportunityStage }>();
+  const [refreshing, setRefreshing] = useState(false), [notice, setNotice] = useState("");
+  const focusMove = useMoveFocus();
+  async function finishMove(result: MoveResult) {
+    if (!move) return;
+    const id = move.row.id, locationBeforeRefresh = window.location.href;
+    setMove(undefined);
+    if (result === "conflict") setNotice(conflictNotice);
+    if (result !== "cancel") {
+      setRefreshing(true);
+      try {
+        await refresh();
+        const latest = cache.getQueryState<OpportunityCard[]>([listPath]);
+        const row = latest?.data?.find(item => item.id === id);
+        if (row && latest?.status === "success" && locationBeforeRefresh === window.location.href) change("tab", row.stage);
+      } finally { setRefreshing(false); }
+    }
+    focusMove(id);
+  }
   function change(key: string, value: string) {
     if (value) params.set(key, value);
     else params.delete(key);
@@ -137,7 +179,8 @@ export function CrmBoard({ me }: { me: Viewer }) {
           보관함
         </label>
       </div>
-      {move && <MoveForm key={move.row.id + move.stage} {...move} done={() => setMove(undefined)} />}
+      {notice && <p className="field-error" role="alert">{notice}</p>}
+      {move && <MoveForm {...move} done={finishMove} />}
       <ErpKanban
         stages={opportunityStages}
         labels={stages}
@@ -145,14 +188,14 @@ export function CrmBoard({ me }: { me: Viewer }) {
         loading={list.isPending}
         error={list.error}
         retry={list.refetch}
-        busy={!!move}
+        busy={!!move || refreshing}
         selected={opportunityStages.includes(selected) ? selected : "inquiry"}
         select={(s) => change("tab", s)}
         moves={(r) =>
           params.get("archived") === "true" || !canMoveOpportunity(r.assignedTo, me)
             ? []
             : allowedStages(r.stage)}
-        onMove={(row, stage) => setMove({ row, stage })}
+        onMove={(row, stage) => { setNotice(""); setMove({ row, stage }); }}
         render={(r) => (
           <>
             <ErpLink className="crm-card-title" href={crm + "/" + r.id + suffix}>{r.title}</ErpLink>
@@ -393,11 +436,18 @@ export function CrmTasks({ staffId }: { staffId: string }) {
 }
 export function CrmRecord({ id, me }: { id: string; me: Viewer }) {
   const create = id === "new", q = useErpQuery<Detail>("opportunities/" + id, !create);
+  const [notice, setNotice] = useState(""), focusMove = useMoveFocus(), refresh = useRefresh();
   if (!create && q.isPending) return <Busy />;
   if (!create && q.isError) return <Failure error={q.error} retry={q.refetch} />;
-  return <OpportunityForm key={id + ":" + (q.data?.version ?? "")} row={q.data} me={me} />;
+  return <>{notice && <p role="alert" className="field-error">{notice}</p>}
+    <OpportunityForm key={id + ":" + (q.data?.version ?? "")} row={q.data} me={me}
+      onMoveEnd={async result => {
+        setNotice(result === "conflict" ? conflictNotice : "");
+        if (result !== "cancel") await refresh();
+        focusMove(id);
+      }} /></>;
 }
-function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
+function OpportunityForm({ row, me, onMoveEnd }: { row?: Detail; me: Viewer; onMoveEnd: (result: MoveResult) => Promise<void> }) {
   const staffId = me.id;
   const w = useWrite(),
     search = useSearch(),
@@ -417,7 +467,16 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
       "tasks?status=all&entity=opportunity&entityId=" + row?.id,
       !!row && !row.archivedAt,
     );
-  const [move, setMove] = useState<OpportunityStage>();
+  const [move, setMove] = useState<OpportunityStage>(), [refreshing, setRefreshing] = useState(false);
+  const canManage = !row || canMoveOpportunity(row.assignedTo, me);
+  function linkClient(createDespiteMatch = false) {
+    if (!row) return;
+    void w.run(async () => {
+      const result = await w.send<{ candidates: typeof candidates }>("opportunities/" + row.id + "/client",
+        "POST", { name: newClient, expectedVersion: row.version, createDespiteMatch });
+      setCandidates(result.candidates);
+    });
+  }
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget), value = formString(data, "expectedWon");
@@ -430,7 +489,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
           ...(!row?.sourceId && { source: data.get("source") }),
           clientId: clientId || null,
           siteId: siteId || null,
-          assignedTo: data.get("assignedTo"),
+          ...(canManage && {assignedTo: data.get("assignedTo")}),
           expectedWon: value === "" ? null : Number(value),
           contactName: formString(data, "contactName") || null,
           contactPhone: formString(data, "contactPhone") || null,
@@ -450,12 +509,12 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
       <div className="erp-record-layout">
         <article className="erp-record-sheet crm-sheet">
           <header className="crm-head">
-            <h1>{row?.title ?? "기회 만들기"}</h1>
+            <h1 tabIndex={-1}>{row?.title ?? "기회 만들기"}</h1>
             {row && !edit && (
               <nav>
                 {!row.archivedAt && <button onClick={() => setEdit(true)}>편집</button>}
                 <button
-                  disabled={w.busy}
+                  disabled={w.busy || !canManage}
                   onClick={() =>
                     void w.run(async () => {
                       await w.send(
@@ -488,7 +547,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
                 )}
                 {field(
                   "담당",
-                  <select name="assignedTo" defaultValue={row?.assignedTo ?? staffId} required>
+                  <select name="assignedTo" disabled={!canManage} defaultValue={row?.assignedTo ?? staffId} required>
                     {(staff.data ?? [{ id: row?.assignedTo ?? staffId, name: row?.staffName ?? "내 담당" }])
                       .map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>,
@@ -580,6 +639,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
                       {canMoveOpportunity(row.assignedTo, me) && allowedStages(row.stage).map((s) => (
                         <button
                           key={s}
+                          data-move-for={row.id} disabled={refreshing}
                           onClick={() => setMove(s)}
                         >
                           {stages[s]}로 이동
@@ -590,21 +650,18 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
                       <MoveForm
                         row={{ ...row, nextTask: null }}
                         stage={move}
-                        done={() => setMove(undefined)}
+                        done={async result => {
+                          setMove(undefined);
+                          setRefreshing(result !== "cancel");
+                          try { await onMoveEnd(result); } finally { setRefreshing(false); }
+                        }}
                       />
                     )}
                     <form
                       className="crm-form"
                       onSubmit={(e) => {
                         e.preventDefault();
-                        void w.run(async () => {
-                          const result = await w.send<{ candidates: typeof candidates }>(
-                            "opportunities/" + row.id + "/client",
-                            "POST",
-                            { name: newClient, expectedVersion: row.version },
-                          );
-                          setCandidates(result.candidates);
-                        });
+                        linkClient();
                       }}
                     >
                       <label>
@@ -622,6 +679,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
                     {!!candidates.length && (
                       <div className="crm-panel">
                         <p>같은 이름의 거래처를 선택하세요.</p>
+                        <button disabled={w.busy} onClick={() => linkClient(true)}>그래도 새로 만들기</button>
                         {candidates.map((c) => (
                           <button
                             key={c.id}
@@ -640,7 +698,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
                       </div>
                     )}
                     <h2>할 일</h2>
-                    <TaskComposer subject={{ entity: "opportunity", entityId: row.id }} staffId={staffId} />
+                    {row.stage !== "lost" && <TaskComposer subject={{ entity: "opportunity", entityId: row.id }} staffId={staffId} />}
                     {tasks.data
                       ? <TaskList rows={tasks.data} />
                       : tasks.error
@@ -651,7 +709,7 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
               </>
             )}
         </article>
-        {row && <Chatter archived={!!row.archivedAt} entity="opportunity" id={row.id} staff={staff.data} />}
+        {row && <Chatter archived={!!row.archivedAt} canSchedule={row.stage !== "lost"} entity="opportunity" id={row.id} staff={staff.data} />}
       </div>
     </main>
   );

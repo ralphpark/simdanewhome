@@ -434,7 +434,13 @@ export class DrizzleErpStore implements ErpStore {
       const staffId = await requireRecordActor(tx, actor);
       if (entity === "staff") await ownerLock(tx, staffId);
       const table = entityTables[entity];
-      requireRow((await tx.select({ id: table.id }).from(table).where(eq(table.id, id)).for("key share"))[0]);
+      if (entity === "opportunity") {
+        const opportunity = requireRow((await tx.select({ archivedAt: erpOpportunities.archivedAt }).from(erpOpportunities)
+          .where(eq(erpOpportunities.id, id)).for("share"))[0]);
+        if (opportunity.archivedAt) throw new ErpStoreError(409, "보관된 기회에는 메모를 남길 수 없습니다.");
+      } else {
+        requireRow((await tx.select({ id: table.id }).from(table).where(eq(table.id, id)).for("key share"))[0]);
+      }
       await audit(tx, entity, id, "note", actor, { note });
     });
   }

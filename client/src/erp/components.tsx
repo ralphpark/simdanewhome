@@ -53,7 +53,7 @@ export function SmartButton({ title, value, icon, href, onClick, disabled = fals
   return href ? <ErpLink className="erp-smart" href={href}>{contents}</ErpLink>
     : <button className="erp-smart" type="button" title={disabled ? title + " 준비 중" : undefined} disabled={disabled} onClick={onClick}>{contents}</button>;
 }
-export function Chatter({ entity, id, staff = [], archived = false }: { archived?: boolean; entity: ActivityEntry["entity"]; id: string; staff?: StaffOption[] }) {
+export function Chatter({ entity, id, staff = [], archived = false, canSchedule = true }: { archived?: boolean; canSchedule?: boolean; entity: ActivityEntry["entity"]; id: string; staff?: StaffOption[] }) {
   const request = useWorkspaceRequest();
   const history = useErpQuery<ActivityEntry[]>(`activity?entity=${entity}&id=${id}`);
   const [note, setNote] = useState("");
@@ -61,6 +61,7 @@ export function Chatter({ entity, id, staff = [], archived = false }: { archived
   const [posting, setPosting] = useState(false);
   const refresh = useRefresh();
   useDirty(Boolean(note));
+  const noteLocked = archived && entity === "opportunity";
   const noteInput = useRef<HTMLTextAreaElement>(null);
   const dates = new Map<string, ActivityEntry[]>();
   for (const entry of [...(history.data ?? [])].sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))) {
@@ -72,30 +73,33 @@ export function Chatter({ entity, id, staff = [], archived = false }: { archived
   function activityValue(key: string, v: unknown) {
     if (entity === "bill" && key === "status" && typeof v === "string" && Object.hasOwn(billStatusLabels,v)) return billStatusLabels[v as BillStatus];
     if (entity === "bill" && ["supplyAmount","taxAmount","totalAmount"].includes(key) && typeof v === "number") return v.toLocaleString("ko-KR")+"원";
-    if (key === "ownerStaffId" && v) return staff.find(person => person.id === v)?.name ?? "직원";
+    if ((key === "ownerStaffId" || key === "assignedTo") && v) return staff.find(person => person.id === v)?.name ?? "직원";
     return formatValue(key, v);
   }
   return <aside className="erp-chatter" aria-label="활동 기록">
     <header className="erp-chatter-header">
       <h2>활동 기록</h2>
       <div className="erp-chatter-tools">
-        <button type="button" onClick={() => noteInput.current?.focus()}>메모 남기기</button>
-        {(entity==="client" || entity==="site") && !archived ? <ErpLink href={`/erp/crm/tasks?entity=${entity}&entityId=${id}`}>할 일 예약</ErpLink> : entity==="opportunity" && !archived ? <button type="button" onClick={()=>document.querySelector<HTMLInputElement>("#crm-task-form input")?.focus()}>할 일 예약</button> : <button type="button" disabled>활동 예약 <small>준비 중</small></button>}
+        <button type="button" disabled={noteLocked} onClick={() => noteInput.current?.focus()}>메모 남기기</button>
+        {(entity==="client" || entity==="site") && !archived ? <ErpLink href={`/erp/crm/tasks?entity=${entity}&entityId=${id}`}>할 일 예약</ErpLink> : entity==="opportunity" && canSchedule && !archived ? <button type="button" onClick={()=>document.querySelector<HTMLInputElement>("#crm-task-form input")?.focus()}>할 일 예약</button> : <button type="button" disabled>활동 예약 <small>준비 중</small></button>}
         <button type="button" disabled>파일 첨부 <small>준비 중</small></button>
       </div>
     </header>
     <form onSubmit={async event => {
       event.preventDefault();
-      if (posting || !note.trim()) return;
+      if (noteLocked || posting || !note.trim()) return;
       setPosting(true); setFailure(undefined);
       try { await request("activity/note", "POST", { entity, id, note: note.trim() }); setNote(""); await refresh(); }
-      catch (error) { setFailure(error instanceof ErpError ? error.fields.note || error.message : errorText(error)); }
+      catch (error) {
+        setFailure(error instanceof ErpError ? error.fields.note || error.message : errorText(error));
+        if (entity === "opportunity" && error instanceof ErpError && error.status === 409) await refresh();
+      }
       finally { setPosting(false); }
     }}>
       <label className="sr-only" htmlFor="erp-note">업무 메모</label>
-      <Textarea ref={noteInput} rows={3} id="erp-note" value={note} disabled={posting} onChange={e => setNote(e.target.value)}
-        aria-invalid={Boolean(failure)} aria-describedby={failure ? "note-error" : undefined} placeholder="이 항목에 메모 남기기" />
-      <button className="erp-note-send" type="submit" disabled={posting || !note.trim()} aria-label={posting ? "메모 전송 중" : "메모 보내기"}>
+      <Textarea ref={noteInput} rows={3} id="erp-note" value={note} disabled={posting || noteLocked} onChange={e => setNote(e.target.value)}
+        aria-invalid={Boolean(failure)} aria-describedby={failure ? "note-error" : undefined} placeholder={noteLocked ? "보관된 기회입니다" : "이 항목에 메모 남기기"} />
+      <button className="erp-note-send" type="submit" disabled={noteLocked || posting || !note.trim()} aria-label={posting ? "메모 전송 중" : "메모 보내기"}>
         <ArrowUp size={18} aria-hidden="true" />
       </button>
       {failure && <p className="field-error" role="alert" id="note-error">{failure}</p>}

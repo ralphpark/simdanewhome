@@ -51,6 +51,7 @@ export function ErpKanban<S extends string, R extends { id: string; stage: S }>(
               onDrop={(e) => {
                 e.preventDefault();
                 if (drop && dragged && e.dataTransfer.getData("text/plain") === dragged.id) {
+                  setMenu("");
                   p.onMove(dragged, stage);
                 }
                 setDrag("");
@@ -63,6 +64,7 @@ export function ErpKanban<S extends string, R extends { id: string; stage: S }>(
                 <article
                   key={row.id}
                   className="crm-card"
+                  data-card-for={row.id} tabIndex={-1}
                   draggable={!p.busy && !!p.moves(row).length}
                   onDragStart={(e) => {
                     e.dataTransfer.setData("text/plain", row.id);
@@ -77,6 +79,7 @@ export function ErpKanban<S extends string, R extends { id: string; stage: S }>(
                       <button
                         type="button"
                         disabled={p.busy}
+                        data-move-for={row.id}
                         aria-expanded={menu === row.id}
                         aria-controls={prefix + row.id}
                         onClick={() => setMenu(menu === row.id ? "" : row.id)}

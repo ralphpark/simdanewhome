@@ -3,6 +3,7 @@
   "framework": null,
   "buildCommand": "node script/vercel-build.mjs",
   "crons": [
-    { "path": "/api/erp/tax-invoices/sync", "schedule": "0 0 * * *" }
+    { "path": "/api/erp/tax-invoices/sync", "schedule": "0 0 * * *" },
+    { "path": "/api/erp/crm/reconcile", "schedule": "15 0 * * *" }
   ]
 }

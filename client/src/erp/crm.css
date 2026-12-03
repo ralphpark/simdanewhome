@@ -185,3 +185,14 @@
     min-width: 0;
   }
 }
+
+.crm-move-dialog {
+  margin: auto;
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  border: 0;
+  border-radius: 12px;
+  padding: 0;
+}
+.crm-move-dialog::backdrop { background: rgb(18 33 28 / 45%); }
+.crm-move-dialog strong { width: 100%; overflow-wrap: anywhere; }

@@ -9,7 +9,9 @@ export function isAvailableDate(date: Date) {
   day.setHours(0, 0, 0, 0);
   return day > today && day.getDay() !== 0 && day.getDay() !== 6;
 }
+const companyWebsite = z.string().optional().transform(value => value?.trim() || undefined);
 export const bookingSchema = insertBookingSchema.extend({
+  companyWebsite,
   name: z.string().trim().min(2, "이름을 두 글자 이상 입력해 주세요."),
   phone: phoneSchema,
   email: z.string().trim().email("이메일 주소를 확인해 주세요. 예: name@example.com"),
@@ -19,6 +21,7 @@ export const bookingSchema = insertBookingSchema.extend({
   message: z.string().trim().max(5000, "메시지는 5,000자 이내로 작성해 주세요."),
 });
 export const proposalSchema = insertB2bProposalSchema.extend({
+  companyWebsite,
   companyName: z.string().trim().min(2, "회사명을 두 글자 이상 입력해 주세요."),
   contactName: z.string().trim().min(2, "담당자 이름을 두 글자 이상 입력해 주세요."),
   phone: phoneSchema,

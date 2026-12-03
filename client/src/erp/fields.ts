@@ -76,7 +76,7 @@ export function fieldLabel(entity: string, key: string) {
   const kind = Object.entries(entities).find(([, value]) => value === entity)?.[0] as Kind | undefined;
   return (kind && groups[kind].flatMap(group => group.fields).find(field => field.key === key)?.label) || fieldNames[key] || key;
 }
-Object.assign(fieldNames, { role: "권한", active: "계정 상태", login: "아이디", slackUserId: "슬랙 사용자 ID", archivedAt: "보관일", clientId: "거래처",
+Object.assign(fieldNames, { assignedTo: "담당자", role: "권한", active: "계정 상태", login: "아이디", slackUserId: "슬랙 사용자 ID", archivedAt: "보관일", clientId: "거래처",
   approvalId: "결재 번호", supplyAmount: "공급가액", taxAmount: "세액", totalAmount: "합계" });
 
 export function formatValue(key: string, value: unknown) {

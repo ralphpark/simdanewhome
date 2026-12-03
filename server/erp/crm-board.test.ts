@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const chrome = [
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/google-chrome",
+].find(existsSync);
+test("360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·보관 메모 입력을 확인한다", {
+  skip: chrome ? false : "Chromium 미설치",
+  timeout: 30000,
+}, async (t) => {
+  const assets = await build({
+    entryPoints: ["server/erp/test-helpers/crm-board-browser.tsx"],
+    bundle: true,
+    write: false,
+    outdir: "test",
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  const app = createServer((req, res) => {
+    if (req.url === "/") {
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      return res.end(
+        '<script>onmessage=e=>{if(e.origin===location.origin)document.querySelector("output").textContent=e.data}</script><output>대기</output><iframe width="360" height="740" src="/erp/crm"></iframe>',
+      );
+    }
+    const asset = assets.outputFiles.find((f) => req.url === "/" + f.path.split("/").at(-1));
+    if (asset) {
+      res.setHeader("Content-Type", asset.path.endsWith(".css") ? "text/css" : "text/javascript");
+      return res.end(asset.contents);
+    }
+    res.setHeader("Content-Type", "text/html;charset=utf-8");
+    res.end(
+      '<link rel="stylesheet" href="/crm-board-browser.css"><div id="root"></div><script src="/crm-board-browser.js"></script>',
+    );
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => app.close());
+  const addr = app.address();
+  assert.ok(addr && typeof addr !== "string");
+  const dir = await mkdtemp(join(tmpdir(), "simda-crm-focus-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  const { stdout } = await promisify(execFile)(chrome!, [
+    "--headless",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--no-sandbox",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--user-data-dir=" + dir,
+    "--dump-dom",
+    "--virtual-time-budget=15000",
+    "http://127.0.0.1:" + addr.port + "/",
+  ], { timeout: 25000, maxBuffer: 2 * 1024 * 1024 });
+  assert.match(stdout, /<output>통과<\/output>/);
+});

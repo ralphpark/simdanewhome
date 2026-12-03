@@ -6,11 +6,12 @@ export const apiLogger = (log: (line: string) => void): RequestHandler => (req, 
   if (isErpPath(req.path) || isMcpPath(req.path)) return next();
   const start = Date.now();
   const path = req.path;
+  const intake = /^\/api\/(bookings|b2b-proposals)(?:\/|$)/i.test(path);
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
   const originalResJson = res.json;
   res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
+    if (!intake) capturedJsonResponse = bodyJson;
     return originalResJson.apply(res, [bodyJson, ...args]);
   };
 

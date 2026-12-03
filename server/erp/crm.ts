@@ -1,3 +1,4 @@
+import { intakeError } from "./intake-log";
 import { createHash } from "node:crypto";
 import {
   and,
@@ -10,6 +11,7 @@ import {
   isNotNull,
   isNull,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -64,13 +66,15 @@ async function log(
   staffId: string | null,
   action: "create" | "update" | "archive" | "restore" | "read" | "import",
   note?: string,
+  changes?: typeof erpActivity.$inferInsert.changes,
 ) {
-  await tx.insert(erpActivity).values({ entity, entityId, staffId, action, note });
+  await tx.insert(erpActivity).values({ entity, entityId, staffId, action, note, changes });
 }
 async function target(tx: BillingTx, entity: NewTask["entity"], id: string) {
   const table = targets[entity];
   const [row] = await tx.select().from(table).where(eq(table.id, id)).for("share");
   if (!row || row.archivedAt) throw conflict("대상이 보관되었거나 존재하지 않습니다.");
+  if ("stage" in row && row.stage === "lost") throw conflict("실패한 기회는 재개한 뒤 할 일을 예약해 주세요.");
   return "version" in row ? row.version : undefined;
 }
 async function current(tx: BillingTx, id: string, version: number, archived = false) {
@@ -118,13 +122,18 @@ export function csvCell(value: string | number | null) {
   return '"' + s.replace(/"/g, '""').replace(/\r\n?|\n/g, "\r\n") + '"';
 }
 export const csvLine = (cells: (string | number | null)[]) => cells.map(csvCell).join(",") + "\r\n";
+// 개별 DB 잠금 하나가 두 접수 종류의 대조 시간을 소진하지 않도록 한다.
+async function limitIntakeQuery(tx: BillingTx, deadline: number) {
+  const remaining = Math.max(1, Math.min(2000, deadline - Date.now()));
+  await tx.execute(sql`SELECT set_config('statement_timeout', ${remaining + "ms"}, true)`);
+}
 export class CrmService {
   constructor(private db: BillingDb) {}
   async cards(f: Filter = {}, offset = 0, limit?: number) {
     const nextTask = sql<
       OpportunityCard["nextTask"]
     >`(select jsonb_build_object('body',${t.body},'dueOn',${t.dueOn})
-      from ${t} where ${t.entity}='opportunity' and ${t.entityId}=${o.id} and ${t.completedAt} is null and ${t.archivedAt} is null
+      from ${t} where ${o.stage}<>'lost' and ${t.entity}='opportunity' and ${t.entityId}=${o.id} and ${t.completedAt} is null and ${t.archivedAt} is null
       order by ${t.dueOn},${t.id} limit 1)`;
     const query = this.db.select({
       id: o.id,
@@ -185,17 +194,25 @@ export class CrmService {
   }
   update(id: string, staffId: string, input: z.infer<typeof editOpportunity>) {
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
+      const member = await actor(tx, staffId);
       const old = await current(tx, id, input.expectedVersion);
       const { expectedVersion, ...data } = input;
       if (!Object.keys(data).length) throw new ErpStoreError(400, "변경할 값을 입력해 주세요.");
       if (data.source && old.sourceId) throw conflict("홈페이지 접수의 출처는 고정됩니다.");
+      const assignedTo = data.assignedTo;
+      const reassigned = assignedTo !== undefined && assignedTo !== old.assignedTo;
+      if (reassigned) {
+        if (!canMoveOpportunity(old.assignedTo, member)) {
+          throw new ErpStoreError(403, "기회 담당자 또는 대표만 담당자를 변경할 수 있습니다.");
+        }
+        await actor(tx, assignedTo);
+      }
       const clientId = data.clientId === undefined ? old.clientId : data.clientId,
         siteId = data.siteId === undefined ? old.siteId : data.siteId;
       validParties(clientId, siteId, await lockParties(tx, [clientId], [siteId]));
-      if (data.assignedTo) await actor(tx, data.assignedTo);
       await tx.update(o).set({ ...data, updatedAt: iso(), version: expectedVersion + 1 }).where(eq(o.id, id));
-      await log(tx, "opportunity", id, staffId, "update", "기회 정보 수정");
+      await log(tx, "opportunity", id, staffId, "update", "기회 정보 수정",
+        reassigned ? { assignedTo: [old.assignedTo, data.assignedTo] } : undefined);
       return { id };
     });
   }
@@ -210,9 +227,16 @@ export class CrmService {
       if ((input.stage === "lost" || row.stage === "lost") && !input.reason) {
         throw new ErpStoreError(400, "실패 또는 재개 사유를 입력해 주세요.");
       }
+      const reason = input.reason ? safeNote.parse(cleanErpText(input.reason, true)) : undefined;
+      // 구버전에서 실패 처리한 기회도 재개할 때 이전 할 일이 되살아나지 않게 한다.
+      const closed = input.stage === "lost" || row.stage === "lost"
+        ? await tx.update(t).set({ archivedAt: iso(), updatedAt: iso(), version: sql`version + 1` })
+          .where(and(eq(t.entity, "opportunity"), eq(t.entityId, id), isNull(t.completedAt), isNull(t.archivedAt)))
+          .returning({ id: t.id })
+        : [];
       await tx.update(o).set({
         stage: input.stage,
-        lostReason: input.stage === "lost" ? input.reason : null,
+        lostReason: input.stage === "lost" ? reason : null,
         version: row.version + 1,
         updatedAt: iso(),
       }).where(eq(o.id, id));
@@ -223,22 +247,24 @@ export class CrmService {
         staffId,
         "update",
         opportunityStageLabels[row.stage] + " → " + opportunityStageLabels[input.stage] +
-          (input.reason ? " · " + publicText(input.reason) : ""),
+          (reason ? " · " + reason : "") +
+          (input.stage === "lost" || closed.length ? " · 열린 할 일 " + closed.length + "건 보관" : ""),
       );
       return { id };
     });
   }
   archive(id: string, staffId: string, version: number, archive: boolean) {
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
-      await current(tx, id, version, !archive);
+      const member = await actor(tx, staffId);
+      const row = await current(tx, id, version, !archive);
+      if (!canMoveOpportunity(row.assignedTo, member)) throw new ErpStoreError(403, "기회 담당자 또는 대표만 보관하거나 복원할 수 있습니다.");
       await tx.update(o).set({ archivedAt: archive ? iso() : null, updatedAt: iso(), version: version + 1 })
         .where(eq(o.id, id));
       await log(tx, "opportunity", id, staffId, archive ? "archive" : "restore");
       return { id };
     });
   }
-  quickClient(id: string, staffId: string, version: number, name: string) {
+  quickClient(id: string, staffId: string, version: number, name: string, createDespiteMatch = false) {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
       await current(tx, id, version);
@@ -246,7 +272,7 @@ export class CrmService {
       const candidates = await tx.select({ id: clients.id, name: clients.name }).from(clients).where(
         and(eq(clients.name, name), isNull(clients.archivedAt)),
       ).orderBy(clients.id);
-      if (candidates.length) return { candidates };
+      if (candidates.length && !createDespiteMatch) return { candidates };
       const [row] = await tx.insert(clients).values({ name: recordNameInput.parse(name) }).returning({
         id: clients.id,
       });
@@ -277,6 +303,7 @@ export class CrmService {
       .where(
         and(
           isNull(t.archivedAt),
+          or(isNull(o.id), ne(o.stage, "lost"), isNotNull(t.completedAt)),
           or(isNotNull(o.id), isNotNull(clients.id), isNotNull(sites.id)),
           isNull(o.archivedAt),
           isNull(clients.archivedAt),
@@ -319,10 +346,13 @@ export class CrmService {
   ) {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
+      const [subject] = await tx.select({ entity: t.entity, entityId: t.entityId }).from(t).where(eq(t.id, id));
+      if (!subject) throw missing();
+      // 단계 변경과 동일하게 대상 → 할 일 순서로 잠근다.
+      await target(tx, subject.entity, subject.entityId);
       const [row] = await tx.select().from(t).where(eq(t.id, id)).for("update");
       if (!row) throw missing();
       if (row.completedAt || row.archivedAt || row.version !== input.expectedVersion) throw conflict();
-      await target(tx, row.entity, row.entityId);
       const patch = { updatedAt: iso(), version: row.version + 1 };
       if (complete) {
         await tx.update(t).set({ ...patch, completedBy: staffId, completedAt: iso() }).where(eq(t.id, id));
@@ -382,8 +412,9 @@ export class CrmService {
       })),
     };
   }
-  async intake(source: Source, id: string) {
+  async intake(source: Source, id: string, deadline?: number) {
     return this.db.transaction(async (tx) => {
+      if (deadline !== undefined) await limitIntakeQuery(tx, deadline);
       const [settings] = await tx.select().from(erpCrmIntake).where(eq(erpCrmIntake.id, 1));
       if (!settings) return;
       const table = source === "booking" ? bookings : b2bProposals;
@@ -422,17 +453,45 @@ export class CrmService {
       if (saved) await log(tx, "opportunity", saved.id, null, "import", opportunitySourceLabels[source]);
     });
   }
-  async reconcile() {
-    const [settings] = await this.db.select().from(erpCrmIntake).where(eq(erpCrmIntake.id, 1));
-    if (!settings) return;
-    for (const source of ["booking", "b2b"] as const) {
-      const table = source === "booking" ? bookings : b2bProposals;
-      const rows = await this.db.select({ id: table.id }).from(table)
-        .leftJoin(o, and(eq(o.source, source), eq(o.sourceId, table.id)))
-        .where(and(gte(table.createdAt, new Date(settings.activeFrom)), isNull(o.id)))
-        .orderBy(table.createdAt, table.id).limit(200);
-      for (const row of rows) await this.intake(source, row.id);
+  async reconcile(deadline = Date.now() + 20_000) {
+    const report = { attempted: 0, failed: 0, failedSources: 0, timedOut: false };
+    const sources = ["booking", "b2b"] as const;
+    const batches = await Promise.all(sources.map(async (source) => {
+      if (Date.now() >= deadline) return [];
+      try {
+        return await this.db.transaction(async (tx) => {
+          await limitIntakeQuery(tx, deadline);
+          const [settings] = await tx.select().from(erpCrmIntake).where(eq(erpCrmIntake.id, 1));
+          if (!settings) return [];
+          const table = source === "booking" ? bookings : b2bProposals;
+          return tx.select({ id: table.id }).from(table)
+            .leftJoin(o, and(eq(o.source, source), eq(o.sourceId, table.id)))
+            .where(and(gte(table.createdAt, new Date(settings.activeFrom)), isNull(o.id)))
+            .orderBy(table.createdAt, table.id).limit(200);
+        });
+      } catch (error) {
+        report.failedSources++;
+        console.warn("[CRM 접수 목록]", source, intakeError(error));
+        return [];
+      }
+    }));
+    // 긴 예약 목록이나 한 건의 실패 때문에 B2B 접수가 밀리지 않게 번갈아 처리한다.
+    for (let i = 0; i < Math.max(...batches.map(batch => batch.length)); i++) {
+      for (let j = 0; j < sources.length; j++) {
+        const source = sources[j];
+        if (Date.now() >= deadline) return { ...report, timedOut: true };
+        const row = batches[j][i];
+        if (!row) continue;
+        report.attempted++;
+        try {
+          await this.intake(source, row.id, deadline);
+        } catch (error) {
+          report.failed++;
+          console.warn("[CRM 접수 대조]", source, intakeError(error));
+        }
+      }
     }
+    return { ...report, timedOut: Date.now() >= deadline };
   }
   async export(
     staffId: string,
@@ -498,8 +557,8 @@ export async function acknowledgeIntake<T extends { id: string }>(
 ) {
   // 원접수는 이미 저장됐다. 응답 뒤 중단되더라도 09시 대조가 같은 원본 ID로 복구한다.
   if (intake) {
-    void Promise.resolve().then(() => intake(source, saved.id)).catch(() =>
-      console.warn("[접수]", source, "CRM 대조 대기")
+    void Promise.resolve().then(() => intake(source, saved.id)).catch((error) =>
+      console.warn("[접수]", source, "CRM 대조 대기", intakeError(error))
     );
   }
   const results = await Promise.allSettled(
@@ -507,7 +566,7 @@ export async function acknowledgeIntake<T extends { id: string }>(
   );
   results.forEach((result, i) => {
     if (result.status === "rejected") {
-      console.warn("[접수]", source, ["담당자 알림 메일 실패", "고객 확인 메일 실패"][i]);
+      console.warn("[접수]", source, ["담당자 알림 메일 실패", "고객 확인 메일 실패"][i], intakeError(result.reason));
     }
   });
   return saved;

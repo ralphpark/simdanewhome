@@ -365,3 +365,29 @@ test("공개 세금계산서 채널에서도 연결되지 않은 ERP 직원에�
   assert.equal(await reply, "청구 기능은 ERP 직원과 연결된 슬랙 계정으로, DM·비공개 업무 채널·세금계산서 채널에서 쓸 수 있습니다.");
   assert.deepEqual(paths, ["/api/erp/bot/staff/by-slack/" + user]);
 });
+
+test("채널의 업무 정리와 일반 기회 질문은 기존 역할과 대화 이력을 유지한다", async () => {
+  const f = fixture(async (history, question, role) => {
+    assert.equal(role, "payments");
+    assert.ok(history.includes("대표: 오늘 할 일 정리해줘"));
+    assert.ok(history.includes("대표: 영업 기회 조회 회의에서 정리하자"));
+    return question;
+  },channelRoles);
+  const messages=[{user:"U1",ts:"6",text:"오늘 할 일 정리해줘"},{user:"U1",ts:"5",text:"영업 기회 조회 회의에서 정리하자"}];
+  f.web.conversations.history=async()=>({ok:true,messages});
+  for (const text of ["오늘 할 일 정리해줘","기회가 되면 화분을 옮겨줘","영업 기회 조회해줘"]) {
+    const i=f.edits.length;
+    await f.send({...mention,type:"message",channel_type:"channel",text:"<@SELF> "+text,ts:String(9+i)},String(i));
+  }
+  assert.deepEqual(f.edits.map(e=>e.text),["대표: 오늘 할 일 정리해줘","대표: 기회가 되면 화분을 옮겨줘","대표: 영업 기회 조회해줘"]);
+  assert.ok(f.posts.every(p=>!p.text?.includes("직원의 DM")));
+});
+
+test("DM에서만 명시적인 CRM 요청을 직원 연결 확인으로 보낸다", async () => {
+  const {crmQuestion}=await import("./roles");
+  for(const text of ["영업 기회","CRM 목록","기회 등록","할 일 예약","할 일 목록","견적 초안 작성"]) assert.ok(crmQuestion(text),text);
+  for(const text of ["오늘 할 일 정리해줘","새로운 기회가 생겼어","다음 할 일은 뭐지"]) assert.ok(!crmQuestion(text),text);
+  const f=fixture(async()=>assert.fail("연결 확인 전 도구 접근"));
+  await f.send({...dm,text:"기회 조회해줘"});
+  assert.ok(f.posts.some(p=>p.text?.includes("연결된 직원의 DM")));
+});

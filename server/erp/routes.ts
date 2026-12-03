@@ -1,7 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Express, RequestHandler } from "express";
+import type { CrmService } from "./crm";
+import { intakeError } from "./intake-log";
 import { ErpStoreError } from "./error";
-import { syncTaxInvoices, SyncConfigurationError } from "./tax-invoice-sync";
+import { SyncConfigurationError, syncTaxInvoices } from "./tax-invoice-sync";
 
 function matches(actual?: string, expected?: string) {
   if (!expected || !actual) return false;
@@ -9,11 +11,16 @@ function matches(actual?: string, expected?: string) {
   return timingSafeEqual(digest(actual), digest(expected));
 }
 
-export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, env = process.env, erpSync?: () => ReturnType<typeof syncTaxInvoices>, reconcileCrm?:()=>Promise<void>) {
-  let reconciling:Promise<void>|undefined;
+export function registerTaxInvoiceRoutes(
+  app: Express,
+  sync = syncTaxInvoices,
+  env = process.env,
+  erpSync?: () => ReturnType<typeof syncTaxInvoices>,
+  reconcileCrm?: CrmService["reconcile"],
+) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
-  const handle: RequestHandler = async (req, res) => {
+  const authorized = (handler: RequestHandler): RequestHandler => (req, res, next) => {
     res.set("Cache-Control", "no-store");
     // Express는 HEAD도 GET으로 라우팅한다. 단순 상태 점검으로 발행하지 않는다.
     if (req.method === "HEAD") return res.set("Allow", "GET, POST").status(405).end();
@@ -25,24 +32,68 @@ export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, e
     if (!matches(secret, env.ERP_SYNC_SECRET) && !matches(bearer, env.CRON_SECRET)) {
       return res.status(401).json({ message: "ERP 동기화 인증이 필요합니다." });
     }
-    if(reconcileCrm) reconciling??=reconcileCrm().catch(()=>console.warn("[crm] 홈페이지 접수 대조 재시도 필요")).finally(()=>{reconciling=undefined;});
-    const crm=reconciling;
+    return handler(req, res, next);
+  };
+  if (reconcileCrm) {
+    let job: { done: ReturnType<typeof reconcileCrm>; deadline: number } | undefined;
+    const reconcile: RequestHandler = async (_req, res) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        if (!job) {
+          const deadline = Date.now() + 20_000;
+          job = {
+            deadline,
+            done: reconcileCrm(deadline).finally(() => {
+              job = undefined;
+            }),
+          };
+        }
+        const expired = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), Math.max(0, job!.deadline - Date.now()));
+        });
+        const result = await Promise.race([job.done, expired]);
+        if (!result) {
+          console.warn("[CRM 접수 대조 종료]", { name: "TimeoutError" });
+          res.status(503).json({
+            timedOut: true,
+            message: "대조 시간을 넘었습니다. 남은 접수는 다음 대조에서 확인합니다.",
+          });
+          return;
+        }
+        if (result.failed || result.failedSources || result.timedOut) {
+          console.warn("[CRM 접수 대조 결과]", result);
+        }
+        res.json(result);
+      } catch (error) {
+        console.warn("[CRM 접수 대조 실패]", intakeError(error));
+        res.status(502).json({ message: "홈페이지 접수를 대조하지 못했습니다." });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    app.get("/api/erp/crm/reconcile", authorized(reconcile));
+    app.post("/api/erp/crm/reconcile", authorized(reconcile));
+  }
+  const handle: RequestHandler = async (_req, res) => {
     // Keep the legacy cron active until the explicit cutover. Unknown settings fail closed.
     const mode = env.ERP_TAX_ISSUE_MODE ?? "notion";
-    if (mode === "off") {await crm;return res.json({mode,message:"계산서 발행이 꺼져 있습니다."});}
+    if (mode === "off") return res.json({ mode, message: "계산서 발행이 꺼져 있습니다." });
     const selected = mode === "notion" ? sync : mode === "erp" ? erpSync : undefined;
-    if (!selected) {await crm;return res.status(503).json({message:"계산서 발행 설정을 확인해 주세요."});}
+    if (!selected) return res.status(503).json({ message: "계산서 발행 설정을 확인해 주세요." });
     try {
-      running ??= selected().finally(() => { running = undefined; });
-      const [result]=await Promise.all([running,crm]);
+      running ??= selected().finally(() => {
+        running = undefined;
+      });
+      const result = await running;
       return res.json(result);
     } catch (error) {
-      await crm;
-      if (error instanceof SyncConfigurationError || error instanceof ErpStoreError && error.status === 503) return res.status(503).json({ message: error.message });
+      if (error instanceof SyncConfigurationError || error instanceof ErpStoreError && error.status === 503) {
+        return res.status(503).json({ message: error.message });
+      }
       console.error("[erp-sync]", error instanceof Error ? error.name : "동기화 오류");
       return res.status(502).json({ message: "노션 또는 볼타와 동기화하지 못했습니다. 다시 시도하세요." });
     }
   };
-  app.get(path, handle);
-  app.post(path, handle);
+  app.get(path, authorized(handle));
+  app.post(path, authorized(handle));
 }

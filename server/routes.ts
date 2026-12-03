@@ -1,3 +1,5 @@
+import { intakeGuard } from "./erp/intake-guard";
+import { intakeError } from "./erp/intake-log";
 import {acknowledgeIntake} from "./erp/crm";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
@@ -42,7 +44,7 @@ const updateMediaMentionSchema = insertMediaMentionSchema.partial().refine(
   "수정할 항목을 입력해주세요",
 );
 
-export async function registerRoutes(app: Express, intake?: (source:"booking"|"b2b",id:string)=>Promise<void>): Promise<Server> {
+export async function registerRoutes(app: Express, allowIntake: (ip: string) => Promise<boolean>, intake?: (source:"booking"|"b2b",id:string)=>Promise<void>): Promise<Server> {
   // Setup authentication
   setupAuth(app);
   registerSiteImageRoutes(app, storage, isAuthenticated);
@@ -77,15 +79,16 @@ export async function registerRoutes(app: Express, intake?: (source:"booking"|"b
     }
   });
 
+  const guard = intakeGuard(allowIntake);
   // Bookings endpoints
-  app.post("/api/bookings", async (req, res) => {
+  app.post("/api/bookings", guard, async (req, res) => {
     try {
       const validatedData = insertBookingSchema.parse(req.body);
       const booking = await storage.createBooking(validatedData);
       
       res.json(await acknowledgeIntake("booking", booking, sendBookingNotification, sendBookingConfirmation, intake));
     } catch (error) {
-      console.error("Create booking error:", error);
+      console.error("[예약 접수 실패]", intakeError(error));
       res.status(400).json({ error: "Invalid booking data" });
     }
   });
@@ -128,14 +131,14 @@ export async function registerRoutes(app: Express, intake?: (source:"booking"|"b
   });
 
   // B2B proposals endpoints
-  app.post("/api/b2b-proposals", async (req, res) => {
+  app.post("/api/b2b-proposals", guard, async (req, res) => {
     try {
       const validatedData = insertB2bProposalSchema.parse(req.body);
       const proposal = await storage.createB2bProposal(validatedData);
       
       res.json(await acknowledgeIntake("b2b", proposal, sendB2BProposalNotification, sendB2BProposalConfirmation, intake));
     } catch (error) {
-      console.error("Create B2B proposal error:", error);
+      console.error("[협업 문의 접수 실패]", intakeError(error));
       res.status(400).json({ error: "Invalid proposal data" });
     }
   });

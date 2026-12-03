@@ -82,7 +82,7 @@ test("동명 거래처는 직원이 선택하며 보관 후보와 타 거래처�
   await assert.rejects(s.crm.update(id, s.member, { clientId: b, siteId: site, expectedVersion: 1 }), {
     status: 409,
   });
-  await s.crm.update(id, s.member, {
+  await s.crm.update(id, s.owner, {
     clientId: a,
     siteId: site,
     assignedTo: s.member,
@@ -334,4 +334,104 @@ test("CRM 저장이 지연되어도 홈페이지는 두 확인 메일 처리 후
   } finally {
     release();
   }
+});
+
+test("담당 변경과 보관·복원은 대표 또는 현재 담당자만 하고 담당 전후 ID를 보존한다", async () => {
+  const s = setup(), { id } = await s.create();
+  await assert.rejects(s.crm.update(id, s.member, { assignedTo: s.member, expectedVersion: 1 }), {status:403});
+  await assert.rejects(s.crm.archive(id, s.member, 1, true), {status:403});
+  assert.equal((await s.crm.detail(id)).version, 1);
+  await s.crm.update(id, s.member, { title:"상담 정리", expectedVersion:1 });
+  await s.crm.archive(id, s.owner, 2, true);
+  await assert.rejects(s.crm.archive(id, s.member, 3, false), {status:403});
+  await s.crm.archive(id, s.owner, 3, false);
+  await s.crm.update(id, s.owner, { assignedTo:s.member, expectedVersion:4 });
+  await s.crm.update(id, s.member, { assignedTo:s.owner, expectedVersion:5 });
+  assert.deepEqual(s.rows(erpActivity).filter(a => a.changes).map(a => a.changes.assignedTo),
+    [[s.owner,s.member],[s.member,s.owner]]);
+  await assert.rejects(s.crm.move(id, s.member, {stage:"lost",reason:"의사 변경",expectedVersion:6}), {status:403});
+});
+
+test("실패 전이와 열린 할 일 보관은 함께 확정되고 재개 후에도 자동 복원되지 않는다", async () => {
+  const s = setup(), {id} = await s.create(), other = await s.create("다른 기회");
+  const schedule = (entityId: string, dueOn: string) => s.crm.schedule(s.member,newTask.parse({
+    entity:"opportunity",entityId,body:"방문 확인",dueOn,requestKey:randomUUID(),
+  }));
+  const done = await schedule(id,"2026-12-01");
+  await s.crm.changeTask(done.id, s.owner, {expectedVersion:1},true);
+  const past=await schedule(id,"2026-12-01"), today=await schedule(id,"2026-12-03");
+  const unrelated=await schedule(other.id,"2026-12-03");
+  s.failCommitWhen(rows => rows.erp_opportunities.some(r => r.stage==="lost"));
+  const lost={stage:"lost" as const,reason:"진행 중단",expectedVersion:1};
+  await assert.rejects(s.crm.move(id,s.owner,lost));
+  assert.equal(s.rows(erpTasks).filter(r=>r.archivedAt).length,0);
+  await s.crm.move(id,s.owner,lost);
+  assert.deepEqual(s.rows(erpTasks).filter(r=>r.archivedAt).map(r=>r.id).sort(),[past.id,today.id].sort());
+  assert.ok(s.rows(erpActivity).some(a=>a.entityId===id && a.note?.includes("열린 할 일 2건 보관")));
+  const day=await s.crm.today(undefined,new Date("2026-12-03T03:00:00Z"));
+  assert.equal(day.overdue.length,0);assert.deepEqual(day.today.map(v=>v.id),[unrelated.id]);
+  await assert.rejects(schedule(id,"2026-12-03"),{status:409});
+  // 이전 버전에서 이미 실패 처리한 기회에 남은 할 일도 재개 전에 닫는다.
+  s.rows(erpTasks).find(r=>r.id===past.id)!.archivedAt=null;
+  assert.equal((await s.crm.today(undefined,new Date("2026-12-03T03:00:00Z"))).overdue.length,0);
+  await s.crm.move(id,s.owner,{stage:"consult",expectedVersion:2,reason:"다시 상담"});
+  assert.deepEqual((await s.crm.tasks({entityId:id,status:"all"})).map(v=>v.id),[done.id]);
+});
+
+test("재개 사유 원문은 안전한 메모로 저장하고 활동 조회에서만 연락처를 가린다", async () => {
+  const s=setup(), {id}=await s.create(), store=new DrizzleErpStore(s.db);
+  await s.crm.move(id,s.owner,{stage:"lost",expectedVersion:1,reason:"대기"});
+  await s.crm.move(id,s.owner,{stage:"consult",expectedVersion:2,reason:"담당 contact@example.invalid 회신"});
+  assert.ok(s.rows(erpActivity).some(a=>a.note?.includes("contact@example.invalid 회신")));
+  const history=await store.activity("opportunity",id);
+  assert.doesNotMatch(JSON.stringify(history),/contact@example/);
+  assert.ok(history.some(a=>a.note?.includes("가림")));
+});
+
+test("동명 후보를 확인한 뒤 같은 이름의 별도 거래처를 한 번만 연결한다", async () => {
+  const s=setup(), {id}=await s.create();
+  const prior=randomUUID();s.rows(erpClients).push({id:prior,name:"도시정원"});
+  assert.equal((await s.crm.quickClient(id,s.owner,1,"도시정원")).candidates[0].id, prior);
+  const created=await s.crm.quickClient(id,s.owner,1,"도시정원",true);
+  assert.ok(created.id && created.id!==prior);
+  assert.equal((await s.crm.detail(id)).clientId,created.id);
+  await assert.rejects(s.crm.quickClient(id,s.owner,1,"도시정원",true),{status:409});
+  assert.equal(s.rows(erpClients).filter(c=>c.name==="도시정원").length,2);
+});
+
+test("보관된 기회 메모는 409로 거절하고 복원 후 다시 허용한다", async () => {
+  const s=setup(), {id}=await s.create(), store=new DrizzleErpStore(s.db);
+  await s.crm.archive(id,s.owner,1,true);
+  await assert.rejects(store.note("opportunity",id,"기록",s.member),{status:409});
+  assert.equal(s.rows(erpActivity).filter(a=>a.action==="note").length,0);
+  await s.crm.archive(id,s.owner,2,false);
+  await store.note("opportunity",id,"복원 후 메모",s.member);
+  assert.equal(s.rows(erpActivity).filter(a=>a.action==="note").length,1);
+});
+
+test("두 메일 및 즉시 CRM 접수 실패 로그는 오류 이름·코드만 보존한다", async t => {
+  const warnings=t.mock.method(console,"warn",()=>{});
+  const fail=async()=>{ throw Object.assign(new TypeError("개인 주소 abc@example.invalid"),{code:"ETIMEDOUT",response:"비공개 본문"}); };
+  const row={id:"원본",email:"abc@example.invalid"};
+  assert.equal(await acknowledgeIntake("b2b",row,fail,fail,fail),row);
+  assert.equal(warnings.mock.callCount(),3);
+  for(const call of warnings.mock.calls) assert.deepEqual(call.arguments.at(-1),{name:"TypeError",code:"ETIMEDOUT"});
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(c=>c.arguments)),/개인 주소|@|비공개 본문/);
+});
+
+test("한 예약의 대조 실패는 다음 예약이나 B2B 접수를 막지 않고 실패 건수를 반환한다", async t => {
+  const s=setup(), start=new Date("2026-12-03");
+  s.rows(erpCrmIntake).push({id:1,activeFrom:start.toISOString()});
+  s.rows(bookings).push({id:"a",createdAt:start},{id:"b",createdAt:start});
+  s.rows(b2bProposals).push({id:"c",createdAt:start});
+  const seen:string[]=[];
+  t.mock.method(s.crm,"intake",async (source:string,id:string)=>{
+    seen.push(source+id);
+    if(id==="a") throw Object.assign(Error("내용 hidden@example.invalid"),{cause:{code:"55P03"}});
+  });
+  const logs=t.mock.method(console,"warn",()=>{});
+  assert.deepEqual(await s.crm.reconcile(),{attempted:3,failed:1,failedSources:0,timedOut:false});
+  assert.deepEqual(seen,["bookinga","b2bc","bookingb"]);
+  assert.deepEqual(logs.mock.calls[0].arguments.at(-1),{name:"Error",code:"55P03"});
+  assert.deepEqual(await s.crm.reconcile(Date.now()-1),{attempted:0,failed:0,failedSources:0,timedOut:true});
 });
