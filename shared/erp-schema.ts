@@ -547,6 +547,12 @@ export const signDeliveries = pgTable("erp_quote_deliveries", {
   claimedAt: time("claimed_at"), resultAt: time("result_at"), errorClass: text("error_class"), attempts: integer("attempts").notNull().default(0),
 }, t => [unique().on(t.requestId, t.purpose)]).enableRLS();
 
+export const erpJobLeases = pgTable("erp_job_leases", {
+  key: text("key").primaryKey(),
+  holder: uuid("holder").notNull(),
+  expiresAt: time("expires_at").notNull(),
+}).enableRLS();
+
 export const subscriptionTerms = pgTable("erp_subscription_terms", {
   contractId: uuid("contract_id").primaryKey().references(() => signContracts.id),
   startOn: date("start_on").notNull(), signedEndOn: date("signed_end_on").notNull(), currentEndOn: date("current_end_on").notNull(),

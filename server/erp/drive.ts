@@ -138,7 +138,7 @@ export class DriveService {
     private config = driveConfig,
     private google = new DriveGoogle(),
     private clock = () => new Date(),
-    private runLocked = (db: BillingDb, work: (session: JobDb) => Promise<void>) =>
+    private runLocked = (db: BillingDb, work: (db: JobDb) => Promise<void>) =>
       withErpJobLock(db, "erp-drive-copies", undefined, work),
   ) {}
   private cfg() {

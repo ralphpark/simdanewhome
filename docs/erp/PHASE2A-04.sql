@@ -1,10 +1,14 @@
 BEGIN;
 DO $$ BEGIN IF current_user <> 'simda_app' THEN RAISE EXCEPTION 'simda_app 필요'; END IF; END $$;
 LOCK TABLE public.erp_contracts,public.erp_bills,public.erp_activity,public.erp_tasks,public.erp_mcp_connections,public.erp_mcp_tokens IN SHARE ROW EXCLUSIVE MODE;
+CREATE TABLE public.erp_job_leases (
+ key text PRIMARY KEY, holder uuid NOT NULL, expires_at timestamptz NOT NULL
+);
 CREATE TEMP TABLE subscription_before ON COMMIT DROP AS SELECT
   (SELECT count(*) FROM public.erp_contracts) contracts,(SELECT count(*) FROM public.erp_bills) bills,
   (SELECT count(*) FROM public.erp_mcp_connections) connections,(SELECT count(*) FROM public.erp_mcp_tokens) tokens,
-  (SELECT count(*) FROM public.erp_activity) activities,(SELECT count(*) FROM public.erp_tasks) tasks;
+  (SELECT count(*) FROM public.erp_activity) activities,(SELECT count(*) FROM public.erp_tasks) tasks,
+  (SELECT count(*) FROM public.erp_job_leases) leases;
 
 CREATE TABLE public.erp_subscription_terms (
  contract_id uuid PRIMARY KEY REFERENCES public.erp_contracts(id), previous_id uuid UNIQUE REFERENCES public.erp_contracts(id),
@@ -73,6 +77,8 @@ ALTER TABLE public.erp_activity ADD CONSTRAINT erp_activity_mcp_subscriptions CH
 ALTER TABLE public.erp_activity VALIDATE CONSTRAINT erp_activity_mcp_subscriptions;
 ALTER TABLE public.erp_activity DROP CONSTRAINT erp_activity_mcp_quotes;
 
+ALTER TABLE public.erp_job_leases ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.erp_job_leases FROM PUBLIC,anon,authenticated;
 ALTER TABLE public.erp_subscription_terms ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.erp_subscription_terms FROM PUBLIC,anon,authenticated;
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.erp_subscription_terms FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable();
@@ -85,8 +91,9 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.erp_contract_bills FOR EACH
 
 DO $$ DECLARE t regclass; who text; priv text; BEGIN
  IF NOT EXISTS(SELECT FROM subscription_before WHERE contracts=(SELECT count(*) FROM public.erp_contracts) AND bills=(SELECT count(*) FROM public.erp_bills)
-   AND tokens=(SELECT count(*) FROM public.erp_mcp_tokens) AND connections=(SELECT count(*) FROM public.erp_mcp_connections) AND activities=(SELECT count(*) FROM public.erp_activity) AND tasks=(SELECT count(*) FROM public.erp_tasks)) THEN RAISE EXCEPTION '기존 행 수 변경'; END IF;
- FOREACH t IN ARRAY ARRAY['public.erp_contracts'::regclass,'public.erp_bills'::regclass,'public.erp_subscription_terms'::regclass,'public.erp_contract_events'::regclass,'public.erp_contract_bills'::regclass,'public.erp_activity'::regclass,'public.erp_mcp_connections'::regclass,'public.erp_mcp_tokens'::regclass] LOOP
+   AND tokens=(SELECT count(*) FROM public.erp_mcp_tokens) AND connections=(SELECT count(*) FROM public.erp_mcp_connections) AND activities=(SELECT count(*) FROM public.erp_activity) AND tasks=(SELECT count(*) FROM public.erp_tasks)
+   AND leases=(SELECT count(*) FROM public.erp_job_leases)) THEN RAISE EXCEPTION '기존 행 수 변경'; END IF;
+ FOREACH t IN ARRAY ARRAY['public.erp_contracts'::regclass,'public.erp_bills'::regclass,'public.erp_job_leases'::regclass,'public.erp_subscription_terms'::regclass,'public.erp_contract_events'::regclass,'public.erp_contract_bills'::regclass,'public.erp_activity'::regclass,'public.erp_mcp_connections'::regclass,'public.erp_mcp_tokens'::regclass] LOOP
  IF NOT EXISTS(SELECT FROM pg_class WHERE oid=t AND relrowsecurity AND pg_get_userbyid(relowner)='simda_app') OR EXISTS(SELECT FROM pg_policy WHERE polrelid=t) THEN RAISE EXCEPTION '소유자·RLS 검사 실패 %',t; END IF;
  FOREACH who IN ARRAY ARRAY['anon','authenticated'] LOOP
  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','REFERENCES','TRIGGER','TRUNCATE'] LOOP

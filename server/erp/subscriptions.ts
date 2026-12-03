@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
-import { withErpJobLock } from "./job-lock";
+import { type JobDb, withErpJobLock } from "./job-lock";
 import { z } from "zod";
 import {
   contractBills as links,
@@ -479,9 +479,8 @@ async function draft(
   return { billId, created: !cmd.linkBillId };
 }
 
-type RunDb = Pick<BillingDb, "select" | "update" | "transaction">;
 type SyncCounts = { locked: boolean; processed: number; drafts: number; failed: number };
-type RunLocked = (db: BillingDb, run: (session: RunDb) => Promise<SyncCounts>) => Promise<SyncCounts>;
+type RunLocked = (db: BillingDb, run: (db: JobDb) => Promise<SyncCounts>) => Promise<SyncCounts>;
 const emptyRun = (locked: boolean): SyncCounts => ({ locked, processed: 0, drafts: 0, failed: 0 });
 export const withSubscriptionLock: RunLocked = (db, run) =>
   withErpJobLock(db, "erp-subscriptions/sync", emptyRun(false), run);
@@ -581,20 +580,20 @@ export class SubscriptionService {
   }
   async sync() {
     const today = this.today();
-    return this.runLocked(this.db, async (session) => {
+    return this.runLocked(this.db, async (db) => {
       const result = emptyRun(true);
-      await session.update(events).set({ dmState: "review" }).where(
+      await db.update(events).set({ dmState: "review" }).where(
         and(
           eq(events.dmState, "claimed"),
           lte(events.dmClaimedAt, new Date(this.clock().getTime() - 5 * 60000).toISOString()),
         ),
       );
-      const signed = await session.select({ id: c.id }).from(c).where(
+      const signed = await db.select({ id: c.id }).from(c).where(
         and(eq(c.serviceKind, "monthly"), isNull(c.archivedAt)),
       ).orderBy(asc(c.id));
       for (const { id } of signed) {
         try {
-          const made = await session.transaction(async (unit) => {
+          const made = await db.transaction(async (unit) => {
             const ctx = await load(unit, id);
             await manager(unit, ctx, this.clock());
             if (ctx.contract.syncFailures) {
@@ -649,7 +648,7 @@ export class SubscriptionService {
           result.failed++;
           console.error("[구독 동기화]", id, error instanceof Error ? error.constructor.name : "Error");
           try {
-            await session.transaction(async (unit) => {
+            await db.transaction(async (unit) => {
               const [contract] = await unit.select().from(c).where(eq(c.id, id)).for("update");
               if (!contract || contract.archivedAt) return;
               const failures = (contract.syncFailures ?? 0) + 1;

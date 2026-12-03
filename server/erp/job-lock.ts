@@ -1,6 +1,7 @@
-import { drizzle } from "drizzle-orm/node-postgres";
-import * as schema from "../../shared/schema";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import type { BillingDb } from "./billing-records";
+import { intakeError } from "./intake-log";
 
 export type JobDb = Pick<BillingDb, "select" | "update" | "transaction">;
 
@@ -8,26 +9,26 @@ export async function withErpJobLock<T>(
   db: BillingDb,
   key: string,
   busy: T,
-  run: (session: JobDb) => Promise<T>,
+  run: (db: JobDb) => Promise<T>,
 ): Promise<T> {
-  const client = await db.$client.connect();
-  let acquired = false, discard = true;
+  const holder = randomUUID();
   try {
-    const lock = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key]);
-    acquired = lock.rows[0].locked;
-    discard = false;
-    return acquired ? await run(drizzle(client, { schema })) : busy;
+    const lease = await db.execute(sql`INSERT INTO public.erp_job_leases (key, holder, expires_at)
+      VALUES (${key}, ${holder}, now() + interval '15 minutes')
+      ON CONFLICT (key) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+      WHERE erp_job_leases.expires_at < now() RETURNING holder`);
+    if (!lease.rows.length) return busy;
+  } catch (error) {
+    if (intakeError(error).code === "42P01") return busy;
+    throw error;
+  }
+  try {
+    return await run(db);
   } finally {
     try {
-      if (acquired) {
-        discard = true;
-        const unlock = await client.query("SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked", [
-          key,
-        ]);
-        discard = unlock.rows[0]?.unlocked !== true;
-      }
-    } finally {
-      client.release(discard);
+      await db.execute(sql`DELETE FROM public.erp_job_leases WHERE key = ${key} AND holder = ${holder}`);
+    } catch (error) {
+      console.warn("[ERP 작업 잠금 해제 지연]", key, intakeError(error));
     }
   }
 }

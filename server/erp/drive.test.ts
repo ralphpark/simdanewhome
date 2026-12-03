@@ -33,7 +33,6 @@ import {
   signContracts,
 } from "../../shared/erp-schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withErpJobLock } from "./job-lock";
 import { pickerFrameHeaders } from "./drive-routes";
 import { registerTaxInvoiceRoutes } from "./routes";
 import { apiLogger } from "../api-logging";
@@ -945,36 +944,16 @@ test("Picker HTML은 같은 출처 프레임만 허용하고 크론 오류 로�
   }
 });
 
-test("세션 잠금은 작업 종료까지 같은 연결을 쓰고 해제가 불확실하면 폐기한다", async () => {
-  for (const unlock of ["ok", "unknown", "exception"]) {
-    const calls: { q: string; key: string }[] = [], releases: boolean[] = [];
-    const client = {
-      query: async (q: string, params: string[]) => {
-        calls.push({ q, key: params[0] });
-        if (q.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
-        if (unlock === "exception") throw Error("해제 오류");
-        return { rows: [{ unlocked: unlock === "ok" }] };
-      },
-      release: (discard: boolean) => releases.push(discard),
-    };
-    const db = { $client: { connect: async () => client } } as unknown as Parameters<typeof withErpJobLock>[0];
-    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-    const run = withErpJobLock(db, "erp-drive-copies", false, async (session) => {
-      assert.equal((session as typeof db).$client, client);
-      entered.resolve();
-      await release.promise;
-      return true;
-    });
-    await entered.promise;
-    assert.equal(calls.length, 1);
-    assert.deepEqual(releases, []);
-    release.resolve();
-    if (unlock === "exception") await assert.rejects(run, /해제 오류/);
-    else assert.equal(await run, true);
-    assert.deepEqual(calls.map((v) => v.key), ["erp-drive-copies", "erp-drive-copies"]);
-    assert.match(calls[1].q, /pg_advisory_unlock/);
-    assert.deepEqual(releases, [unlock !== "ok"]);
-  }
+test("드라이브 크론과 직원 저장은 같은 잠금 행이 사용 중이면 사본 작업을 건너뛴다", async () => {
+  const keys: unknown[] = [];
+  const f = fixtureDatabase((query, [key]) => {
+    assert.match(query, /^INSERT INTO public\.erp_job_leases/);
+    keys.push(key);
+    return [];
+  });
+  const drive = new DriveService(f.db, () => driveConfig(env));
+  await Promise.all([drive.maintain(), drive.maintain(randomUUID())]);
+  assert.deepEqual(keys, ["erp-drive-copies", "erp-drive-copies"]);
 });
 test("이전 폴더 전송 오류는 통신 중 새로 지정한 기본 폴더를 중지하지 않는다", async () => {
   const s = setup(), a = await s.connect(), q = s.quote();

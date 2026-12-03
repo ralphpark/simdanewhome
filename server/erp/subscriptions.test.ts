@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { SubscriptionService, withSubscriptionLock } from "./subscriptions";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import { SubscriptionService } from "./subscriptions";
 import { BillingService } from "./billing-service";
 import { QuoteService } from "./quotes";
 import { SigningService } from "./sign-service";
@@ -22,6 +23,7 @@ import {
   erpBillIssueAttempts,
   erpBills,
   erpClients,
+  erpJobLeases,
   erpOpportunities,
   erpQuoteFiles,
   erpQuoteRevisions,
@@ -36,9 +38,8 @@ import { readTool } from "./tool-reads";
 import { DrizzleErpStore } from "./store";
 import { type Authority, quoteScope, readScope, subscriptionScope } from "./mcp/oauth";
 
-function setup(day = "2027-01-01") {
+function setup(day = "2027-01-01", f = fixtureDatabase()) {
   let now = new Date(day + "T00:00:00+09:00"), lock = true;
-  const f = fixtureDatabase();
   let running = false;
   const clock = () => now,
     service = new SubscriptionService(f.db, clock, async (db, run) => {
@@ -340,7 +341,7 @@ test("서명이 훼손된 계약을 제외하고 다른 계약을 처리하며 �
 });
 test("운영 SQL은 기존 행·소유자·RLS·권한, 공급월·단건·청구 번호의 중복과 출처 변경을 검사한다", () => {
   const sql = readFileSync("docs/erp/PHASE2A-04.sql", "utf8");
-  for (const name of ["erp_contract_bills", "erp_contract_events", "erp_subscription_terms"]) {
+  for (const name of ["erp_contract_bills", "erp_contract_events", "erp_subscription_terms", "erp_job_leases"]) {
     assert.ok(sql.includes("ALTER TABLE public." + name + " ENABLE ROW LEVEL SECURITY"));
   }
   for (
@@ -719,37 +720,29 @@ test("담당·대표 범위는 ERP 목록·CSV·청구 출처와 Slack·MCP 조�
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 });
-test("세션 잠금은 경합 시 작업을 건너뛰고 실패 시에도 동일 연결을 해제하며 불확실한 연결은 폐기한다", async () => {
-  for (const scenario of ["경합", "작업 실패", "해제 실패", "성공"]) {
-    const calls: string[] = [], releases: boolean[] = [];
-    const client = {
-      query: async (query: string) => {
-        calls.push(query);
-        if (query.includes("pg_try_advisory_lock")) return { rows: [{ locked: scenario !== "경합" }] };
-        if (query.includes("pg_advisory_unlock")) {
-          if (scenario === "해제 실패") throw new Error("해제 실패");
-          return { rows: [{ unlocked: true }] };
-        }
-        throw Error("예상 밖의 쿼리");
-      },
-      release: (destroy: boolean) => releases.push(destroy),
-    };
-    const db = { $client: { connect: async () => client } } as unknown as Parameters<
-      typeof withSubscriptionLock
-    >[0];
-    let runs = 0;
-    const promise = withSubscriptionLock(db, async (session) => {
-      runs++;
-      assert.equal((session as typeof db).$client, client);
-      if (scenario === "작업 실패") throw Error("작업 실패");
-      return { locked: true, drafts: 0, failed: 0, processed: 0 };
-    });
-    if (scenario.includes("실패")) await assert.rejects(promise, new RegExp(scenario));
-    else assert.equal((await promise).locked, scenario === "성공");
-    assert.equal(runs, scenario === "경합" ? 0 : 1);
-    assert.equal(calls.length, scenario === "경합" ? 1 : 2);
-    assert.deepEqual(releases, [scenario === "해제 실패"]);
-  }
+test("구독 동기화는 04 미적용이면 건너뛰고 04만 적용돼도 실행한다", async () => {
+  let phase04 = false;
+  const operations: string[] = [];
+  const f = fixtureDatabase((query, [key, holder], tables) => {
+    if (!query.includes("erp_job_leases")) return [];
+    assert.equal(key, "erp-subscriptions/sync");
+    operations.push(query.split(" ")[0]);
+    if (!phase04) throw Object.assign(Error("SQL"), { cause: { code: "42P01" } });
+    assert.match(query, /public\.erp_job_leases/);
+    for (const name of Object.keys(tables)) {
+      if (name.startsWith("erp_drive_")) delete tables[name];
+    }
+    return query.startsWith("INSERT") ? [{ holder }] : [];
+  });
+  const s = setup("2027-01-01", f);
+  const contract = await s.signed();
+  const service = new SubscriptionService(f.db, s.clock);
+  const empty = { processed: 0, drafts: 0, failed: 0 };
+  assert.deepEqual(await service.sync(), { locked: false, ...empty });
+  phase04 = true;
+  assert.deepEqual(await service.sync(), { locked: true, processed: 1, drafts: 1, failed: 0 });
+  assert.equal(f.rows(contractBills)[0].contractId, contract);
+  assert.deepEqual(operations, ["INSERT", "INSERT", "DELETE"]);
 });
 test("01→02→03→03-R1→04→05 SQL에서 교체하는 CHECK는 이전 항목을 보존하고 기존 제약만 해제한다", () => {
   const read = (name: string) => readFileSync("docs/erp/PHASE" + name + ".sql", "utf8");
@@ -781,6 +774,15 @@ test("01→02→03→03-R1→04→05 SQL에서 교체하는 CHECK는 이전 항�
     }
   }
   assert.match(sqls[5],/BEGIN;[\s\S]+?current_user[\s\S]+?LOCK TABLE[^;]+ IN SHARE ROW EXCLUSIVE MODE;/);
+  assert.match(sqls[4], /CREATE TABLE public\.erp_job_leases \(\s*key text PRIMARY KEY, holder uuid NOT NULL, expires_at timestamptz NOT NULL\s*\);/);
+  const leaseTable = getTableConfig(erpJobLeases);
+  assert.equal(leaseTable.name, "erp_job_leases");
+  assert.ok(leaseTable.enableRLS && erpJobLeases.key.primary && leaseTable.columns.every((c) => c.notNull));
+  assert.deepEqual(leaseTable.columns.map((c) => c.name), ["key", "holder", "expires_at"]);
+  assert.match(sqls[4], /\(SELECT count\(\*\) FROM public\.erp_job_leases\) leases/);
+  assert.match(sqls[4], /AND leases=\(SELECT count\(\*\) FROM public\.erp_job_leases\)/);
+  assert.match(sqls[4], /REVOKE ALL ON TABLE public\.erp_job_leases FROM PUBLIC,anon,authenticated/);
+  assert.doesNotMatch(sqls.slice(0, 4).concat(sqls[5]).join("\n"), /CREATE TABLE public\.erp_job_leases/);
   const ddlNames = new Set<string>();
   for (const file of sqls) {
     for (const found of file.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) (?:public\.)?(\w+)/gi)) {
@@ -799,6 +801,7 @@ test("01→02→03→03-R1→04→05 SQL에서 교체하는 CHECK는 이전 항�
       "erp_contract_events",
       "erp_contract_bills",
       "erp_subscription_terms",
+      "erp_job_leases",
     ]
   ) {
     assert.ok(checks.includes("'public." + table + "'::regclass"));
