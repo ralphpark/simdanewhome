@@ -1,3 +1,4 @@
+import { driveCallback, driveRoutes } from "./drive-routes";
 import {subscriptionRoutes,subscriptionBotRoutes} from "./subscription-routes";
 import {quoteWebRoutes,quoteBotRoutes} from "./quote-routes";
 import {crmWebRoutes, crmBotRoutes} from "./crm-routes";
@@ -290,7 +291,13 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     await saveSession(req);
     res.json(staff);
   }));
+  router.get("/drive/callback",
+    (_req, res, next) => { res.set("Referrer-Policy", "no-referrer"); next(); },
+    requireErp(store, (_req, res) => res.redirect(303, "/erp/settings/drive?result=failed")),
+    driveCallback(store.drive),
+  );
   router.use(requireErp(store));
+  router.use("/drive",driveRoutes(store.drive));
   router.use(crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {

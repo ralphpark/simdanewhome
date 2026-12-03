@@ -1,3 +1,4 @@
+import {DriveDestination,DriveFiles} from "./Drive";
 import {SignaturePanel} from "./Signing";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useSearch } from "wouter";
@@ -178,6 +179,7 @@ function QuoteSheet(
   }
   async function action(path: string, body: object) {
     await send(base + "/" + path, "POST", body);
+    if (path === "freeze" && r) void send("drive/destinations/" + r.id + "/save","POST",{}).then(refresh,()=>{});
     if (path === "revisions") go(root + "/" + data!.id, true, true);
     await refresh();
   }
@@ -330,6 +332,7 @@ function QuoteSheet(
                 </dl>
                 {current && !data.archivedAt && r.frozenAt && t.templateVersion!=="견적-2" && <p>전자서명 약정이 포함된 새 견적 판을 만들어 주세요.</p>}
                 <SignaturePanel key={data.id + "/" + r.revision} defaultReplyTo={t.supplier.email} id={data.id} revision={r.revision} version={r.contentVersion} canRequest={!!(current&&!data.archivedAt&&r.frozenAt&&t.templateVersion==="견적-2")} staffId={staffId} owner={owner}/>
+                <DriveDestination key={r.id} id={r.id}/><DriveFiles entity="quote" id={data.id} archived={!!data.archivedAt}/>
                 <h2>판 이력</h2>
                 <nav className="crm-moves">
                   {data.revisions.map((v) => (

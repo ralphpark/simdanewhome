@@ -51,7 +51,7 @@ export function failedLoginState(failures: number, until: string | null, now: Da
   return { failedLogins, lockedUntil: failedLogins >= 5 ? new Date(now.getTime() + 15 * 60_000).toISOString() : null };
 }
 
-export function requireErp(store: Pick<ErpStore, "getStaff">): RequestHandler {
+export function requireErp(store: Pick<ErpStore, "getStaff">, loginRequired?: RequestHandler): RequestHandler {
   return async (req, res, next) => {
     try {
       const at = req.session?.erpAt;
@@ -63,6 +63,7 @@ export function requireErp(store: Pick<ErpStore, "getStaff">): RequestHandler {
           delete req.session.erpStaffId;
           delete req.session.erpAt;
         }
+        if (loginRequired) return void loginRequired(req, res, next);
         res.status(401).json({ message: "직원 로그인이 필요합니다." });
         return;
       }

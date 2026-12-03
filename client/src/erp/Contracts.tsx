@@ -1,3 +1,4 @@
+import {DriveFiles} from "./Drive";
 import { type FormEvent, useState } from "react";
 import { ErpLink } from "./navigation";
 import { Busy, Failure } from "./components";
@@ -315,6 +316,7 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
           )}
         </section>
       )}
+      <DriveFiles entity="contract" id={d.id}/>
       <p role="status">{message}</p>
       <details>
         <summary>계약 이력</summary>

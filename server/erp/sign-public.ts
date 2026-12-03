@@ -31,6 +31,7 @@ export function signPublic(
   secret: string,
   limit: (k: "sign_view" | "sign_submit", key: string) => Promise<boolean>,
   origin = "https://simda.kr",
+  copyCompleted?: (requestId:string) => Promise<void>,
 ) {
   const router = Router(),
     mac = (value: string) => createHmac("sha256", secret).update("sign-v1/" + value).digest("base64url");
@@ -149,7 +150,7 @@ export function signPublic(
     handle(async (_req, res) => {
       const v = res.locals.sign;
       if (!v.done) throw fail();
-      await s.dispatchCompleted(v.id);
+      await Promise.all([s.dispatchCompleted(v.id), copyCompleted?.(v.id).catch(() => {})]);
       res.sendStatus(204);
     }),
   );

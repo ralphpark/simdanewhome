@@ -1,3 +1,4 @@
+import {DriveSettings} from "./Drive";
 import {ContractList,ContractRecord} from "./Contracts";
 import {QuoteApproval} from "./Signing";
 import {QuoteList,QuoteRecord} from "./Quotes";
@@ -108,6 +109,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       {(["clients", "channels", "sites"] as const).map(kind => <Route key={kind} path={`/erp/${kind}/:id` as const}>{params => <RecordPage key={location} id={params.id} kind={kind} />}</Route>)}
       <Route path="/erp/confirm/:id">{p=><ClaudeConfirm key={p.id+me.id} id={p.id} ticket={confirmation?.id===p.id?confirmation.ticket:undefined}/>}</Route>
       <Route path="/erp/oauth/:flow">{p=><OAuthReturn flow={p.flow}/>}</Route>
+      <Route path="/erp/settings/drive"><DriveSettings owner={me.role==="owner"}/></Route>
       <Route path="/erp/settings/claude"><ClaudeConnections key={me.id+me.role} role={me.role}/></Route>
       <Route path="/erp/settings/staff/:id?">{params => me.role === "owner" ? <StaffPages id={params.id} selfId={me.id} /> : <Failure error={new ErpError(403, "직원 관리는 대표만 열 수 있습니다.")} />}</Route>
       <Route path="/erp/me"><MyProfile me={me} /></Route>

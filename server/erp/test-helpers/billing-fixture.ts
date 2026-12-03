@@ -15,14 +15,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -69,13 +69,13 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
     if (m) return String(value(m[1]) ?? "").toLowerCase().includes(String(value(m[2])).slice(1,-1).replace(/\\(.)/g,"$1").toLowerCase());
     m = text.match(/^(\S+) >= (\S+)$/);
     if (m) return new Date(value(m[1])).getTime() >= new Date(value(m[2])).getTime();
-    m = text.match(/^(\S+) (=|<>|<=|<) (\S+)$/);
+    m = text.match(/^(\S+) (=|<>|<=|<|>) (\S+)$/);
     if (m)
       return m[2] === "="
         ? value(m[1]) === value(m[3])
         : m[2] === "<>"
           ? value(m[1]) !== value(m[3])
-          : m[2] === "<" ? value(m[1]) < value(m[3]) : value(m[1]) <= value(m[3]);
+          : m[2] === "<" ? value(m[1]) < value(m[3]) : m[2] === ">" ? value(m[1]) > value(m[3]) : value(m[1]) <= value(m[3]);
     throw Error("지원하지 않는 테스트 조건 " + text);
   }
   return check(expression);
@@ -88,7 +88,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
   let tail = Promise.resolve();
   let rejectCommit: ((s: Tables) => boolean) | undefined;
   function client(data: () => Tables) {
-    function operation(kind: "select" | "insert" | "update", base?: Table, fields?: Row) {
+    function operation(kind: "select" | "insert" | "update" | "delete", base?: Table, fields?: Row) {
       let table = base!,
         condition: SQL | undefined,
         changes: Row = {},
@@ -199,6 +199,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                 contexts.push({ [tab]: r });
               }
             }
+            if (kind === "delete") all[tab] = stored.filter(row => !contexts.some(ctx => ctx[tab] === row));
             for (const ctx of contexts) {
               const r = ctx[tab];
               if (kind !== "select") {
@@ -244,6 +245,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
       select: (f?: Row) => operation("select", undefined, f),
       insert: (t: Table) => operation("insert", t),
       update: (t: Table) => operation("update", t),
+      delete: (t: Table) => operation("delete", t),
       execute: async (query: SQL) => {
         const statement = dialect.sqlToQuery(query);
         if(statement.sql.includes("nextval('public.erp_quote_number_seq')")) return {rows:[{serial:String(++quoteSequence)}]};

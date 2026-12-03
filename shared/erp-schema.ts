@@ -570,3 +570,36 @@ export const contractBills = pgTable("erp_contract_bills", {
   origin: text("origin",{enum:["automatic","staff","linked"]}).notNull(), staffId: uuid("staff_id").references(() => erpStaff.id),
   reason: text("reason"), createdAt: time("created_at").defaultNow().notNull(),
 },t=>[foreignKey({columns:[t.contractId,t.serviceKind],foreignColumns:[signContracts.id,signContracts.serviceKind]}),primaryKey({columns:[t.contractId,t.supplyMonth]}),uniqueIndex("erp_contract_once_bill").on(t.contractId).where(sql`service_kind='once'`)]).enableRLS();
+
+export const driveConnections = pgTable("erp_drive_connections", {
+  id: uuid("id").primaryKey().defaultRandom(), staffId: uuid("staff_id").notNull().references(() => erpStaff.id),
+  account: text("google_account_id").notNull(), email: text("email").notNull(), label: text("label").notNull(),
+  audience: text("audience", {enum:["private","team"]}).notNull(),
+  state: text("state", {enum:["active","reconnect","folder","disconnected"]}).notNull(),
+  root: text("app_folder_id"), folder: text("folder_id"), folderName: text("folder_name"),
+  keyVersion: integer("key_version"), cipher: pdfBytes("refresh_cipher"), iv: pdfBytes("iv"), tag: pdfBytes("tag"),
+  revokeResult: text("revoke_result"), disconnectedAt:time("disconnected_at"), createdAt: time("created_at").notNull().defaultNow(),
+}, t => [unique().on(t.staffId,t.account)]).enableRLS();
+export const driveStates = pgTable("erp_drive_oauth_states", {
+  hash: text("state_hash").primaryKey(), staffId: uuid("staff_id").notNull().references(()=>erpStaff.id),
+  sessionHash: text("session_hash").notNull(), expires: time("expires_at").notNull(), used: time("used_at"),
+  connectionId: uuid("connection_id").references(()=>driveConnections.id),
+}).enableRLS();
+export const driveLinks = pgTable("erp_drive_links", {
+  id: uuid("id").primaryKey().defaultRandom(), connectionId: uuid("connection_id").notNull().references(()=>driveConnections.id),
+  entity: text("entity").notNull(), entityId:uuid("entity_id").notNull(), fileId:text("file_id").notNull(),
+  name:text("name").notNull(), mime:text("mime_type").notNull(), url:text("web_view_link").notNull(),
+  createdBy:uuid("created_by").notNull().references(()=>erpStaff.id), createdAt:time("created_at").notNull().defaultNow(), archivedAt:time("archived_at"),
+},t=>[unique().on(t.connectionId,t.entity,t.entityId,t.fileId)]).enableRLS();
+export const driveDestinations = pgTable("erp_drive_destinations", {
+  revisionId:uuid("revision_id").primaryKey().references(()=>erpQuoteRevisions.id),
+  connectionId:uuid("connection_id").references(()=>driveConnections.id), folder:text("folder_id"), folderName:text("folder_name"),
+  staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),
+}).enableRLS();
+export const driveCopies = pgTable("erp_drive_copies", {
+  id:uuid("id").primaryKey().defaultRandom(), documentId:uuid("document_id").notNull().references(()=>erpQuoteFiles.id),
+  connectionId:uuid("connection_id").notNull().references(()=>driveConnections.id), folder:text("folder_id").notNull(),
+  hash:text("sha256").notNull(), fileId:text("file_id"), state:text("state", {enum:["pending","uploading","stored","review","paused"]}).notNull(),
+  attempts:integer("attempts").notNull().default(0), due:time("next_at").notNull().defaultNow(), checked:time("checked_at"),
+  errorClass:text("error_class"),
+},t=>[unique().on(t.documentId,t.connectionId,t.folder),unique().on(t.connectionId,t.fileId)]).enableRLS();

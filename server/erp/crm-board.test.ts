@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -17,6 +17,7 @@ const chrome = [
 ].find(existsSync);
 for (const [entry, title] of [
   ["crm-board-browser", "360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·보관 메모 입력을 확인한다"],
+  ["drive-browser", "360px Chromium에서 두 계정 전환·Picker 지연 로딩·첨부·폴더 선택을 확인한다"],
   ["contracts-browser", "360px Chromium에서 서명 계약 조회와 월 청구 초안 생성·원장 연결을 확인한다"],
 ]) test(title, {
   skip: chrome ? false : "Chromium 미설치",
@@ -36,6 +37,18 @@ for (const [entry, title] of [
       return res.end(
         '<script>onmessage=e=>{if(e.origin===location.origin)document.querySelector("output").textContent=e.data}</script><output>대기</output><iframe width="360" height="740" src="/erp/crm"></iframe>',
       );
+    }
+    if (entry === "drive-browser" && req.url === "/erp-drive-picker.html") {
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      return res.end(readFileSync("public/erp-drive-picker.html"));
+    }
+    if (entry === "drive-browser" && req.url === "/erp-drive-picker.js") {
+      res.setHeader("Content-Type", "text/javascript");
+      return res.end(readFileSync("public/erp-drive-picker.js", "utf8").replace("https://apis.google.com/js/api.js", "/mock-picker.js"));
+    }
+    if (entry === "drive-browser" && req.url === "/mock-picker.js") {
+      res.setHeader("Content-Type", "text/javascript");
+      return res.end("parent.mockGoogle(window)");
     }
     const asset = assets.outputFiles.find((f) => req.url === "/" + f.path.split("/").at(-1));
     if (asset) {

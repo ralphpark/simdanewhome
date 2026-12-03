@@ -42,11 +42,11 @@ export function log(message: string, source = "express") {
 export const app = express();
 const erpStore = new DrizzleErpStore(db);
 registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync(),
-  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync());
+  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync(), () => erpStore.drive.maintain());
 
 const secret = process.env.SESSION_SECRET!;
 const access = new McpAccess(pool, secret);
-app.use(signPublic(erpStore.signing, secret, (kind, key) => access.limit(kind, key)));
+app.use(signPublic(erpStore.signing, secret, (kind, key) => access.limit(kind, key), undefined, id=>erpStore.drive.afterSigning(id)));
 installBodyParsers(app);
 
 app.use(apiLogger(log));

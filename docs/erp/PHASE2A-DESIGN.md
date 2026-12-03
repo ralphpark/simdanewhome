@@ -384,6 +384,10 @@ CREATE TABLE public.erp_drive_copies (
 );
 ```
 
+⑤ 운영 SQL은 `PHASE2A-05.sql`이다. 판별 연결·폴더를 `erp_drive_destinations`에, 직원·세션에 묶은 일회용 상태 해시를 `erp_drive_oauth_states`에 저장한다. ②·③의 실제 PDF 원장은 `erp_quote_files`이며 `original`과 `signed`가 같은 판에 속한다. 재시도 가능한 사본은 다음 실행 시각을 기록하고, 전송 결과를 검증할 수 없는 사본은 ‘사본 확인 필요’로 보낸다. 원본 고정·서명 제출이 커밋된 뒤에 사본을 처리하고, 탭을 닫았거나 전송이 밀렸으면 기존 09:30 서명 유지 작업이 한 번에 최대 8건을 이어받는다. 키를 교체하면 해당 작업이 미사용 계정도 한 번에 최대 8건까지 Google 호출 없이 재암호화한다.
+
+개발은 `NODE_ENV=development`에서 `http://localhost:5000`에 로그인한다. 등록할 콜백은 `http://localhost:5000/api/erp/drive/callback`이다. 운영은 `https://simda.kr/api/erp/drive/callback`을 사용한다. 운영 확인 8·9의 전환 상수는 `server/erp/drive-google.ts`의 `drivePkce`와 `allowPickedFolder`다.
+
 허용 대상은 처음에 거래처·현장·기회·견적·계약이고 이후 지원사업 등도 같은 첨부 방식을 쓴다. FK 없는 다형 대상은 서버가 대상 종류별 실제 행과 직원 권한을 확인한다. 파일·폴더명에도 평문 정제와 출력 가림을 적용한다. 업로드를 재개하려면 같은 연결·폴더·파일 ID이고 여전히 저장 권한이 있어야 한다. `revoke`가 동일 Google 앱의 다른 연결에 영향을 주면 다음 자격 확인에서 그 연결도 ‘재연결 필요’로 표시한다.
 
 ### 묶음마다 확인할 소유자·RLS·권한

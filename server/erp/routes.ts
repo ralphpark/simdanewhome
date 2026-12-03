@@ -19,6 +19,7 @@ export function registerTaxInvoiceRoutes(
   reconcileCrm?: CrmService["reconcile"],
   maintainSignatures?: () => Promise<void>,
   syncSubscriptions?: () => Promise<{locked:boolean;processed:number;drafts:number;failed:number}>,
+  maintainDrive?: () => Promise<void>,
 ) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
@@ -47,8 +48,9 @@ export function registerTaxInvoiceRoutes(
   if (maintainSignatures) {
     app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
       try {
-        await maintainSignatures();
-        res.json({ ok: true });
+        const [sign, drive] = await Promise.allSettled([maintainSignatures(), maintainDrive?.()]);
+        if (sign.status === "rejected") throw sign.reason;
+        res.json({ ok: true, ...(drive.status === "rejected" && {drivePending:true}) });
       } catch {
         res.status(503).json({ message: "서명 송달 원장을 다시 확인해 주세요." });
       }

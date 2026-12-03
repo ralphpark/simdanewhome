@@ -751,9 +751,9 @@ test("세션 잠금은 경합 시 작업을 건너뛰고 실패 시에도 동일
     assert.deepEqual(releases, [scenario === "해제 실패"]);
   }
 });
-test("01→02→03→03-R1→04 SQL에서 교체하는 CHECK는 이전 항목을 보존하고 기존 제약만 해제한다", () => {
+test("01→02→03→03-R1→04→05 SQL에서 교체하는 CHECK는 이전 항목을 보존하고 기존 제약만 해제한다", () => {
   const read = (name: string) => readFileSync("docs/erp/PHASE" + name + ".sql", "utf8");
-  const sqls = ["2A-01", "2A-02", "2A-03", "2A-03-R1", "2A-04"].map(read);
+  const sqls = ["2A-01", "2A-02", "2A-03", "2A-03-R1", "2A-04", "2A-05"].map(read);
   const before = [read("1BP-A"), read("1BP-B"), read("1C-04")].join("\n");
   const defs = new Map<string, string>([[
     "erp_mcp_write_receipts_tool_name_check",
@@ -779,6 +779,15 @@ test("01→02→03→03-R1→04 SQL에서 교체하는 CHECK는 이전 항목을
       }
       defs.delete(old);
     }
+  }
+  const ddlNames = new Set<string>();
+  for (const file of sqls) {
+    for (const found of file.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) (?:public\.)?(\w+)/gi)) {
+      assert.ok(!ddlNames.has(found[1]), found[1]); ddlNames.add(found[1]);
+    }
+  }
+  for (const name of ["connections","links","copies","destinations","oauth_states"]) {
+    assert.ok(sqls[5].includes("'public.erp_drive_"+name+"'::regclass"));
   }
   assert.match(sqls[3], /ADD COLUMN requester_name text, ADD COLUMN approver_name text/);
   const sql = sqls[4], checks = sql.slice(sql.indexOf("FOREACH t IN ARRAY"));

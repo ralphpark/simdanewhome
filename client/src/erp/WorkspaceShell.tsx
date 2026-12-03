@@ -111,6 +111,7 @@ function appMenu(location: string, owner: boolean): { app: AppKey; name: string;
     const profile = location === "/erp/me";
     return { app: "settings", name: profile ? "내 정보" : "설정", items: [
       ...(owner ? [{ label: "직원 관리", path: staffPath, selected: location.startsWith(staffPath) }] : []),
+      { label: "연결된 드라이브", path: "/erp/settings/drive", selected: location==="/erp/settings/drive" },
       { label: "Claude 연결", path: claudePath, selected: location===claudePath },
       { label: "내 정보", path: "/erp/me", selected: profile },
     ] };

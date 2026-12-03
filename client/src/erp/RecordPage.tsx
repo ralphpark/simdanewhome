@@ -1,3 +1,4 @@
+import {DriveFiles} from "./Drive";
 import { ClientFinance } from "./Payments";
 import { useState, useSyncExternalStore } from "react";
 import { useSearch } from "wouter";
@@ -191,11 +192,12 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
         </div>}</div>
         <span aria-hidden="true" className="erp-record-initial">{recordInitial(name)}</span>
       </header>
-      {!edit && client ? <ClientRead values={shown} staff={staff.data ?? []} mobile={mobile} tab={tab} onTab={setTab} siteCount={client.siteCount} sites={siteCards} />
+      {!edit && client ? <ClientRead documents={<DriveFiles entity="client" id={client.id} archived={!!client.archivedAt}/>} values={shown} staff={staff.data ?? []} mobile={mobile} tab={tab} onTab={setTab} siteCount={client.siteCount} sites={siteCards} />
         : <><form noValidate id="erp-record-form" onSubmit={e => { e.preventDefault(); void save(); }}>
           <ErpForm sections={sections} values={shown} edit={edit} errors={fields} disabled={saving} staff={staff.data ?? []}
             onField={(key, v) => { setValues(current => ({ ...current, [key]: v })); setFields(current => ({ ...current, [key]: "" })); }} />
         </form>{siteCards && <div className="erp-edit-sites">{siteCards}</div>}</>}
+      {row && !edit && kind==="sites" && <DriveFiles entity="site" id={row.id} archived={!!row.archivedAt}/>}
     </article>{row && <Chatter archived={!!row.archivedAt} id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
   </div>;
 }
@@ -229,31 +231,32 @@ const [basic, billing, tax, memo] = groups.clients;
 const contactFields = basic.fields.filter(field => ["contactPerson", "phone", "email", "address"].includes(field.key));
 const ownerFields = basic.fields.filter(field => field.key === "ownerStaffId");
 const clientTabs = ["현장", billing.title, tax.title, "문서", memo.title];
-function ClientRead({ values, staff, mobile, tab, onTab, siteCount, sites }: {
+function ClientRead({ values, staff, mobile, tab, onTab, siteCount, sites, documents }: {
+  documents: React.ReactNode;
   values: Values; staff: StaffOption[]; mobile: boolean; tab: string; onTab: (tab: string) => void; siteCount: number; sites: React.ReactNode;
 }) {
   function group(section: FieldGroup) { return <ReadGroup section={section} values={values} staff={staff} />; }
   if (mobile) return <div className="erp-record-groups">{sites}
     {group({ title: "연락", fields: [...contactFields, ...ownerFields] })}{group(billing)}
     {[tax, memo].map(section => <details className="erp-record-disclosure" key={section.title}><summary>{section.title}</summary>{group(section)}</details>)}
-    <div className="erp-record-planned">문서 <span>2A 준비 중</span></div>
+    {documents}
   </div>;
   const selected = [billing, tax, memo].find(section => section.title === tab);
   return <><div className="erp-record-overview">{group({ title: "연락", fields: contactFields })}
     {group({ title: "담당·청구", fields: [...ownerFields, ...billing.fields] })}</div>
     <div className="erp-record-tabs" role="tablist" aria-label="거래처 정보">
       {clientTabs.map((title, i) => <button key={title} id={"erp-tab-" + i} role="tab" type="button" aria-selected={tab === title}
-        tabIndex={tab === title ? 0 : -1} aria-controls={title === tab ? "erp-tab-panel" : undefined} disabled={title === "문서"} onClick={() => onTab(title)}
+        tabIndex={tab === title ? 0 : -1} aria-controls={title === tab ? "erp-tab-panel" : undefined} onClick={() => onTab(title)}
         onKeyDown={event => {
-          const choices = clientTabs.filter(item => item !== "문서");
+          const choices = clientTabs;
           const index = choices.indexOf(title);
           const next = { ArrowRight: (index + 1) % choices.length, ArrowLeft: (index + choices.length - 1) % choices.length, Home: 0, End: choices.length - 1 }[event.key];
           if (next === undefined) return;
           event.preventDefault(); onTab(choices[next]); document.getElementById("erp-tab-" + clientTabs.indexOf(choices[next]))?.focus();
-        }}>{title}{title === "현장" ? " " + siteCount : title === "문서" ? " (준비 중)" : ""}</button>)}
+        }}>{title}{title === "현장" ? " " + siteCount : ""}</button>)}
     </div>
     <div className="erp-record-pane" role="tabpanel" id="erp-tab-panel" aria-labelledby={"erp-tab-" + clientTabs.indexOf(tab)}>
-      {selected ? group(selected) : sites}
+      {selected ? group(selected) : tab==="문서" ? documents : sites}
     </div>
   </>;
 }

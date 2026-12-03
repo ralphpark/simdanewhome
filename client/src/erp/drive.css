@@ -1,0 +1,12 @@
+.drive-page,.drive-panel{min-width:0;overflow-wrap:anywhere}
+.drive-page article,.drive-panel{padding:1rem;margin-block:1rem;border:1px solid #d8e1dc;border-radius:.6rem}
+.drive-page article h2,.drive-panel h2{font-size:1.12rem;margin:0 0 .7rem}
+.drive-page small{font-size:.82rem;color:#355747}
+.drive-panel label,.drive-page label{display:block;margin-block:.5rem}
+.drive-panel select,.drive-page input:not([type=checkbox]){display:block;max-width:100%;width:min(100%,26rem);padding:.4rem}
+.drive-page button,.drive-panel button,.drive-picker button,.drive-page input:not([type=checkbox]),.drive-panel select,.drive-page label:has(input[type=checkbox]){min-height:44px}
+.drive-page button,.drive-panel button,.drive-picker button{padding:.5rem .8rem;border:1px solid #a0b4a8;border-radius:.4rem;margin:.15rem;background:white}
+.drive-picker{width:min(95vw,60rem);height:min(86dvh,50rem);padding:.5rem;border:1px solid #829488;border-radius:.5rem}
+.drive-picker::backdrop{background:#16231d99}.drive-picker header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.drive-picker iframe{border:0;width:100%;height:calc(100% - 3.4rem)}
+.drive-panel a{display:inline-flex;min-height:44px;align-items:center}
