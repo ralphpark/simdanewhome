@@ -1067,3 +1067,21 @@ test("내 비밀번호 변경과 대표 초기화는 직원 변경·MCP 폐기�
     }
   }
 });
+
+test("영업 CSV·기회는 직원 세션, 봇은 등록 팀과 연결 직원이 필요하며 다른 직원의 제안을 저장하지 않는다",async()=>{
+  let calls=0;
+  const crm={toolRows:async(tool:string,q:string,offset:number,limit:number)=>{
+    assert.deepEqual([tool,q,offset,limit],["find_opportunities","정원",20,20]);calls++;return {items:[],hasMore:false};
+  },create:async()=>{throw Error("차단된 저장");}} as unknown as ErpStore["crm"];
+  const router=createErpRouter(fixtureStore({crm,linkedStaff:async user=>user==="U12345678"?member:undefined}),{ERP_BOT_TOKEN:"fixture",ERP_SLACK_TEAM_ID:"T1"});
+  for(const path of ["/opportunities","/tasks","/opportunities/export","/tasks/export"]){
+    assert.equal((await request(router,{path})).status,401);
+  }
+  const read={path:"/bot/crm/find_opportunities?q=정원&page=2",header:"Bearer fixture",team:"T1",slackUser:"U12345678"};
+  assert.equal((await request(router,{...read,header:undefined})).status,401);
+  assert.equal((await request(router,{...read,team:"T2"})).status,403);
+  assert.equal((await request(router,{...read,slackUser:"U87654321"})).status,403);
+  assert.deepEqual((await request(router,read)).body,{items:[],hasMore:false});assert.equal(calls,1);
+  const wrong=await request(router,{path:"/bot/crm/create_opportunity",method:"POST",header:read.header,team:"T1",body:{slackUserId:read.slackUser,title:"정원",requestKey:member.id,expectedStaffId:"00000000-0000-4000-8000-000000000099"}});
+  assert.equal(wrong.status,409);
+});

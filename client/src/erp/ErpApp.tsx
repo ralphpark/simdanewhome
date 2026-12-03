@@ -22,6 +22,8 @@ import { MyProfile, StaffPages } from "./StaffPages";
 import { Brand, ErpShell, Launcher } from "./WorkspaceShell";
 import "./theme.css";
 import "./erp.css";
+import "./crm.css";
+import {CrmBoard,CrmRecord,CrmTasks} from "./Crm";
 import "./list.css";
 import "./record.css";
 import "./staff.css";
@@ -85,6 +87,9 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/payple/:id?">{p=>me.role==="owner"?<PayplePage key={p.id} id={p.id} staffId={me.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
+      <Route path="/erp/crm"><CrmBoard me={me}/></Route>
+      <Route path="/erp/crm/tasks"><CrmTasks staffId={me.id}/></Route>
+      <Route path="/erp/crm/:id">{p=><CrmRecord id={p.id} me={me}/>}</Route>
       <Route path="/erp/bills"><BillsPage me={me}/></Route>
       <Route path="/erp/bills/new"><NewBill/></Route>
       <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>

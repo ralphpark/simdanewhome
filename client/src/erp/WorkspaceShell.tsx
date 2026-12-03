@@ -1,3 +1,4 @@
+import {TodayTasks} from "./Crm";
 import { PaypleCard } from "./Payple";
 import { TodayFinance } from "./Payments";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -15,7 +16,7 @@ const staffPath = "/erp/settings/staff";
 const company = "주식회사 에스아이엠지오";
 const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }[] = [
   { key: "clients", path: "/erp/clients" },
-  { key: "crm", stage: "2A" },
+  { key: "crm", path: "/erp/crm" },
   { key: "quote", stage: "2A", mobileLabel: "견적·서명" },
   { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
   { key: "bank", path: "/erp/bank" },
@@ -75,6 +76,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
           ? <ErpLink key={key} href={key==="settings" && me.role!=="owner" ? claudePath : path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
+      {!search && <TodayTasks owner={me.role==="owner"}/>}
       {!search && <TodayFinance/>}
       {!search && me.role==="owner" && <PaypleCard/>}
       {!visible.length && <p className="erp-launch-no-results" role="status">검색한 이름의 앱이 없습니다.</p>}
@@ -87,6 +89,7 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : claudePath };
+  if (location.startsWith("/erp/crm")) return {app:"crm",name:appIcons.crm.label,items:[{label:"영업 기회",path:"/erp/crm",selected:location!=="/erp/crm/tasks"},{label:"할 일 목록",path:"/erp/crm/tasks",selected:location==="/erp/crm/tasks"}]};
   if (location.startsWith("/erp/receivables")) return {app:"receivables",name:"미수금",items:[{label:"공급월별 미수",path:"/erp/receivables",selected:true}]};
   if (location.startsWith("/erp/bank")) return { app: "bank", name: appIcons.bank.label, items: [
     { label: "은행 원장", path: "/erp/bank", selected: location === "/erp/bank" },

@@ -40,7 +40,7 @@ export function log(message: string, source = "express") {
 
 export const app = express();
 const erpStore = new DrizzleErpStore(db);
-registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync());
+registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync(), () => erpStore.crm.reconcile());
 
 installBodyParsers(app);
 
@@ -48,7 +48,7 @@ app.use(apiLogger(log));
 
 // 라우트와 에러 처리까지 붙인 앱. Vercel 함수(server/vercel.ts)와 로컬 서버가 같이 쓴다
 export async function setupApp(): Promise<Server> {
-  const server = await registerRoutes(app);
+  const server = await registerRoutes(app,(source,id)=>erpStore.crm.intake(source,id));
   const secret = process.env.SESSION_SECRET!;
   app.use(mcpRoutes(new McpAccess(pool,secret),erpStore,secret));
   app.use(["/api/mcp","/api/oauth","/api/erp/me/claude-connections","/api/erp/claude-confirm"],mcpError);

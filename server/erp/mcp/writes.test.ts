@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { clientInput } from "../../../shared/erp-validation";
 import { snapshot, snapshotMatches } from "../billing-domain";
 import {
-  erpActivity,
+  erpActivity, erpOpportunities, erpTasks,
   erpApprovals,
   erpBillIssueAttempts,
   erpBills,
@@ -20,7 +20,7 @@ import { DrizzleErpStore } from "../store";
 import { BillingService } from "../billing-service";
 import { fixtureDatabase } from "../test-helpers/billing-fixture";
 import { reviewConfirmation, writePreview } from "./confirm";
-import { type Authority, readScope, requestScope, resource } from "./oauth";
+import { type Authority, crmScope, readScope, requestScope, resource } from "./oauth";
 import { prepareCommand, writeContracts } from "./write-input";
 
 const secret = "test-only-confirmation-key", session = "employee-session", email = "invoice@example.invalid";
@@ -38,10 +38,12 @@ function setup(t: TestContext) {
     expiresAt: 2e9,
     clientId: "fixture",
   };
-  const state = { connected: true };
+  const state = { connected: true, crm: true };
   const memory = fixtureDatabase((stmt, params, tables) => {
     if (/SELECT g.id FROM erp_mcp_connections/.test(stmt)) {
-      assert.deepEqual(params, [authority.connectionId, staffId, resource, requestScope, requestScope]);
+      const scopes=params.includes(crmScope)?[requestScope,crmScope]:[requestScope];
+      assert.deepEqual(params, [authority.connectionId, staffId, resource, ...scopes,...scopes]);
+      if(scopes.includes(crmScope) && !state.crm) return [];
       assert.match(stmt, /g.revoked_at IS NULL.*g.expires_at>clock_timestamp\(\)/s);
       assert.match(stmt, /t.consumed_at IS NULL AND t.expires_at>clock_timestamp\(\)/);
       return state.connected ? [{ id: authority.connectionId }] : [];
@@ -264,7 +266,7 @@ test("과세·면세·부가세 포함의 원 단위 계산과 불명확한 금�
   assert.throws(() =>
     prepareCommand("create_bill_draft", { ...s.draft, items: Array(17).fill(s.draft.items[0]) })
   );
-  assert.deepEqual(Object.keys(writeContracts), ["add_note", "create_bill_draft", "request_bill_approval"]);
+  assert.deepEqual(Object.keys(writeContracts), ["add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity"]);
 });
 
 test("최대 16개 품목도 확인표가 전송 한도 안에 들고 ERP에서 원문을 확인할 수 있다", async (t) => {
@@ -443,4 +445,23 @@ test("묶음 B 운영 SQL과 설계서의 표 수·업무 메모 저장 위치�
   assert.deepEqual(tables.sort(), ["erp_mcp_connections", "erp_mcp_tokens", "erp_mcp_write_receipts"]);
   assert.match(design, new RegExp("A 5 / B " + tables.length + "\\b"));
   assert.ok(design.includes("업무 메모는 기존 ERP 활동 메모에 저장한다."));
+});
+
+test("영업 쓰기는 별도 동의와 요청자 ERP 확정이 필요하고 조회한 버전과 연결 권한을 다시 확인한다",async t=>{
+  const s=setup(t),input={title:"정원 방문",requestKey:randomUUID()};
+  await assert.rejects(s.preview("create_opportunity",input),{status:403});
+  s.authority.scopes.push(crmScope);
+  const p=await s.preview("create_opportunity",input), {csrf}=await p.review();
+  assert.deepEqual(s.rows(erpOpportunities),[]);
+  await assert.rejects(p.run(csrf,s.other),{status:403});
+  s.state.crm=false;
+  await assert.rejects(p.run(csrf),{status:403});s.state.crm=true;
+  await Promise.all([p.run(csrf),p.run(csrf)]);assert.equal(s.rows(erpOpportunities).length,1);
+  const {id}=s.rows(erpOpportunities)[0],task={entity:"opportunity",entityId:id,body:"지원 일정",dueOn:"2026-12-08",requestKey:randomUUID()};
+  const stale=await s.preview("schedule_activity",task),checked=await stale.review();
+  await s.store.crm.update(id,s.other,{expectedVersion:1,title:"기한 협의"});
+  await assert.rejects(stale.run(checked.csrf),{status:409});
+  const fresh=await s.preview("schedule_activity",task);
+  assert.deepEqual(s.rows(erpTasks),[]);await fresh.run((await fresh.review()).csrf);
+  assert.deepEqual(s.rows(erpTasks).map(r=>[r.entityId,r.assignedTo,r.body]),[[id,s.authority.staffId,task.body]]);
 });

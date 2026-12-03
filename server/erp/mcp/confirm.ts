@@ -13,8 +13,8 @@ import { conflict } from "../billing-domain";
 import { ErpStoreError } from "../error";
 import type { ErpStore } from "../store";
 import { toolResult } from "../tool-reads";
-import { type Authority, issuer, requestScope } from "./oauth";
-import { prepareCommand, type WriteCommand } from "./write-input";
+import { type Authority, crmScope, issuer, requestScope } from "./oauth";
+import { crmWrite, prepareCommand, type WriteCommand } from "./write-input";
 import type { Review, TicketActor } from "./write-store";
 
 type Ticket = { user: TicketActor; command: WriteCommand; version: string; until: number };
@@ -49,6 +49,8 @@ function publicPreview(view: ConfirmDetail) {
     warning: confirmationWarning,
     target: publicLabel(view.target),
     targetId: view.targetId,
+    ...(view.dueOn && {dueOn:view.dueOn}),
+    ...(view.source && {source:view.source,expectedWon:view.expectedWon}),
     ...(view.entity && { entity: view.entity }),
     ...(view.version && { version: view.version }),
     ...(view.billNo && { billNo: publicText(view.billNo) }),
@@ -81,14 +83,14 @@ export async function writePreview(
   args: unknown,
   secret: string,
 ) {
-  if (!auth.scopes.includes(requestScope)) throw new ErpStoreError(403, "작성 미리보기 동의가 필요합니다.");
+  if (!auth.scopes.includes(requestScope) || (crmWrite(tool) && !auth.scopes.includes(crmScope))) throw new ErpStoreError(403, "작성 미리보기 동의가 필요합니다.");
   const command = prepareCommand(tool, args);
   if ("clarification" in command) {
     return toolResult({ preview: { warning: confirmationWarning, clarification: command.clarification } });
   }
   const user: TicketActor = { staffId: auth.staffId, connectionId: auth.connectionId, role: auth.role };
   const review = await store.withMcpWrite(async (unit) => {
-    await unit.authorize(user);
+    await unit.authorize(user,crmWrite(command.tool));
     return unit.inspect(user, command);
   });
   const until = Date.now() + 300000;
@@ -124,7 +126,7 @@ export async function reviewConfirmation(
     }
   }
   return store.withMcpWrite(async (unit) => {
-    await unit.authorize(user);
+    await unit.authorize(user,crmWrite(command.tool));
     const hash = hmac(secret, "mcp-command", JSON.stringify(command)).toString("hex");
     if (await unit.alreadySaved(staffId, command.input.requestKey, hash)) {
       fresh();
@@ -144,7 +146,7 @@ export async function reviewConfirmation(
     }
     const resultId = await unit.save(user, command, review);
     await unit.finish(user, command, hash, resultId);
-    await unit.authorize(user);
+    await unit.authorize(user,crmWrite(command.tool));
     fresh();
     return { saved: true };
   });

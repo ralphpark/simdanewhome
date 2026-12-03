@@ -4,7 +4,7 @@ import type { BankInput, BankReviewSnapshot } from "./erp-bank";
 import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
 import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
-import { billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
+import { opportunityStages, opportunitySources, billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
 const recordColumns = () => ({
@@ -391,3 +391,38 @@ export const erpBillBankMatches = pgTable("erp_bill_bank_matches", {
   check("erp_match_method",sql`(method='manual' AND confirmed_by IS NOT NULL AND evidence IS NULL) OR (method='auto' AND confirmed_by IS NULL AND evidence IS NOT NULL AND evidence IN ('bill_number','verified_payer_alias') AND rule_version IS NOT NULL AND fee_won=0 AND origin='match')`),
   check("erp_match_release",sql`(released_at IS NULL AND released_by IS NULL AND release_reason IS NULL) OR (released_at>=confirmed_at AND released_at IS NOT NULL AND release_reason IS NOT NULL AND (released_by IS NOT NULL OR release_reason IN ('bill_rejected','bill_withdrawn','bill_failed')))`),
 ]).enableRLS();
+
+export const erpOpportunities = pgTable("erp_opportunities", {
+  ...recordColumns(), title: text("title").notNull(),
+  clientId: uuid("client_id").references(() => erpClients.id), siteId: uuid("site_id"),
+  source: text("source", { enum: opportunitySources }).notNull(), sourceId: text("source_id"),
+  contactName: text("contact_name"), contactEmail: text("contact_email"), contactPhone: text("contact_phone"),
+  stage: text("stage", { enum: opportunityStages }).notNull().default("inquiry"),
+  expectedWon: bigint("expected_won", { mode: "number" }), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
+  lostReason: text("lost_reason"), version: integer("version").notNull().default(1),
+  creationKey: uuid("creation_key"), createdBy: uuid("created_by").references(() => erpStaff.id), inputHash: text("input_hash"),
+}, t => [
+  unique("erp_opportunity_source").on(t.source,t.sourceId), unique("erp_opportunity_create").on(t.createdBy,t.creationKey),
+  foreignKey({columns:[t.siteId,t.clientId], foreignColumns:[erpSites.id,erpSites.clientId]}),
+  check("erp_opportunity_site",sql`${t.siteId} IS NULL OR ${t.clientId} IS NOT NULL`),
+  check("erp_opportunity_amount",sql`${t.expectedWon} BETWEEN 0 AND 9007199254740991`),
+  check("erp_opportunity_source_type",sql`source IN ('booking','b2b','phone','referral','email','other') AND (source IN ('booking','b2b'))=(source_id IS NOT NULL)`),
+  check("erp_opportunity_stage",sql`stage IN ('inquiry','consult','sent','signed','lost') AND (stage='lost')=(lost_reason IS NOT NULL) AND version>0`),
+  index("erp_opportunity_board").on(t.stage,t.assignedTo,t.updatedAt,t.id).where(sql`archived_at IS NULL`),
+]).enableRLS();
+export const erpTasks = pgTable("erp_tasks", {
+  ...recordColumns(), entity: text("entity", {enum:["opportunity","client","site"]}).notNull(), entityId: uuid("entity_id").notNull(),
+  assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id), dueOn: date("due_on").notNull(), body: text("body").notNull(), eventKey: text("event_key").unique(),
+  version: integer("version").notNull().default(1), completedAt: time("completed_at"), completedBy: uuid("completed_by").references(() => erpStaff.id),
+  creationKey: uuid("creation_key").notNull(), createdBy: uuid("created_by").notNull().references(() => erpStaff.id), inputHash:text("input_hash").notNull(),
+}, t => [
+  unique("erp_task_create").on(t.createdBy,t.creationKey),
+  check("erp_task_complete",sql`(completed_at IS NULL)=(completed_by IS NULL) AND version>0 AND entity IN ('opportunity','client','site')`),
+  index("erp_tasks_today").on(t.assignedTo,t.dueOn,t.id).where(sql`completed_at IS NULL AND archived_at IS NULL`),
+  index("erp_task_target").on(t.entity,t.entityId,t.dueOn),
+]).enableRLS();
+export const erpCrmIntake = pgTable("erp_crm_intake", {
+  id: integer("id").primaryKey(), activeFrom:time("active_from").notNull().defaultNow(),
+}, t=>[check("erp_crm_intake_one",sql`id=1`)]).enableRLS();
+export type Opportunity = typeof erpOpportunities.$inferSelect;
+export type CrmTask = typeof erpTasks.$inferSelect;

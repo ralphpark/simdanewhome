@@ -1,3 +1,4 @@
+import {acknowledgeIntake} from "./erp/crm";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
@@ -41,7 +42,7 @@ const updateMediaMentionSchema = insertMediaMentionSchema.partial().refine(
   "수정할 항목을 입력해주세요",
 );
 
-export async function registerRoutes(app: Express): Promise<Server> {
+export async function registerRoutes(app: Express, intake?: (source:"booking"|"b2b",id:string)=>Promise<void>): Promise<Server> {
   // Setup authentication
   setupAuth(app);
   registerSiteImageRoutes(app, storage, isAuthenticated);
@@ -82,17 +83,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = insertBookingSchema.parse(req.body);
       const booking = await storage.createBooking(validatedData);
       
-      const emailResults = await Promise.allSettled([
-        sendBookingNotification(booking),
-        sendBookingConfirmation(booking),
-      ]);
-      emailResults.forEach((result, index) => {
-        if (result.status === "rejected") {
-          console.error(`Failed to send booking ${index === 0 ? "notification" : "confirmation"} email:`, result.reason);
-        }
-      });
-      
-      res.json(booking);
+      res.json(await acknowledgeIntake("booking", booking, sendBookingNotification, sendBookingConfirmation, intake));
     } catch (error) {
       console.error("Create booking error:", error);
       res.status(400).json({ error: "Invalid booking data" });
@@ -142,17 +133,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = insertB2bProposalSchema.parse(req.body);
       const proposal = await storage.createB2bProposal(validatedData);
       
-      const emailResults = await Promise.allSettled([
-        sendB2BProposalNotification(proposal),
-        sendB2BProposalConfirmation(proposal),
-      ]);
-      emailResults.forEach((result, index) => {
-        if (result.status === "rejected") {
-          console.error(`Failed to send B2B proposal ${index === 0 ? "notification" : "confirmation"} email:`, result.reason);
-        }
-      });
-      
-      res.json(proposal);
+      res.json(await acknowledgeIntake("b2b", proposal, sendB2BProposalNotification, sendB2BProposalConfirmation, intake));
     } catch (error) {
       console.error("Create B2B proposal error:", error);
       res.status(400).json({ error: "Invalid proposal data" });

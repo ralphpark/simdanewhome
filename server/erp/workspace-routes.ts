@@ -1,3 +1,4 @@
+import {crmWebRoutes, crmBotRoutes} from "./crm-routes";
 import { toolReads } from "./tool-reads";
 import { depositSource, slackBankPreview } from "../../shared/erp-slack-bank";
 import { paypleWebRoutes, paypleBotRoutes } from "./payple-routes";
@@ -24,9 +25,9 @@ const staffInput = z.object({
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
-const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill","bank_import"]), id: uuid }).strict();
+const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill","bank_import","opportunity","task"]), id: uuid }).strict();
 const noteInput = activityQuery.extend({
-  entity: z.enum(["client", "site", "channel", "staff", "bill"]),
+  entity: z.enum(["client", "site", "channel", "staff", "bill", "opportunity", "task"]),
   note: activityNoteInput,
 });
 const loginInput = z.object({ login: loginName, password: z.string().min(1).max(256) }).strict();
@@ -127,10 +128,11 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     if (owner && staff.role !== "owner") throw new ErpStoreError(403, "지정된 대표만 처리할 수 있습니다.");
     return staff;
   }
+  router.use("/bot/crm", (req,_res,next)=>{bankTeam(req);next();}, crmBotRoutes(store, linked));
   const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
   function bankTeam(req: Request) {
     if (!env.ERP_SLACK_TEAM_ID) {
-      throw new ErpStoreError(503, "입금 자료를 받을 슬랙 워크스페이스를 설정해 주세요.");
+      throw new ErpStoreError(503, "ERP에 연결할 슬랙 워크스페이스를 설정해 주세요.");
     }
     if (req.get("X-ERP-Slack-Team-Id") !== env.ERP_SLACK_TEAM_ID) {
       throw new ErpStoreError(403, "등록된 슬랙 워크스페이스만 이용할 수 있습니다.");
@@ -265,7 +267,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     const user = slackUserId.safeParse(req.params.slackUserId);
     const staff = user.success && await store.linkedStaff(user.data);
     if (!staff) throw new ErpStoreError(404, "연결된 ERP 직원을 찾을 수 없습니다.");
-    res.json({ name: staff.name, role: staff.role });
+    res.json({ name: staff.name, role: staff.role, ...(req.query.identity==="1" && {id:staff.id}) });
   }));
   router.use("/bot", recordWrites(store, true));
   const missing: RequestHandler = (_req, res) => { res.status(404).json({ message: "ERP 경로를 찾을 수 없습니다." }); };
@@ -287,6 +289,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     res.json(staff);
   }));
   router.use(requireErp(store));
+  router.use(crmWebRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);
@@ -515,7 +518,7 @@ function recordWrites(store: ErpStore, bot: boolean) {
   }
   router.post("/activity/note", write(async (body, _id, actor, role) => {
     const { entity, id, note } = noteInput.parse(body);
-    if (bot && (entity === "staff" || entity === "bill")) throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
+    if (bot && (entity === "staff" || entity === "bill" || entity === "opportunity" || entity === "task")) throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
     assertActivityAccess(entity, role);
     await store.note(entity, id, note, actor);
     return { success: true };

@@ -82,6 +82,8 @@ function contract(description: string, keys: Field[], paged = true, required: Fi
   };
 }
 export const contracts = {
+  find_opportunities: contract("영업 기회·단계·담당·금액을 조회합니다.", ["name"]),
+  find_tasks: contract("미완료 할 일과 기한을 조회합니다.", []),
   find_customers: contract("거래처 이름으로 조회합니다.", ["name"], true, ["name"]),
   find_sites: contract("현장 이름 또는 거래처 번호로 조회합니다.", ["name", "clientId"]),
   find_channels: contract("채널별 결제 수단, 정산 은행과 계좌 별칭을 조회합니다.", ["site"]),

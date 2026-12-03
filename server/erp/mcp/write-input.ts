@@ -1,3 +1,4 @@
+import {crmCommand,activityCommand,manualSources} from "../../../shared/erp-crm";
 import { z } from "zod";
 import { billIndustries } from "../../../shared/erp-billing";
 import { taxTypes } from "../../../shared/erp-options";
@@ -68,6 +69,8 @@ export const writeContracts = {
       ["billId", "expectedVersion", "requestKey"],
     ),
   },
+  create_opportunity: {description:"내가 담당할 영업 기회를 미리 봅니다. ERP 확정 뒤 저장합니다.",json:json({title:{type:"string"},source:{type:"string",enum:manualSources},expectedWon:{type:"integer",minimum:0},requestKey:requestKeyField},["title","requestKey"])},
+  schedule_activity: {description:"선택한 기회에 내가 수행할 할 일을 미리 봅니다. ERP 확정 뒤 저장합니다.",json:json({entity:{type:"string",enum:["opportunity"]},entityId:uuidField,body:{type:"string"},dueOn:{type:"string",format:"date"},requestKey:requestKeyField},["entity","entityId","body","dueOn","requestKey"])},
 } satisfies Record<WriteTool, { description: string; json: object }>;
 // The SDK may reject the JSON schema before our tool handler runs.
 export function draftLimitReason(raw: unknown) {
@@ -85,13 +88,18 @@ export function draftLimitReason(raw: unknown) {
     }
   }
 }
+export const crmWrite = (name:string) => name==="create_opportunity" || name==="schedule_activity";
 export const isWriteTool = (name: string): name is WriteTool => Object.hasOwn(writeContracts, name);
 type Draft = z.infer<typeof draftPreviewInput> & { siteId?: string };
 export type WriteCommand =
+  | { tool:"create_opportunity";input:z.infer<typeof crmCommand> }
+  | { tool:"schedule_activity";input:z.infer<typeof activityCommand> }
   | { tool: "add_note"; input: z.infer<typeof note> }
   | { tool: "create_bill_draft"; input: Draft }
   | { tool: "request_bill_approval"; input: z.infer<typeof approval> };
 export function prepareCommand(tool: WriteTool, raw: unknown): WriteCommand | { clarification: string } {
+  if(tool==="create_opportunity") return {tool,input:crmCommand.parse(raw)};
+  if(tool==="schedule_activity") return {tool,input:activityCommand.parse(raw)};
   if (tool === "add_note") return { tool, input: note.parse(raw) };
   if (tool === "request_bill_approval") return { tool, input: approval.parse(raw) };
   const { siteId, requestKey, ...invoice } = draft.parse(raw);

@@ -59,12 +59,13 @@ export async function answerQuestion(context: string[], question: string, call: 
   let historyRoute: ModelRoute | undefined;
   let restarts = 0;
   let hasClientLookup = false;
-  const primaryOnly=role==="deposits" || financialQuestion(question);
+  const primaryOnly=role==="crm" || role==="deposits" || financialQuestion(question);
   for (let round = 1; round <= 6; round++) {
     let result:Awaited<ReturnType<ModelCall>>;
     try {
       result=await call({system:roleSystem,messages,tools:availableTools,max_tokens:8000},historyRoute,primaryOnly);
     } catch(error) {
+      if(role==="crm" && isCreditError(error)) return "영업 업무 모델을 지금 이용할 수 없습니다. 잠시 뒤 다시 요청해 주세요.";
       if(primaryOnly && isCreditError(error)) return "입금 업무 모델을 지금 이용할 수 없습니다. 잠시 뒤 다시 요청해 주세요.";
       throw error;
     }

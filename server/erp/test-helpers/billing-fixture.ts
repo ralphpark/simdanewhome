@@ -14,13 +14,15 @@ import {
   erpSites,
   erpStaff,
 } from "../../../shared/erp-schema";
+import { bookings, b2bProposals } from "../../../shared/schema";
+import { erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -62,6 +64,10 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
     if (m) return value(m[1]) == null;
     m = text.match(/^(\S+) in \((.+)\)$/);
     if (m) return m[2].split(", ").some((p) => value(p) === value(m![1]));
+    m = text.match(/^(\S+) ilike (\S+)$/);
+    if (m) return String(value(m[1]) ?? "").toLowerCase().includes(String(value(m[2])).slice(1,-1).replace(/\\(.)/g,"$1").toLowerCase());
+    m = text.match(/^(\S+) >= (\S+)$/);
+    if (m) return new Date(value(m[1])).getTime() >= new Date(value(m[2])).getTime();
     m = text.match(/^(\S+) (=|<>|<=) (\S+)$/);
     if (m)
       return m[2] === "="
@@ -85,10 +91,10 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
         condition: SQL | undefined,
         changes: Row = {},
         returns = fields,
-        max = Infinity;
+        max = Infinity, skip = 0, ignoreConflicts = false;
       let batchRows: Row[] | undefined;
       let paypleOrder: {key:string; desc:boolean}[]=[];
-      const joins: { table: Table; on: SQL }[] = [];
+      const joins: { table: Table; on: SQL; left?: boolean }[] = [];
       const query = {
         from(t: Table) {
           table = t;
@@ -102,6 +108,12 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
           joins.push({ table, on });
           return query;
         },
+        leftJoin(table: Table, on: SQL) {
+          joins.push({table,on,left:true});
+          return query;
+        },
+        $dynamic() { return query; },
+        offset(n: number) { skip=n; return query; },
         set(r: Row) {
           changes = r;
           return query;
@@ -129,6 +141,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
           return query;
         },
         onConflictDoNothing() {
+          ignoreConflicts=true;
           return query;
         },
         returning(f?: Row) {
@@ -143,9 +156,10 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
             let contexts: Row[] = stored.map((r) => ({ [tab]: r }));
             for (const join of joins) {
               const jt = name(join.table);
-              contexts = contexts.flatMap((c) =>
-                all[jt].map((r) => ({ ...c, [jt]: r })).filter((c) => predicate(join.on, c)),
-              );
+              contexts = contexts.flatMap((c) => {
+                const matches=all[jt].map((r) => ({ ...c, [jt]: r })).filter((joined) => predicate(join.on, joined));
+                return matches.length || !join.left ? matches : [{...c,[jt]:null}];
+              });
             }
             contexts = contexts.filter((c) => predicate(condition, c));
             if (paypleOrder.length) contexts.sort((a,b)=>{
@@ -155,13 +169,18 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
               }
               return 0;
             });
-            contexts=contexts.slice(0,max);
+            contexts=contexts.slice(skip,skip+max);
             if (kind === "insert") {
               locks.push("insert "+tab);
               const defaults = Object.fromEntries(Object.keys(getTableColumns(table)).map((k) => [k, null]));
               contexts = [];
               for (const values of batchRows ?? [changes]) {
                 const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...values };
+                if (table === erpOpportunities || table === erpTasks) r.version ??= 1;
+                if (table === erpOpportunities) {
+                  r.stage ??= "inquiry";
+                  if (ignoreConflicts && r.sourceId && stored.some(s=>s.source===r.source && s.sourceId===r.sourceId)) continue;
+                }
                 if (table === erpBills)
                   Object.assign(r, { status: "draft", paymentVersion:1, contentVersion: 1, billNo: "ERP-" + (stored.length + 1) });
                 if (table === erpBankTransactions) r.version = 1;
@@ -193,9 +212,14 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
               return Object.fromEntries(
                 Object.entries(returns).map(([k, c]) => {
                   if (tables.includes(c)) return [k, ctx[name(c)]];
+                  if (c instanceof SQL && table===erpOpportunities && k==="nextTask") {
+                    const next=all[name(erpTasks)].filter(task=>task.entity==="opportunity" && task.entityId===ctx[tab].id && !task.archivedAt && !task.completedAt).sort((a,b)=>a.dueOn.localeCompare(b.dueOn) || a.id.localeCompare(b.id))[0];
+                    return [k,next ? {body:next.body,dueOn:next.dueOn}:null];
+                  }
+                  if (c instanceof SQL && table===erpTasks && k==="targetName") return [k,ctx[name(erpOpportunities)]?.title ?? ctx[name(erpClients)]?.name ?? ctx[name(erpSites)]?.name];
                   if (c instanceof SQL) throw Error("지원하지 않는 테스트 조회");
                   const t = name(c.table);
-                  return [k, ctx[t][names.get(t + "." + c.name)!]];
+                  return [k, ctx[t]?.[names.get(t + "." + c.name)!] ?? null];
                 }),
               );
             });

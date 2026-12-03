@@ -5,6 +5,7 @@ export const confirmActions = {
   add_note: "메모 저장",
   create_bill_draft: "초안 저장",
   request_bill_approval: "승인 요청 보내기",
+  create_opportunity: "기회 저장", schedule_activity: "할 일 예약",
 } as const;
 export type WriteTool = keyof typeof confirmActions;
 export type ConfirmDetail = {
@@ -21,4 +22,5 @@ export type ConfirmDetail = {
   summary?: BillSummary;
   duplicates?: string[];
   approver?: string;
+  dueOn?:string; source?:string; expectedWon?:number|null;
 };

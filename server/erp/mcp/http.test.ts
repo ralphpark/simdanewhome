@@ -319,7 +319,7 @@ test("로그인 회전 후 동의 POST는 서버 세션의 주소·PKCE·직원�
     nonce,
     decision: "allow",
     payple: "yes",
-    request:"yes",
+    request:"yes", crm:"yes",
     redirect_uri: "https://unknown.example",
     client_id: "bogus",
     state: "bogus",
@@ -414,9 +414,10 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   assert.deepEqual(owner.tools.map((tool: {name: string}) => tool.name).sort(), [
     "find_customers", "find_sites", "find_channels", "find_bills", "find_deposits", "find_receivables",
     "find_receivable_bills", "get_today_summary", "get_payple_balance",
+    "find_opportunities","find_tasks","create_opportunity","schedule_activity",
     "add_note", "create_bill_draft", "request_bill_approval",
   ].sort());
-  assert.equal(member.tools.length, 11);
+  assert.equal(member.tools.length, 15);
   assert.equal(member.cacheScope, "private");
   assert.equal(owner.ttlMs, 0);
   assert.ok(!member.tools.some((x: any) => x.name === "get_payple_balance"));
@@ -795,10 +796,10 @@ test("직원 작성 권한은 요청에 포함되고 동의 상자를 선택한 
   }
 });
 
-test("SDK가 반환하는 쓰기 3종의 힌트·요청 키 설명과 입력·업무 오류 사유", async (t) => {
+test("SDK가 반환하는 쓰기 5종의 힌트·요청 키 설명과 입력·업무 오류 사유", async (t) => {
   const { rpc, state } = await setup(t);
   const { result: { tools } } = await (await rpc("tools/list")).json();
-  const writeNames = ["add_note", "create_bill_draft", "request_bill_approval"];
+  const writeNames = ["add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity"];
   for (const tool of tools) {
     if (writeNames.includes(tool.name)) {
       assert.equal(tool.annotations.readOnlyHint, false);

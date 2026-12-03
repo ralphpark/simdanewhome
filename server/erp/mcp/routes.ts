@@ -12,7 +12,7 @@ import {
   invalid,
   issuer,
   OAuthError,
-  paypleScope,
+  crmScope, paypleScope,
   type Pending,
   randomToken,
   requestScope,
@@ -48,6 +48,7 @@ function consentPage(entry: Pending, flow: string, name: string, owner: boolean)
 <form method="post" action="/api/oauth/authorize"><input type="hidden" name="flow" value="${flow}"><input type="hidden" name="nonce" value="${entry.nonce}">
 <p>거래처·현장·채널·청구·미수·입금과 오늘 요약을 조회할 수 있습니다.</p>
 ${scopes(v.scope).includes(requestScope) ? '<label><input type="checkbox" name="request" value="yes"> 메모·청구 초안·승인 요청 미리보기 (ERP에서 확정해야 저장)</label><br>' : ""}
+${scopes(v.scope).includes(crmScope) ? '<label><input type="checkbox" name="crm" value="yes"> 영업 기회·할 일 조회 (작성 동의를 함께 선택하면 기회·할 일 작성 미리보기)</label><br>' : ""}
 ${payple ? '<label><input type="checkbox" name="payple" value="yes"> 페이플 예치금 조회도 허용</label>' : ""}
 <p>연결은 최대 90일 동안 유지됩니다. ERP 설정의 ‘Claude 연결’에서 언제든 끊을 수 있습니다.</p>
 <p><strong>방금 본인 Claude에서 연결을 누른 경우에만 허용하세요. 다른 사람이 보낸 링크라면 거절하세요.</strong></p>
@@ -195,6 +196,7 @@ export function mcpRoutes(
               ? [paypleScope]
               : []),
             ...(req.body.request === "yes" && scopes(v.scope).includes(requestScope) ? [requestScope] : []),
+            ...(req.body.crm === "yes" && scopes(v.scope).includes(crmScope) ? [crmScope] : []),
           ], entry.nonce),
         );
       }

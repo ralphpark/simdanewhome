@@ -150,3 +150,41 @@ test("입금 활동 사유 코드는 은행·청구 화면에 한글로 표시�
   assert.equal(paymentActivityText("non_bill_pg"), "청구 아님 · PG 정산");
   assert.equal(paymentActivityText("이전 활동 메모"), "이전 활동 메모");
 });
+
+test("칸반은 드래그와 키보드 버튼으로 같은 이동을 요청하고 폰에서는 선택한 단계와 건수를 표시한다",async t=>{
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const {ErpKanban}=await import("../../client/src/erp/ErpKanban");
+  const {allowedStages}=await import("../../shared/erp-crm");
+  const {opportunityStages:stages,opportunityStageLabels:labels}=await import("../../shared/erp-options");
+  const prev=Object.getOwnPropertyDescriptor(globalThis,"React");
+  Object.defineProperty(globalThis,"React",{value:React,configurable:true});
+  t.after(()=>{if(prev) Object.defineProperty(globalThis,"React",prev);else Reflect.deleteProperty(globalThis,"React");});
+  const row={id:"op1",stage:"inquiry" as const};
+  const moves:string[]=[], tabs:string[]=[];
+  const props={rows:[row],moves:()=>allowedStages("inquiry"),labels,stages,render:()=>"정원 문의",selected:"consult" as const,select:(s:string)=>tabs.push(s),loading:false,retry:()=>{},onMove:(_:typeof row,s:string)=>moves.push(s)};
+  const nodes=(node:React.ReactNode):React.ReactElement[]=>React.Children.toArray(node).flatMap(n=> React.isValidElement(n)?[n,...nodes(n.props.children)]:[]);
+  let step=0,transfer="";
+  function Harness(){
+    const board=ErpKanban(props),all=nodes(board);
+    const byLabel=(label:string)=>all.find(n=>n.props["aria-label"]===label)!;
+    const button=(label:string)=>all.find(n=>n.type==="button" && n.props.children===label)!;
+    if(step===0){step++;all.find(n=>n.type==="article")!.props.onDragStart({dataTransfer:{setData:(_:string,id:string)=>{transfer=id;}}});}
+    else if(step===1){step++;
+      const drop={preventDefault(){},dataTransfer:{getData:()=>transfer}};
+      byLabel("서명 완료").props.onDrop(drop);
+      byLabel("상담").props.onDrop(drop);
+      button("단계 이동").props.onClick();
+    }else if(step===2){step++;
+      button("상담").props.onClick();
+      nodes(byLabel("기회 단계").props.children).find(n=>n.type==="button" && n.props["aria-pressed"])!.props.onClick();
+    }
+    return board;
+  }
+  const html=renderToStaticMarkup(React.createElement(Harness));
+  assert.deepEqual(moves,["consult","consult"]);assert.deepEqual(tabs,["consult"]);
+  assert.equal((html.match(/class="crm-column"/g)??[]).length,5);
+  assert.equal((html.match(/data-selected="true"/g)??[]).length,1);
+  assert.match(html,/draggable="true"/);assert.match(html,/이 단계에 기회가 없습니다/);
+  const state=(loading:boolean,error?:Error)=>renderToStaticMarkup(React.createElement(()=>ErpKanban({...props,loading,error})));
+  assert.match(state(true),/불러오는 중/);assert.match(state(false,new Error()),/다시 시도/);
+});

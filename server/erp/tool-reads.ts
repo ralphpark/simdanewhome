@@ -15,7 +15,7 @@ import { publicLabel, publicText } from "../../shared/erp-validation";
 import { depositQuery, matchStates } from "../../shared/erp-payments";
 import type { ErpStore } from "./store";
 import { botBillsQuery } from "./bill-reads";
-import { type Authority, paypleScope, readScope } from "./mcp/oauth";
+import { type Authority, crmScope, paypleScope, readScope } from "./mcp/oauth";
 
 export const readReasons = {
   invalid_input: "조회 조건을 확인해 주세요.",
@@ -45,6 +45,7 @@ export function toolReads(store: ErpStore) {
 }
 export function permitted(auth: Authority, tool: Tool) {
   return auth.scopes.includes(readScope) &&
+    (!(tool==="find_opportunities"||tool==="find_tasks") || auth.scopes.includes(crmScope)) &&
     (tool !== "get_payple_balance" || auth.role === "owner" && auth.scopes.includes(paypleScope));
 }
 const day = z.string().date(), n = z.number().int().safe();
@@ -196,6 +197,12 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
+    case "find_tasks":
+    case "find_opportunities": {
+      const rows=await store.crm.toolRows(tool,q.name,offset,limit);
+      if(tool==="find_tasks") return list(rows,z.object({id:uuid,entity:z.string(),entityId:uuid,target:label,body:text,staff:label,dueOn:day}));
+      return list(rows,z.object({id:uuid,title:text,stage:z.string(),client:label,staff:label,expectedWon:money,version:n,nextDue:day.nullable()}));
+    }
     case "find_customers":
       return list(await reads.customers(q.name!, page), customerRow);
     case "find_sites":

@@ -103,6 +103,8 @@ export function ConfirmationPanel({ result, error, busy, commit }: {
                       <dd>{bill.supplyMonth?.slice(0, 7)} · {bill.writtenOn}</dd>
                     </>
                   )}
+                  {view.dueOn && <><dt>할 일 기한</dt><dd>{view.dueOn}</dd></>}
+                  {view.source && <><dt>출처 · 예상 금액</dt><dd>{view.source} · {won(view.expectedWon??null)}</dd></>}
                   {view.billNo && (
                     <>
                       <dt>청구 번호 · 버전</dt>

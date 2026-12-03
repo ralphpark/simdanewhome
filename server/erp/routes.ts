@@ -9,7 +9,8 @@ function matches(actual?: string, expected?: string) {
   return timingSafeEqual(digest(actual), digest(expected));
 }
 
-export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, env = process.env, erpSync?: () => ReturnType<typeof syncTaxInvoices>) {
+export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, env = process.env, erpSync?: () => ReturnType<typeof syncTaxInvoices>, reconcileCrm?:()=>Promise<void>) {
+  let reconciling:Promise<void>|undefined;
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
   const handle: RequestHandler = async (req, res) => {
@@ -24,15 +25,19 @@ export function registerTaxInvoiceRoutes(app: Express, sync = syncTaxInvoices, e
     if (!matches(secret, env.ERP_SYNC_SECRET) && !matches(bearer, env.CRON_SECRET)) {
       return res.status(401).json({ message: "ERP 동기화 인증이 필요합니다." });
     }
+    if(reconcileCrm) reconciling??=reconcileCrm().catch(()=>console.warn("[crm] 홈페이지 접수 대조 재시도 필요")).finally(()=>{reconciling=undefined;});
+    const crm=reconciling;
     // Keep the legacy cron active until the explicit cutover. Unknown settings fail closed.
     const mode = env.ERP_TAX_ISSUE_MODE ?? "notion";
-    if (mode === "off") return res.json({ mode, message: "계산서 발행이 꺼져 있습니다." });
+    if (mode === "off") {await crm;return res.json({mode,message:"계산서 발행이 꺼져 있습니다."});}
     const selected = mode === "notion" ? sync : mode === "erp" ? erpSync : undefined;
-    if (!selected) return res.status(503).json({ message: "계산서 발행 설정을 확인해 주세요." });
+    if (!selected) {await crm;return res.status(503).json({message:"계산서 발행 설정을 확인해 주세요."});}
     try {
       running ??= selected().finally(() => { running = undefined; });
-      return res.json(await running);
+      const [result]=await Promise.all([running,crm]);
+      return res.json(result);
     } catch (error) {
+      await crm;
       if (error instanceof SyncConfigurationError || error instanceof ErpStoreError && error.status === 503) return res.status(503).json({ message: error.message });
       console.error("[erp-sync]", error instanceof Error ? error.name : "동기화 오류");
       return res.status(502).json({ message: "노션 또는 볼타와 동기화하지 못했습니다. 다시 시도하세요." });

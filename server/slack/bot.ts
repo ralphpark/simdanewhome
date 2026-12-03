@@ -1,3 +1,4 @@
+import {crmQuestion} from "./roles";
 import { createBankFiles, isBankAction } from "./bank-files";
 import type { SlackFile } from "./bank-media";
 import { depositsChannel } from "../../shared/erp-slack-bank";
@@ -155,8 +156,10 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
     // The reply marker identifies the originating user turn even when its text contains no financial terms.
     const hidden = new Set<string>();
     for (const msg of messages) {
-      const marker = financeMarker(msg);
-      if (!marker && !(msg.text && financialQuestion(msg.text))) continue;
+      const crmMarker=msg.blocks?.find(b=>b.block_id?.startsWith("crm_reply:"))?.block_id;
+      if(crmMarker) hidden.add(crmMarker.slice("crm_reply:".length));
+      const marker = financeMarker(msg) || crmMarker;
+      if (!marker && !(msg.text && (financialQuestion(msg.text)||crmQuestion(msg.text)))) continue;
       if (msg.ts) hidden.add(msg.ts);
       if (msg.thread_ts) hidden.add(msg.thread_ts);
       if (marker?.startsWith(financePrefix)) hidden.add(marker.slice(financePrefix.length));
@@ -255,6 +258,13 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
         return;
       }
     }
+    const crm = !financial && (crmQuestion(question) || loadedThread?.some(m=>m.blocks?.some(b=>b.block_id?.startsWith("crm_reply:"))));
+    if(crm) {
+      if(!isDM || !finance || body.team_id!==finance.team || body.is_ext_shared_channel || !await finance.linked(incoming.user)) {
+        await web.chat.postMessage({...incoming.target,text:"영업 기회와 할 일은 연결된 직원의 DM에서 이용해 주세요."});return;
+      }
+      incoming={...incoming,role:"crm"};
+    }
     if (financial) {
       if (
         !finance || body.team_id !== finance.team || body.is_ext_shared_channel ||
@@ -290,15 +300,15 @@ export function createEventHandler(web: Slack, self: string, allow: ReadonlySet<
       };
     }
     const { target, role } = incoming;
-    const protectReply=role==="deposits" || financialQuestion(question);
-    const replyText=(text:string)=>protectReply ? taggedText(text,incoming.ts) : {text};
+    const protectReply=role==="crm" || role==="deposits" || financialQuestion(question);
+    const replyText=(text:string)=>role==="crm"?{text,blocks:[{type:"section" as const,block_id:"crm_reply:"+incoming.ts,text:{type:"plain_text" as const,text}}]}:protectReply ? taggedText(text,incoming.ts) : {text};
     const posted = await web.chat.postMessage({ ...target, ...replyText(placeholder) });
     if (!posted.ts) throw new AssistantError("MissingPlaceholderTimestamp");
     const edit = { channel: target.channel, ts: posted.ts };
     let chunks: string[];
     try {
       const privateHistory=role==="deposits" ? financeDms.get(incoming.user+"/"+target.channel) : undefined;
-      const context = privateHistory?.lines ?? await conversation(incoming, loadedThread);
+      const context = role==="crm" ? [] : privateHistory?.lines ?? await conversation(incoming, loadedThread);
       const name = await userName(incoming.user);
       chunks = splitReply(await answer(context, `${name}: ${question}`, role, incoming),protectReply?2800:3900);
       if(privateHistory) privateHistory.lines=[...privateHistory.lines,question,...chunks].slice(-12);

@@ -15,7 +15,7 @@ export const appIcons = {
   receivables: { label: '미수금', bg: '#F7E6DE', mid: '#EEC4B0', deep: '#9A3F22',
     fillPath: 'M15 6.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z',
     strokePath: 'M9.5 6.6A5.5 5.5 0 1 0 9.5 17.4 M15 6.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z M15 9.3V12l1.9 1.2' },
-  crm: { label: '고객관리', bg: '#F1E6F1', mid: '#DEC2E0', deep: '#6B3570',
+  crm: { label: 'CRM · 고객관리', bg: '#F1E6F1', mid: '#DEC2E0', deep: '#6B3570',
     fillPath: 'M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z',
     strokePath: 'M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z M3.5 19.5c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8 M15.6 5.1a3.1 3.1 0 0 1 0 6 M17.6 14.9c1.6.7 2.6 2.2 2.9 4.6' },
   quote: { label: '견적·전자서명', bg: '#E8E9F6', mid: '#C9CBEB', deep: '#3B3F86',

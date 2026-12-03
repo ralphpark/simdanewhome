@@ -1,3 +1,5 @@
+import {activityCommand,crmCommand,manualSources,opportunitiesFilter} from "../../shared/erp-crm";
+import {opportunitySourceLabels,opportunityStages} from "../../shared/erp-options";
 import { billReadRow, customerName, jsonFields, statuses } from "../../shared/erp-tool-contracts";
 import { depositSource, type DepositSource } from "../../shared/erp-slack-bank";
 import { financeQuery } from "../../shared/erp-payments";
@@ -27,6 +29,8 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
+  {name:"find_opportunities",description:"기회와 다음 기한을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
+  {name:"find_tasks",description:"예정된 할 일을 기한순으로 최대 20건 조회합니다.",input_schema:{type:"object",properties:{page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:jsonFields.from,to:jsonFields.to}}},
   {name:"find_receivables",description:"공급월별 거래처 미수 조회",input_schema:{type:"object",additionalProperties:false,properties:{month:jsonFields.month,clientId:jsonFields.clientId}}},
   { name: "find_bills", description: "ERP 청구 조회. from/to는 작성일 양 끝을 포함한다. 거래처명 배열의 null은 이름을 확인하지 못한 관계다.",
@@ -48,6 +52,8 @@ const readTools: Anthropic.Tool[] = [
 
 
 export function parseToolInput(name: string, input: unknown) {
+  if(name==="find_opportunities") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional(),q:opportunitiesFilter.shape.q}).strict().parse(input)} as const;
+  if(name==="find_tasks") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional()}).strict().parse(input)} as const;
   if (name==="find_deposits") return {name,args:z.object({page:z.number().int().min(1).max(100000).optional(),from:z.string().date().optional(),to:z.string().date().optional(),today:z.boolean().optional(),amount:z.number().int().safe().positive().optional()}).strict().parse(input)} as const;
   if (name==="find_receivables") return {name,args:financeQuery.parse(input)} as const;
   if (name === "find_customers") {
@@ -130,6 +136,8 @@ function writeTool(name: RecordWrite): Anthropic.Tool {
     input_schema: { type: "object", properties, required, additionalProperties: false } };
 }
 export const tools: Anthropic.Tool[] = [...readTools, ...[...clientWrites, ...channelWrites].map(writeTool),
+  {name:"create_opportunity",description:"내 담당 기회 생성을 제안합니다.",input_schema:{type:"object",required:["title"],properties:{title:{type:"string"},source:{type:"string",enum:[...manualSources]},expectedWon:{type:"integer",minimum:0}},additionalProperties:false}},
+  {name:"schedule_activity",description:"이번에 조회한 기회에 내 할 일을 예약하도록 제안합니다.",input_schema:{type:"object",required:["entityId","dueOn","body"],properties:{entityId:{type:"string",format:"uuid"},dueOn:{type:"string",format:"date"},body:{type:"string"}},additionalProperties:false}},
   { name:"create_bill_from_deposit",description:"이번에 조회한 입금으로 품목별 청구 초안·연결·대표 승인 요청을 한 번에 제안한다.",input_schema:{
     type:"object",additionalProperties:false,required:["bankId","items","taxType"],properties:{bankId:{type:"string",format:"uuid"},items:invoiceToolProperties.items,
     taxType:{type:"string",enum:[...taxTypes,"MIXED"]},customer:{type:"string"},supplyMonth:{type:"string"},writtenOn:{type:"string",format:"date"},title:{type:"string"}}}},
@@ -245,6 +253,17 @@ function customerRow(item: Record<string, unknown>, targets: TargetRecords) {
     현장: sites.map(site => ({ ...textFields(site, siteLabels), ...targetNumber("site", site, targets, String(item.name)) })) };
 }
 
+export function crmProposal(name:"create_opportunity"|"schedule_activity",input:unknown,targets:TargetRecords):WriteProposal {
+  const path="crm/"+name, requestKey=randomUUID();
+  if(name==="create_opportunity") {
+    const data=crmCommand.omit({requestKey:true}).parse(input);
+    return {path,method:"POST",body:{...data,requestKey},summary:["영업 기회 등록",publicText(data.title),opportunitySourceLabels[data.source],data.expectedWon==null?"예상 금액 미정":data.expectedWon.toLocaleString("ko-KR")+"원"].join("\n")};
+  }
+  const data=activityCommand.omit({requestKey:true,entity:true,expectedVersion:true}).parse(input);
+  const record=targets.get("opportunity/"+data.entityId);
+  if(!record) throw new ToolError("이번 대화에서 기회를 조회해 대상을 확인해 주세요.");
+  return {path,method:"POST",body:{...data,entity:"opportunity",requestKey,expectedVersion:record.fields.version},summary:["할 일 예약",record.name,publicText(data.body),data.dueOn].join("\n")};
+}
 export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConfig) {
   const request = createErpRequest(fetchImpl, erp);
   return {
@@ -352,11 +371,11 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
       const warning = matches.length ? `중복 경고 · 같은 거래처·공급월·금액의 발행 완료 ${preview.duplicates.length}건 · ${matches.join(", ")}` : "중복 확인 · 일치하는 발행 완료 건 없음";
       return {method:"POST",path,body,summary:[heading,summaryText(preview.summary),warning].join("\n")};
     },
-    async linkedStaff(user: string) {
-      const response = await request("staff/by-slack/" + encodeURIComponent(user), "GET");
+    async linkedStaff(user: string, identity=false) {
+      const response = await request("staff/by-slack/" + encodeURIComponent(user), "GET",undefined,identity?{identity:"1"}:undefined);
       if (response.status === 404) return null;
       if (!response.ok) throw new ToolError(`ERP 직원 조회 실패 (HTTP ${response.status})`);
-      return z.object({ name: z.string(), role: z.enum(staffRoles) }).parse(await response.json());
+      return z.object({ id:uuid.optional(),name: z.string(), role: z.enum(staffRoles) }).parse(await response.json());
     },
     async save(user: string, proposal: WriteProposal) {
       const response = await request(proposal.path, proposal.method, { ...proposal.body, ...(proposal.expected && { expected: proposal.expected }), slackUserId: user });
@@ -414,6 +433,17 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       const parsed = parseToolInput(tool.name, tool.input);
       let rows;
       switch (parsed.name) {
+        case "find_opportunities":
+        case "find_tasks": {
+          const response=await checkedJson(await erpRequest("crm/"+parsed.name,"GET",undefined,parsed.args,user));
+          const safe=z.string().transform(publicText), label=z.string().transform(publicLabel);
+          if(parsed.name==="find_opportunities") {
+            const page=z.object({hasMore:z.boolean(),items:z.array(z.object({id:uuid,title:safe,stage:z.enum(opportunityStages),version:z.number().int(),client:label.nullable(),staff:label,expectedWon:z.number().nullable(),nextDue:z.string().date().nullable()})).max(20)}).parse(response);
+            for(const row of page.items) targets?.set("opportunity/"+row.id,{name:row.title,fields:{version:row.version}});
+            rows=page;
+          } else rows=z.object({hasMore:z.boolean(),items:z.array(z.object({id:uuid,entityId:uuid,target:label,body:safe,staff:label,dueOn:z.string().date()})).max(20)}).parse(response);
+          break;
+        }
         case "find_deposits": {
           const { today, ...params } = parsed.args;
           const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" }).format(

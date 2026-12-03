@@ -53,7 +53,7 @@ export function SmartButton({ title, value, icon, href, onClick, disabled = fals
   return href ? <ErpLink className="erp-smart" href={href}>{contents}</ErpLink>
     : <button className="erp-smart" type="button" title={disabled ? title + " 준비 중" : undefined} disabled={disabled} onClick={onClick}>{contents}</button>;
 }
-export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["entity"]; id: string; staff?: StaffOption[] }) {
+export function Chatter({ entity, id, staff = [], archived = false }: { archived?: boolean; entity: ActivityEntry["entity"]; id: string; staff?: StaffOption[] }) {
   const request = useWorkspaceRequest();
   const history = useErpQuery<ActivityEntry[]>(`activity?entity=${entity}&id=${id}`);
   const [note, setNote] = useState("");
@@ -80,7 +80,7 @@ export function Chatter({ entity, id, staff = [] }: { entity: ActivityEntry["ent
       <h2>활동 기록</h2>
       <div className="erp-chatter-tools">
         <button type="button" onClick={() => noteInput.current?.focus()}>메모 남기기</button>
-        <button type="button" disabled>활동 예약 <small>준비 중</small></button>
+        {(entity==="client" || entity==="site") && !archived ? <ErpLink href={`/erp/crm/tasks?entity=${entity}&entityId=${id}`}>할 일 예약</ErpLink> : entity==="opportunity" && !archived ? <button type="button" onClick={()=>document.querySelector<HTMLInputElement>("#crm-task-form input")?.focus()}>할 일 예약</button> : <button type="button" disabled>활동 예약 <small>준비 중</small></button>}
         <button type="button" disabled>파일 첨부 <small>준비 중</small></button>
       </div>
     </header>

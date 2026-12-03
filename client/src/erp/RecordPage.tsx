@@ -196,7 +196,7 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
           <ErpForm sections={sections} values={shown} edit={edit} errors={fields} disabled={saving} staff={staff.data ?? []}
             onField={(key, v) => { setValues(current => ({ ...current, [key]: v })); setFields(current => ({ ...current, [key]: "" })); }} />
         </form>{siteCards && <div className="erp-edit-sites">{siteCards}</div>}</>}
-    </article>{row && <Chatter id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
+    </article>{row && <Chatter archived={!!row.archivedAt} id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
   </div>;
 }
 

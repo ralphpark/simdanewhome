@@ -176,3 +176,29 @@ test("청구 등록·승인 요청은 ERP에서 읽은 수신처·세 금액·�
     else assert.equal(saves[0].clientId,id);
   }
 });
+
+test("영업 기회·할 일은 원래 DM·팀·요청자가 누른 버튼만 한 번 저장한다",async()=>{
+  const posts:any[]=[], writes:any[]=[], edits:any[]=[];
+  const api=createBotWriteApi(async (url,init)=>{
+    if(init?.method==="GET") {
+      assert.equal(new URL(String(url)).searchParams.get("identity"),"1");
+      return Response.json({name:"직원",role:"member",id});
+    }
+    writes.push({path:new URL(String(url)).pathname,body:JSON.parse(String(init?.body))});return Response.json({success:true});
+  },{baseUrl:"https://fixture.invalid",token:"fixture",team:"T1"});
+  const panel=createConfirmations({async postMessage(args){posts.push(args);return {ok:true,ts:"2"};},async update(args){edits.push(args);return {ok:true};},async postEphemeral(){return {ok:true};}},api,()=>0,"T1");
+  const records:TargetRecords=new Map([["opportunity/"+id,{name:"정원 상담",fields:{version:2}}]]);
+  for(const [name,input] of [["create_opportunity",{title:"정원 문의"}],["schedule_activity",{entityId:id,body:"현장 확인",dueOn:"2026-12-07"}]] as const){
+    const previous=writes.length;
+    await panel.propose(user,{channel:"D1",thread_ts:"1"},{name,input},records);
+    assert.equal(writes.length,previous);
+    const value=posts.at(-1).blocks.at(-1).elements[0].value;
+    const click=(who=user,team="T1",ch="D1",ts="2")=>panel.interact({ack:async()=>{},body:{type:"block_actions",user:{id:who},team:{id:team},channel:{id:ch},message:{ts},actions:[{action_id:"erp_register",value}]}});
+    await click("U87654321");await click(user,"T2");await click(user,"T1","D2");await click(user,"T1","D1","9");
+    assert.equal(writes.length,previous);await Promise.all([click(),click()]);assert.equal(writes.length,previous+1);
+    assert.equal(writes.at(-1).path,"/api/erp/bot/crm/"+name);
+    assert.equal(writes.at(-1).body.expectedStaffId,id);assert.equal(writes.at(-1).body.slackUserId,user);
+    if(name==="schedule_activity") assert.equal(writes.at(-1).body.expectedVersion,2);
+    assert.match(edits.at(-1).blocks[0].block_id,/^crm_reply:/);
+  }
+});

@@ -13,12 +13,16 @@ export const writeInstructions = `요청한 값이 도구의 선택지에 없으
 export const clientWrites = ["create_client", "update_client", "archive_client", "note_client",
   "create_site", "update_site", "archive_site", "note_site"] as const;
 export const channelWrites = ["update_channel", "note_channel"] as const;
+export const crmWrites = ["create_opportunity","schedule_activity"] as const;
+export const isCrmWrite = (name:string):name is typeof crmWrites[number] => name==="create_opportunity" || name==="schedule_activity";
+export const crmQuestion = (text:string) => /CRM|영업\s*기회|기회|할\s*일|상담\s*(등록|문의|일정)/i.test(text);
 export const billWrites = ["create_bill_draft","request_bill_approval"] as const;
 export type RecordWrite = typeof clientWrites[number] | typeof channelWrites[number];
-export type WriteTool = "create_bill_from_deposit" | RecordWrite | typeof billWrites[number];
-export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites,"create_bill_from_deposit"].some(tool => tool === name);
+export type WriteTool = "create_bill_from_deposit" | typeof crmWrites[number] | RecordWrite | typeof billWrites[number];
+export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites,...crmWrites,"create_bill_from_deposit"].some(tool => tool === name);
 
 export const roles = {
+  crm:{displayName:"영업 담당",instructions:"영업 기회와 할 일을 현재 ERP에서 조회하세요. 기회와 할 일은 미리보기를 보내고 요청자가 DM 버튼으로 확정해야 저장됩니다.",tools:["find_opportunities","find_tasks",...crmWrites],requiresChannelLookup:false},
   ceo: {
     displayName: "CEO 비서",
     instructions: "",
@@ -87,7 +91,7 @@ export async function loadChannelRoles(file = join(homedir(), "simda-slack", "ch
       continue;
     }
     const { role, autoReply } = entry.data;
-    if (!isRole(role)) {
+    if (!isRole(role) || role==="crm") {
       console.warn("slack_channel_roles", { channel, reason: "unknown_role" });
       continue;
     }
