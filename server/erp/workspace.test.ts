@@ -1099,6 +1099,25 @@ test("견적 PDF 미리보기와 다운로드는 활성 직원에게 동일한 �
    assert.equal(result.headers["Content-Type"],"application/pdf");assert.equal(result.headers["X-Quote-SHA256"],hash);
    assert.equal(result.headers["Content-Disposition"],mode+'; filename="Q-2026-000001-v1.pdf"');assert.deepEqual(result.body,payload);
  }
- assert.deepEqual(calls,[[member.id,1,3],[member.id,1,3]]);
+ assert.deepEqual(calls,[[member.id,1,3,member.id],[member.id,1,3,member.id]]);
  assert.equal((await request(router,{method:"POST",path:"/quotes/"+member.id+"/send",session:signedIn()})).status,404);
+});
+
+test("직인 설정은 대표에게 실제 PNG 검사 결과를 주고 일반 직원에게는 비활성이다", async (t) => {
+  const previous = process.env.ERP_QUOTE_SEAL_PNG_BASE64;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ERP_QUOTE_SEAL_PNG_BASE64;
+    else process.env.ERP_QUOTE_SEAL_PNG_BASE64 = previous;
+  });
+  const get = (staff: ErpStaff) => request(createErpRouter(fixtureStore({ getStaff: async () => staff })), {
+    path: "/quotes/settings", session: signedIn(),
+  });
+  process.env.ERP_QUOTE_SEAL_PNG_BASE64 = "not-a-png";
+  assert.deepEqual((await get(member)).body, { hasSeal: false });
+  const result = await get(owner);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.hasSeal, false);
+  assert.match(result.body.sealError, /Base64.*줄바꿈 없이/);
+  delete process.env.ERP_QUOTE_SEAL_PNG_BASE64;
+  assert.deepEqual((await get(owner)).body, { hasSeal: false });
 });

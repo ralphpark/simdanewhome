@@ -32,17 +32,34 @@ CREATE TABLE public.erp_quote_files (
  sha256_sum bytea GENERATED ALWAYS AS (sha256(pdf)) STORED,signature_box jsonb NOT NULL CHECK(jsonb_typeof(signature_box)='object'),
  created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(revision_id,kind)
 );
-CREATE FUNCTION public.erp_quote_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.erp_quote_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN RAISE EXCEPTION '고정된 견적은 수정하거나 삭제할 수 없습니다'; END $$;
 CREATE TRIGGER erp_quote_frozen BEFORE UPDATE OR DELETE ON public.erp_quote_revisions
  FOR EACH ROW WHEN (OLD.frozen_at IS NOT NULL) EXECUTE FUNCTION public.erp_quote_immutable();
 CREATE TRIGGER erp_quote_original BEFORE UPDATE OR DELETE ON public.erp_quote_files
  FOR EACH ROW EXECUTE FUNCTION public.erp_quote_immutable();
-REVOKE ALL ON FUNCTION public.erp_quote_immutable() FROM PUBLIC,anon,authenticated;
+CREATE TRIGGER erp_quote_identity BEFORE UPDATE ON public.erp_quotes
+ FOR EACH ROW WHEN (OLD.quote_no IS DISTINCT FROM NEW.quote_no OR OLD.opportunity_id IS DISTINCT FROM NEW.opportunity_id)
+ EXECUTE FUNCTION public.erp_quote_immutable();
+CREATE TRIGGER erp_quotes_no_truncate BEFORE TRUNCATE ON public.erp_quotes
+ FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable();
+CREATE TRIGGER erp_quote_revisions_no_truncate BEFORE TRUNCATE ON public.erp_quote_revisions
+ FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable();
+CREATE TRIGGER erp_quote_files_no_truncate BEFORE TRUNCATE ON public.erp_quote_files
+ FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable();
+CREATE FUNCTION public.erp_quote_file_requires_frozen() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+ PERFORM 1 FROM public.erp_quote_revisions WHERE id = NEW.revision_id AND frozen_at IS NOT NULL FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION '고정한 견적 판에만 파일을 보관할 수 있습니다'; END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER erp_quote_file_insert BEFORE INSERT ON public.erp_quote_files
+ FOR EACH ROW EXECUTE FUNCTION public.erp_quote_file_requires_frozen();
+REVOKE ALL ON FUNCTION public.erp_quote_immutable(), public.erp_quote_file_requires_frozen() FROM PUBLIC,anon,authenticated;
 DO $$ DECLARE r text; p text; BEGIN
  IF (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.erp_quote_number_seq'::regclass)<>'simda_app' THEN RAISE EXCEPTION '견적 시퀀스 소유자를 확인해 주세요'; END IF;
  FOREACH r IN ARRAY ARRAY['anon','authenticated'] LOOP
- IF has_function_privilege(r, 'public.erp_quote_immutable()', 'EXECUTE') THEN RAISE EXCEPTION '보호 함수 실행 권한을 확인해 주세요'; END IF;
+ IF has_function_privilege(r, 'public.erp_quote_immutable()', 'EXECUTE') OR has_function_privilege(r, 'public.erp_quote_file_requires_frozen()', 'EXECUTE') THEN RAISE EXCEPTION '보호 함수 실행 권한을 확인해 주세요'; END IF;
  FOREACH p IN ARRAY ARRAY['USAGE','SELECT','UPDATE'] LOOP
  IF has_sequence_privilege(r,'public.erp_quote_number_seq',p) THEN RAISE EXCEPTION '견적 시퀀스 권한을 확인해 주세요'; END IF; END LOOP; END LOOP;
 END $$;

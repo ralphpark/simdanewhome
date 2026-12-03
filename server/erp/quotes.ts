@@ -11,6 +11,7 @@ import {
   defaultValidity,
   type expectedQuote,
   quoteAmounts,
+  quoteTotalLabels,
   type QuoteCommand,
   type quoteFilter,
   type QuoteInput,
@@ -19,10 +20,11 @@ import {
 } from "../../shared/erp-quotes";
 import { cleanErpText, publicLabel, publicText } from "../../shared/erp-validation";
 import { actor, type BillingDb, type BillingTx, lockParties, validParties } from "./billing-records";
-import { conflict, missing, seoulDay } from "./billing-domain";
+import { conflict, denied, missing, seoulDay } from "./billing-domain";
 import { supplierForIndustry } from "./supplier";
 import { quoteSeal, renderQuotePdf, sha256 } from "./quote-pdf";
 import { csvLine } from "./crm";
+import { ErpStoreError } from "./error";
 type Expected = z.infer<typeof expectedQuote>;
 type Filter = z.infer<typeof quoteFilter>;
 const now = () => new Date().toISOString();
@@ -40,7 +42,13 @@ async function opportunity(tx: BillingTx, id: string) {
   if (!op || op.archivedAt || !op.clientId) throw conflict("사용 중인 기회에 거래처를 먼저 연결해 주세요.");
   return op;
 }
-async function termsFor(tx: BillingTx, input: QuoteInput, op: Awaited<ReturnType<typeof opportunity>>) {
+async function termsFor(tx: BillingTx, input: QuoteInput, op: Awaited<ReturnType<typeof opportunity>>, today: string) {
+  const year = Number(today.slice(0, 4));
+  // 윤년의 2월 29일에서 한 해를 옮기면 2월 말일이다.
+  const monthDay = today.slice(4) === "-02-29" ? "-02-28" : today.slice(4);
+  if (input.writtenOn < (year - 1) + monthDay || input.writtenOn > (year + 1) + monthDay) {
+    throw new ErpStoreError(400, "작성일은 서울 오늘 기준 앞뒤 1년 이내로 선택해 주세요.");
+  }
   if (op.id !== input.opportunityId || op.clientId !== input.clientId) {
     throw conflict("기회에 연결된 거래처를 선택해 주세요.");
   }
@@ -99,7 +107,7 @@ async function bytes(db: BillingDb | BillingTx, quote: typeof q.$inferSelect, re
   return renderQuotePdf(quote.quoteNo, rev.revision, rev.terms, seal);
 }
 export class QuoteService {
-  constructor(private db: BillingDb) {}
+  constructor(private db: BillingDb, private clock = () => new Date()) {}
   async list(filter: Filter = {}, offset = 0, limit?: number) {
     const title = sql<string>`${r.terms}->>'title'`, client = sql<string>`${r.terms}->>'clientName'`;
     const pattern = "%" + (filter.q ?? "").replace(/[\\_%]/g, "\\$&") + "%";
@@ -139,6 +147,8 @@ export class QuoteService {
         title: publicText(v.title),
         client: publicLabel(v.client),
         revision: v.revision,
+        serviceKind: v.serviceKind,
+        totalLabel: quoteTotalLabels[v.serviceKind],
         total: v.total,
         validUntil: v.validUntil,
         frozen: !!v.frozenAt,
@@ -168,19 +178,21 @@ export class QuoteService {
       };
     });
   }
-  async document(id: string, revision: number, version: number) {
+  async document(id: string, revision: number, version: number, staffId: string) {
     return this.db.transaction(async (tx) => {
       const [quote] = await tx.select().from(q).where(eq(q.id, id)).for("share");
       if (!quote) throw missing();
       const [rev] = await tx.select().from(r).where(and(eq(r.quoteId, id), eq(r.revision, revision)));
       if (!rev) throw missing();
+      // ③에서 발송 승인이 도입되면 해당 판의 승인자를 별도로 확인한다.
+      await actor(tx, staffId, rev.terms.useSeal);
       if (rev.contentVersion !== version) throw conflict();
       return { ...await bytes(tx, quote, rev), quoteNo: quote.quoteNo };
     });
   }
   async create(staffId: string, input: QuoteInput, key: string, slackUser?: string) {
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId, false, slackUser);
+      await actor(tx, staffId, input.useSeal, slackUser);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${staffId + key}))`);
       const digest = sha256(JSON.stringify(input));
       const [old] = await tx.select().from(q).where(and(eq(q.createdBy, staffId), eq(q.creationKey, key)));
@@ -188,11 +200,12 @@ export class QuoteService {
         if (old.inputHash !== digest) throw conflict("같은 요청 키의 내용이 다릅니다.");
         return { id: old.id };
       }
-      const op = await opportunity(tx, input.opportunityId), terms = await termsFor(tx, input, op);
+      const today = seoulDay(this.clock());
+      const op = await opportunity(tx, input.opportunityId), terms = await termsFor(tx, input, op, today);
       const n = await tx.execute<{ serial: string }>(
         sql`SELECT nextval('public.erp_quote_number_seq')::text AS serial`,
       );
-      const quoteNo = "Q-" + input.writtenOn.slice(0, 4) + "-" + n.rows[0].serial.padStart(6, "0");
+      const quoteNo = "Q-" + today.slice(0, 4) + "-" + n.rows[0].serial.padStart(6, "0");
       const [quote] = await tx.insert(q).values({
         quoteNo,
         opportunityId: op.id,
@@ -223,13 +236,13 @@ export class QuoteService {
   }
   update(id: string, staffId: string, e: Expected, input: QuoteInput) {
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
+      await actor(tx, staffId, input.useSeal);
       const { quote, rev } = await head(tx, id, e);
       if (
         rev.frozenAt || quote.opportunityId !== input.opportunityId ||
         rev.revision > 1 && rev.clientId !== input.clientId
       ) throw conflict("고정한 판이나 연결 대상을 변경할 수 없습니다.");
-      const terms = await termsFor(tx, input, await opportunity(tx, input.opportunityId));
+      const terms = await termsFor(tx, input, await opportunity(tx, input.opportunityId), seoulDay(this.clock()));
       await tx.update(r).set({
         contentVersion: e.expectedVersion + 1,
         clientId: input.clientId,
@@ -243,21 +256,23 @@ export class QuoteService {
   }
   freeze(id: string, staffId: string, e: Expected, hash: string) {
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId);
+      const staff = await actor(tx, staffId);
       const { quote, rev } = await head(tx, id, e);
+      if (rev.terms.useSeal && staff.role !== "owner") throw denied();
+      if (!rev.frozenAt && rev.validUntil < seoulDay(this.clock())) throw conflict("유효일이 지난 견적입니다. 유효일을 확인해 주세요.");
       const original = await bytes(tx, quote, rev);
       if (hash !== original.hash) throw conflict("미리보기 원본이 바뀌었습니다. 다시 확인해 주세요.");
       if (!rev.frozenAt) {
         const op = await opportunity(tx, quote.opportunityId);
         if (op.clientId !== rev.clientId) throw conflict("기회의 거래처가 변경되었습니다.");
         validParties(rev.clientId, rev.siteId, await lockParties(tx, [rev.clientId], [rev.siteId]));
+        await tx.update(r).set({ frozenAt: now() }).where(eq(r.id, rev.id));
         await tx.insert(f).values({
           revisionId: rev.id,
           kind: "original",
           pdf: original.pdf,
           signatureBox: original.signatureBox,
         });
-        await tx.update(r).set({ frozenAt: now() }).where(eq(r.id, rev.id));
         await audit(tx, staffId, id, "update", rev.revision + "판 원본 고정 · " + hash);
       }
       return { id, hash };
@@ -270,15 +285,15 @@ export class QuoteService {
       if (!rev.frozenAt) throw conflict("현재 초안을 편집해 주세요.");
       const op = await opportunity(tx, quote.opportunityId);
       if (op.clientId !== rev.clientId) throw conflict("기회의 거래처가 변경되었습니다.");
-      const revision = quote.latest + 1;
+      const revision = quote.latest + 1, writtenOn = seoulDay(this.clock()), validUntil = defaultValidity(writtenOn);
       await tx.insert(r).values({
         quoteId: id,
         revision,
         contentVersion: 1,
         clientId: rev.clientId,
         siteId: rev.siteId,
-        validUntil: rev.validUntil,
-        terms: rev.terms,
+        validUntil,
+        terms: { ...rev.terms, writtenOn, validUntil, useSeal: false, sealVersion: null },
       });
       await tx.update(q).set({ latest: revision }).where(eq(q.id, id));
       await audit(tx, staffId, id, "create", revision + "판으로 복사");
@@ -298,6 +313,7 @@ export class QuoteService {
   async commandPreview(cmd: QuoteCommand) {
     return this.db.transaction(async (tx) => {
       const op = await opportunity(tx, cmd.opportunityId);
+      const today = seoulDay(this.clock());
       const input = quoteInput.parse({
         opportunityId: op.id,
         clientId: op.clientId,
@@ -307,9 +323,9 @@ export class QuoteService {
         lines: cmd.lines,
         taxType: cmd.taxType,
         serviceKind: cmd.serviceKind,
-        writtenOn: seoulDay(new Date()),
+        writtenOn: today,
       });
-      const terms = await termsFor(tx, input, op);
+      const terms = await termsFor(tx, input, op, today);
       return {
         input,
         terms,
@@ -321,7 +337,7 @@ export class QuoteService {
   async confirmCommand(staffId: string, cmd: QuoteCommand, fingerprint: string, slackUser?: string) {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId, false, slackUser);
-      const scoped = new QuoteService(tx as unknown as BillingDb);
+      const scoped = new QuoteService(tx as unknown as BillingDb, this.clock);
       const view = await scoped.commandPreview(cmd);
       if (view.fingerprint !== fingerprint) {
         throw conflict("견적의 대상이나 조건이 바뀌었습니다. 새 미리보기를 확인해 주세요.");
@@ -332,8 +348,8 @@ export class QuoteService {
   async export(filter: Filter, staffId: string, write: (v: string) => void) {
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
-      const scoped = new QuoteService(tx as unknown as BillingDb);
-      write("\uFEFF" + csvLine(["견적 번호", "판", "거래처", "제목", "합계(원)", "유효일"]));
+      const scoped = new QuoteService(tx as unknown as BillingDb, this.clock);
+      write("\uFEFF" + csvLine(["견적 번호", "판", "거래처", "제목", "서비스 유형", "금액 기준", "금액(원)", "유효일"]));
       for (let off = 0;; off += 250) {
         const batch = await scoped.list(filter, off, 250);
         write(
@@ -343,6 +359,8 @@ export class QuoteService {
               v.revision,
               publicLabel(v.client),
               publicText(v.title),
+              v.serviceKind === "monthly" ? "정기관리 (monthly)" : "단건 (once)",
+              quoteTotalLabels[v.serviceKind],
               v.total,
               v.validUntil,
             ])

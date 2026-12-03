@@ -5,6 +5,7 @@ import { publicLabel, publicText, slackUserId } from "../../shared/erp-validatio
 import type { ErpStaff } from "../../shared/erp-schema";
 import type { ErpStore } from "./store";
 import { ErpStoreError } from "./error";
+import { quoteSeal } from "./quote-pdf";
 const uuid = z.string().uuid(),
   positive = z.coerce.number().int().positive().safe(),
   digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -20,7 +21,15 @@ export function quoteWebRoutes(store: ErpStore) {
   );
   router.get(
     "/quotes/settings",
-    (_req, res) => res.json({ hasSeal: !!process.env.ERP_QUOTE_SEAL_PNG_BASE64 }),
+    (_req, res) => {
+      if (res.locals.erpStaff.role !== "owner") return res.json({ hasSeal: false });
+      try {
+        return res.json({ hasSeal: !!quoteSeal() });
+      } catch (error) {
+        if (!(error instanceof ErpStoreError)) throw error;
+        return res.json({ hasSeal: false, sealError: error.message });
+      }
+    },
   );
   router.get(
     "/quotes/export",
@@ -86,7 +95,7 @@ export function quoteWebRoutes(store: ErpStore) {
       const { version, download } = z.object({ version: positive, download: z.literal("1").optional() })
         .strict().parse(req.query);
       const revision = positive.parse(req.params.revision),
-        file = await service.document(uuid.parse(req.params.id), revision, version);
+        file = await service.document(uuid.parse(req.params.id), revision, version, staff(res));
       res.type("application/pdf").set("X-Content-Type-Options", "nosniff").set(
         "Content-Disposition",
         (download ? "attachment" : "inline") + '; filename="' + file.quoteNo + "-v" + revision + '.pdf"',

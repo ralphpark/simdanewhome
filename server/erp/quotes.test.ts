@@ -25,12 +25,14 @@ import {
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import { QuoteService } from "./quotes";
 import { maxPdfBytes, quoteSeal, renderQuotePdf, sha256 } from "./quote-pdf";
+import { verifyQuoteGlyphs, wrappedClientName } from "../../script/verify-quote-glyphs.mjs";
 import { readTool } from "./tool-reads";
 import { DrizzleErpStore } from "./store";
+const validSeal = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 const line = { name: "실내 식물 관리", unit: "월" as const, quantity: 2, unitSupply: 5050, discount: 95 };
-function setup() {
+function setup(clock = () => new Date("2026-12-03T00:00:00Z")) {
   const f = fixtureDatabase(),
-    service = new QuoteService(f.db),
+    service = new QuoteService(f.db, clock),
     staff = randomUUID(),
     clientId = randomUUID(),
     siteId = randomUUID(),
@@ -106,7 +108,7 @@ test("동시 번호와 재시도는 유일하고 다른 거래처·현장·기�
 });
 test("미리보기·다운로드와 고정 원본은 같은 바이트이며 새 판만 수정되고 이력과 활동은 보존된다", async () => {
   const s = setup(), { id } = await s.service.create(s.staff, s.input, randomUUID());
-  const pdf = await s.service.document(id, 1, 1), again = await s.service.document(id, 1, 1);
+  const pdf = await s.service.document(id, 1, 1, s.staff), again = await s.service.document(id, 1, 1, s.staff);
   assert.deepEqual(pdf.pdf, again.pdf);
   assert.equal(pdf.hash, sha256(pdf.pdf));
   assert.equal(pdf.signatureBox.origin, "bottom-left");
@@ -125,13 +127,13 @@ test("미리보기·다운로드와 고정 원본은 같은 바이트이며 새 
   await assert.rejects(s.service.update(id, s.staff, { revision: 2, expectedVersion: 1 }, s.input), {
     status: 409,
   });
-  assert.deepEqual((await s.service.document(id, 1, 1)).pdf, pdf.pdf);
+  assert.deepEqual((await s.service.document(id, 1, 1, s.staff)).pdf, pdf.pdf);
   assert.equal((await s.service.detail(id)).revisions.length, 2);
   const latest = { revision: 2, expectedVersion: 2 };
   await s.service.archive(id, s.staff, latest, true);
   assert.deepEqual(await s.service.list(), []);
   assert.equal((await s.service.list({ archived: "true" }))[0].title, "새 조건");
-  assert.deepEqual((await s.service.document(id, 1, 1)).pdf, pdf.pdf);
+  assert.deepEqual((await s.service.document(id, 1, 1, s.staff)).pdf, pdf.pdf);
   await s.service.archive(id, s.staff, latest, false);
   assert.equal((await s.service.list({ q: "조건" }))[0].id, id);
   assert.ok(s.rows(erpActivity).some((a) => a.entity === "quote" && a.note?.includes(pdf.hash)));
@@ -150,6 +152,8 @@ test("한글 글꼴과 드문 글자를 임베드하고 다쪽 표 머리글·�
   const longName = "장기계약을위한기업고객실내정원및옥외조경유지관리서비스 ".repeat(4);
   const terms = {
     ...rev.terms,
+    clientName: wrappedClientName,
+    siteName: null,
     lines: Array.from({ length: 16 }, (_, i) => ({ ...rev.terms.lines[0], name: (i + 1) + " " + longName })),
   };
   const { pdf, signatureBox } = await renderQuotePdf("Q-2026-000123", 2, terms);
@@ -166,20 +170,7 @@ test("한글 글꼴과 드문 글자를 임베드하고 다쪽 표 머리글·�
   assert.equal(signatureBox.page, pages - 1);
   assert.ok(signatureBox.y > 40 && signatureBox.height > 0);
   assert.match(execFileSync("pdffonts", [path], { encoding: "utf8" }), /Pretendard.*yes\s+yes/);
-  execFileSync("pdftoppm", [
-    "-f",
-    "1",
-    "-l",
-    "1",
-    "-singlefile",
-    "-scale-to",
-    "650",
-    "-gray",
-    path,
-    join(dir, "page"),
-  ]);
-  const image = readFileSync(join(dir, "page.pgm"));
-  assert.ok(image.filter((v) => v < 115).length > 1000);
+  verifyQuoteGlyphs(path, dir);
   const { PDFDocument } = await import("pdf-lib");
   const signed = await PDFDocument.load(pdf);
   const proof = await renderQuotePdf("Q-2026-000123", 2, {
@@ -260,9 +251,7 @@ test("선택한 직인 PNG만 PDF에 포함되고 한도 밖 직인은 읽지 �
   const s = setup(),
     { id } = await s.service.create(s.staff, s.input, randomUUID()),
     t = (await s.service.detail(id)).rev.terms;
-  const seal = quoteSeal(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/2n0AAAAASUVORK5CYII=",
-  )!;
+  const seal = quoteSeal(validSeal)!;
   const stamped = await renderQuotePdf(
     "Q-2026-000001",
     1,
@@ -274,4 +263,148 @@ test("선택한 직인 PNG만 PDF에 포함되고 한도 밖 직인은 읽지 �
   assert.match(stamped.pdf.toString("latin1"), /\/Subtype \/Image/);
   assert.doesNotMatch(plain.pdf.toString("latin1"), /\/Subtype \/Image/);
   assert.throws(() => quoteSeal("A".repeat(350001)), { status: 503 });
+});
+
+test("직인은 대표만 선택·고정·열람하며 직원이 만든 새 판에는 이전 직인이 복제되지 않는다", async (t) => {
+  const saved = process.env.ERP_QUOTE_SEAL_PNG_BASE64;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ERP_QUOTE_SEAL_PNG_BASE64;
+    else process.env.ERP_QUOTE_SEAL_PNG_BASE64 = saved;
+  });
+  process.env.ERP_QUOTE_SEAL_PNG_BASE64 = validSeal;
+  const s = setup(), member = randomUUID(), stamped = { ...s.input, useSeal: true };
+  s.rows(erpStaff).push({ id: member, name: "직원", role: "member", active: true });
+  await assert.rejects(s.service.create(member, stamped, randomUUID()), { status: 403 });
+  const { id } = await s.service.create(member, s.input, randomUUID());
+  assert.ok((await s.service.document(id, 1, 1, member)).pdf.length);
+  await assert.rejects(s.service.update(id, member, first, stamped), { status: 403 });
+  await s.service.update(id, s.staff, first, stamped);
+  const e = { revision: 1, expectedVersion: 2 };
+  const pdf = await s.service.document(id, 1, 2, s.staff);
+  for (const frozen of [false, true]) {
+    if (frozen) await s.service.freeze(id, s.staff, e, pdf.hash);
+    await assert.rejects(s.service.document(id, 1, 2, member), { status: 403 });
+    await assert.rejects(s.service.freeze(id, member, e, pdf.hash), { status: 403 });
+  }
+  await s.service.fork(id, member, e);
+  const rev = (await s.service.detail(id)).rev;
+  assert.equal(rev.terms.useSeal, false);
+  assert.equal(rev.terms.sealVersion, null);
+  assert.doesNotMatch((await s.service.document(id, 2, 1, member)).pdf.toString("latin1"), /\/Subtype \/Image/);
+});
+
+test("유효일 당일은 고정할 수 있고 서울 자정 이후 만료된 초안은 거절하며 새 판은 오늘부터 30일이다", async () => {
+  let time = new Date("2026-12-03T14:59:59Z");
+  const s = setup(() => time), terms = { ...s.input, validUntil: "2026-12-03" };
+  const a = await s.service.create(s.staff, terms, randomUUID()), b = await s.service.create(s.staff, terms, randomUUID());
+  const pdf = await s.service.document(a.id, 1, 1, s.staff);
+  await s.service.freeze(a.id, s.staff, first, pdf.hash);
+  time = new Date("2026-12-03T15:00:00Z");
+  const old = await s.service.document(b.id, 1, 1, s.staff);
+  await assert.rejects(s.service.freeze(b.id, s.staff, first, old.hash), { status: 409, message: /유효일/ });
+  assert.equal((await s.service.detail(b.id)).rev.frozenAt, null);
+  await s.service.freeze(a.id, s.staff, first, pdf.hash);
+  await s.service.fork(a.id, s.staff, first);
+  const { rev } = await s.service.detail(a.id);
+  assert.deepEqual([rev.terms.writtenOn, rev.terms.validUntil, rev.validUntil], ["2026-12-04", "2027-01-03", "2027-01-03"]);
+  assert.equal((await s.service.document(a.id, 1, 1, s.staff)).hash, pdf.hash);
+});
+
+test("번호는 생성 시점의 서울 연도를 쓰고 작성일은 오늘 앞뒤 한 해로 제한한다", async () => {
+  const s = setup(() => new Date("2026-12-31T15:00:00Z")); // 서울 2027-01-01
+  for (const writtenOn of ["2026-01-01", "2028-01-01"]) {
+    const { id } = await s.service.create(s.staff, { ...s.input, writtenOn }, randomUUID());
+    assert.match((await s.service.detail(id)).quoteNo, /^Q-2027-/);
+    await assert.rejects(s.service.update(id, s.staff, first, { ...s.input, writtenOn: "2028-01-02" }), { status: 400 });
+  }
+  for (const writtenOn of ["2025-12-31", "2028-01-02", "2999-01-01"]) {
+    await assert.rejects(s.service.create(s.staff, { ...s.input, writtenOn }, randomUUID()), { status: 400 });
+  }
+  const leap = setup(() => new Date("2028-02-29T00:00:00Z"));
+  for (const writtenOn of ["2027-02-28", "2029-02-28"]) {
+    await leap.service.create(leap.staff, { ...leap.input, writtenOn }, randomUUID());
+  }
+  await assert.rejects(leap.service.create(leap.staff, { ...leap.input, writtenOn: "2029-03-01" }, randomUUID()), { status: 400 });
+});
+
+test("월정액과 단건의 기준을 MCP·슬랙 조회와 CSV에 같은 금액과 함께 남긴다", async () => {
+  const s = setup();
+  for (const serviceKind of ["monthly", "once"] as const) {
+    await s.service.create(s.staff, { ...s.input, serviceKind }, randomUUID());
+  }
+  const expected = [["monthly", "월 합계", 22012], ["once", "총액", 22012]];
+  const auth = { staffId: s.staff, connectionId: randomUUID(), clientId: "test", role: "owner" as const, scopes: ["erp:read", "erp:quotes:read"], expiresAt: 2e9 };
+  const mcp = (await readTool(new DrizzleErpStore(s.db), auth, "find_quotes", {}, "fixture")).structuredContent;
+  const { createToolExecutor } = await import("../slack/erp-tools");
+  const bot = createToolExecutor("U12345678", async () => Response.json(await s.service.toolRows(undefined, 0, 20)), { baseUrl: "https://erp.invalid", token: "fixture" });
+  const slack = JSON.parse(String((await bot({ id: "read", name: "find_quotes", input: {} })).content));
+  for (const response of [mcp, slack]) {
+    assert.deepEqual(response.items.map((v: any) => [v.serviceKind, v.totalLabel, v.total]).sort(), expected);
+  }
+  let csv = "";
+  await s.service.export({}, s.staff, str => { csv += str; });
+  assert.match(csv, /정기관리.*월 합계.*22012/);
+  assert.match(csv, /단건.*총액.*22012/);
+});
+
+test("직인 픽셀 형식·실제 디코딩 실패는 503이며 무직인 PDF 생성은 계속된다", async () => {
+  const { crc32 } = await import("node:zlib");
+  const original = Buffer.from(validSeal, "base64");
+  for (const [offset, value] of [[24, 16], [25, 1], [25, 5], [41, 0]]) {
+    const b = Buffer.from(original);
+    b[offset] = value;
+    if (offset < 33) b.writeUInt32BE(crc32(b.subarray(12, 29)), 29);
+    else b.writeUInt32BE(crc32(b.subarray(37, 52)), 52);
+    assert.throws(() => quoteSeal(b.toString("base64")), { status: 503, message: /줄바꿈 없이/ });
+  }
+  assert.throws(() => quoteSeal(validSeal + "\n"), { status: 503 });
+  assert.strictEqual(quoteSeal(validSeal), quoteSeal(validSeal));
+  const s = setup(), { id } = await s.service.create(s.staff, s.input, randomUUID());
+  const terms = (await s.service.detail(id)).rev.terms;
+  await assert.rejects(renderQuotePdf("시험", 1, { ...terms, useSeal: true }, Buffer.from("PNG")), { status: 503 });
+  assert.ok((await renderQuotePdf("시험", 1, terms)).pdf.length);
+});
+
+test("원본 저장 실패는 판 고정도 되돌리며 SQL은 식별자·고정 판·원본을 보호한다", async () => {
+  const s = setup(), { id } = await s.service.create(s.staff, s.input, randomUUID());
+  const pdf = await s.service.document(id, 1, 1, s.staff);
+  s.failCommitWhen(() => true);
+  await assert.rejects(s.service.freeze(id, s.staff, first, pdf.hash), /모의 커밋 실패/);
+  assert.equal((await s.service.detail(id)).rev.frozenAt, null);
+  assert.equal(s.rows(erpQuoteFiles).length, 0);
+  await s.service.freeze(id, s.staff, first, pdf.hash);
+  const sql = readFileSync(new URL("../../docs/erp/PHASE2A-02.sql", import.meta.url), "utf8");
+  for (const table of ["erp_quotes", "erp_quote_revisions", "erp_quote_files"]) {
+    assert.ok(sql.includes("BEFORE TRUNCATE ON public." + table + "\n FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable()"));
+  }
+  assert.match(sql, /BEFORE UPDATE ON public.erp_quotes\s+FOR EACH ROW WHEN \(OLD.quote_no IS DISTINCT FROM NEW.quote_no OR OLD.opportunity_id IS DISTINCT FROM NEW.opportunity_id\)/);
+  assert.match(sql, /BEFORE INSERT ON public.erp_quote_files\s+FOR EACH ROW EXECUTE FUNCTION public.erp_quote_file_requires_frozen\(\)/);
+  assert.match(sql, /FROM public.erp_quote_revisions WHERE id = NEW.revision_id AND frozen_at IS NOT NULL FOR SHARE;\s+IF NOT FOUND THEN RAISE/);
+  assert.equal(sql.match(/RETURNS trigger LANGUAGE plpgsql SET search_path = ''/g)?.length, 2);
+});
+
+test("①에서 ②로 교체하는 네 CHECK의 이름·표·기존 허용 목록·검증 순서가 일치한다", () => {
+  const sql = (n: string) => readFileSync(new URL("../../docs/erp/PHASE2A-" + n + ".sql", import.meta.url), "utf8");
+  const before = sql("01"), after = sql("02");
+  const drops = [...after.matchAll(/ALTER TABLE (public\.\w+) DROP CONSTRAINT (\w+_crm);/g)];
+  assert.equal(drops.length, 4);
+  for (const [drop, table, oldName] of drops) {
+    const nextName = oldName.replace(/_crm$/, "_quotes");
+    const check = (source: string, name: string) => {
+      const m = source.match(new RegExp("ALTER TABLE " + table + " ADD CONSTRAINT " + name + "\\s+(CHECK[^;]+) NOT VALID;"));
+      assert.ok(m, table + " " + name);
+      return m[1].replace(/\s/g, "");
+    };
+    const prior = check(before, oldName), current = check(after, nextName);
+    const added = table.endsWith("activity") ? ["find_quotes", "create_quote_draft"] :
+      table.endsWith("receipts") ? ["create_quote_draft"] : ["erp:quotes:read"];
+    let withoutNew = current;
+    for (const value of added) {
+      assert.ok(withoutNew.includes("'" + value + "'"));
+      withoutNew = withoutNew.replace(new RegExp(",'" + value + "'|'" + value + "',"), "");
+    }
+    assert.equal(withoutNew, prior);
+    const validate = after.indexOf("ALTER TABLE " + table + " VALIDATE CONSTRAINT " + nextName);
+    assert.ok(validate > after.indexOf("ADD CONSTRAINT " + nextName) && validate < after.indexOf(drop));
+  }
 });

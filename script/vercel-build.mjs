@@ -1,6 +1,6 @@
 // Vercel Build Output API(v3) 형식으로 내보낸다: 정적 파일 + Express 전체를 묶은 함수 하나
 import { build } from "esbuild";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 
 const out = ".vercel/output";
@@ -12,16 +12,21 @@ fs.cpSync("public", `${out}/static`, { recursive: true });
 fs.cpSync("dist/public", `${out}/static`, { recursive: true });
 
 await build({
-  entryPoints: ["server/vercel.ts"],
+  entryPoints: { index: "server/vercel.ts", "quote-smoke": "server/erp/quote-pdf.ts" },
+  splitting: true,
+  chunkNames: "shared-[hash]",
+  outExtension: { ".js": ".mjs" },
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node24",
-  outfile: `${fn}/index.mjs`,
+  outdir: fn,
   external: ["pg-native"],
   // 묶인 CommonJS 패키지가 require 를 쓸 수 있게
   banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
 });
+// 시험 진입점만 배포물 밖에 두고 실제 함수와 같은 청크를 검사한다.
+fs.renameSync(`${fn}/quote-smoke.mjs`, ".vercel/quote-smoke.mjs");
 fs.copyFileSync("node_modules/unicode-properties/data.trie", `${fn}/data.trie`);
 fs.cpSync("server/erp/fonts", `${fn}/fonts`, {recursive:true});
 fs.writeFileSync(
@@ -46,3 +51,4 @@ fs.writeFileSync(
     ],
   }),
 );
+execFileSync(process.execPath, ["script/test-quote-bundle.mjs"], { stdio: "inherit" });

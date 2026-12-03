@@ -126,7 +126,7 @@ export function QuoteList() {
     </main>
   );
 }
-export function QuoteRecord({ id, staffId }: { id: string; staffId: string }) {
+export function QuoteRecord({ id, staffId, owner }: { id: string; staffId: string; owner: boolean }) {
   const params = new URLSearchParams(useSearch()), revision = params.get("revision"), isNew = id === "new";
   const q = useErpQuery<Detail>(
     "quotes/" + id + (revision ? "?revision=" + encodeURIComponent(revision) : ""),
@@ -140,12 +140,13 @@ export function QuoteRecord({ id, staffId }: { id: string; staffId: string }) {
         .join("/")}
       data={q.data}
       initialOpportunity={params.get("opportunityId") ?? ""}
+      owner={owner}
       staffId={staffId}
     />
   );
 }
 function QuoteSheet(
-  { data, initialOpportunity, staffId }: { data?: Detail; initialOpportunity: string; staffId: string },
+  { data, initialOpportunity, staffId, owner }: { owner: boolean; data?: Detail; initialOpportunity: string; staffId: string },
 ) {
   const r = data?.rev,
     t = r?.terms,
@@ -218,6 +219,7 @@ function QuoteSheet(
           {edit
             ? (
               <QuoteEditor
+                owner={owner}
                 data={data}
                 initialOpportunity={initialOpportunity}
                 busy={busy}
@@ -254,8 +256,12 @@ function QuoteSheet(
                         편집
                       </button>
                     ))}
-                  <button disabled={busy} onClick={() => void act(show)}>PDF 미리보기</button>
-                  <a className="crm-action" href={pdfPath + "&download=1"} download>PDF 다운로드</a>
+                  {(!t.useSeal || owner) ? (
+                    <>
+                      <button disabled={busy} onClick={() => void act(show)}>PDF 미리보기</button>
+                      <a className="crm-action" href={pdfPath + "&download=1"} download>PDF 다운로드</a>
+                    </>
+                  ) : <span>직인 PDF는 대표가 열 수 있습니다.</span>}
                   {current && (
                     <button
                       disabled={busy}
@@ -265,7 +271,7 @@ function QuoteSheet(
                     </button>
                   )}
                 </div>
-                {preview && (
+                {preview && (!t.useSeal || owner) && (
                   <section>
                     <h2>PDF 미리보기</h2>
                     <a href={preview.url} target="_blank" rel="noreferrer">PDF 크게 열기</a>
@@ -337,7 +343,8 @@ function QuoteSheet(
   );
 }
 function QuoteEditor(
-  { data, initialOpportunity, busy, save, cancel }: {
+  { data, initialOpportunity, busy, save, cancel, owner }: {
+    owner: boolean;
     data?: Detail;
     initialOpportunity: string;
     busy: boolean;
@@ -360,7 +367,7 @@ function QuoteEditor(
   const options = useErpQuery<{ id: string; title: string }[]>("opportunities"),
     op = useErpQuery<Opportunity & { clientName: string }>("opportunities/" + opId, !!opId),
     client = useErpQuery<ClientDetail>("clients/" + op.data?.clientId, !!op.data?.clientId),
-    settings = useErpQuery<{ hasSeal: boolean }>("quotes/settings");
+    settings = useErpQuery<{ hasSeal: boolean; sealError?: string }>("quotes/settings", owner);
   useDirty(dirty, true);
   const field = (name: string, label: string, type: string, value?: string | number) => (
     <label>
@@ -572,13 +579,13 @@ function QuoteEditor(
           defaultValue={t?.serviceTerms.description}
         />
       </label>
-      <label>
-        <input type="checkbox" name="seal" disabled={!settings.data?.hasSeal} defaultChecked={t?.useSeal} />
-        {" "}
-        {settings.data?.hasSeal ? "등록된 직인 사용" : "무직인 (직인 미등록)"}
-      </label>
+      {owner && settings.data?.hasSeal ? (
+        <label><input type="checkbox" name="seal" defaultChecked={t?.useSeal} /> 등록된 직인 사용</label>
+      ) : <p>{owner
+        ? settings.isPending ? "직인 확인 중" : settings.isError ? "직인 설정을 확인할 수 없습니다." : settings.data?.sealError ?? "무직인 (직인 미등록)"
+        : t?.useSeal ? "저장하면 직인이 해제됩니다. 직인은 대표만 사용할 수 있습니다." : "무직인 (대표만 직인 사용 가능)"}</p>}
       <div className="quote-wide crm-moves">
-        <button className="crm-primary" disabled={busy || !amounts || !op.data?.clientId}>초안 저장</button>
+        <button className="crm-primary" disabled={busy || !amounts || !op.data?.clientId || (owner && settings.isPending)}>초안 저장</button>
         <button type="button" onClick={cancel}>취소</button>
       </div>
     </form>

@@ -1,39 +1,80 @@
 import PDFDocument from "pdfkit";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { crc32, inflateSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import type { QuoteTerms, SignatureBox } from "../../shared/erp-quotes";
 import { ErpStoreError } from "./error";
 export const maxPdfBytes = 4 * 1024 * 1024;
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-const regularPath = fileURLToPath(new URL("./fonts/Pretendard-Regular.ttf", import.meta.url));
-const boldPath = fileURLToPath(new URL("./fonts/Pretendard-Bold.ttf", import.meta.url));
 let fonts: { regular: Buffer; bold: Buffer } | undefined;
+function quoteFonts() {
+  return fonts ??= {
+    regular: readFileSync(new URL("./fonts/Pretendard-Regular.ttf", import.meta.url)),
+    bold: readFileSync(new URL("./fonts/Pretendard-Bold.ttf", import.meta.url)),
+  };
+}
+// PDFKit 0.21은 생성자에서도 글꼴 버퍼를 받는다. @types/pdfkit는 경로만 선언한다.
+const defaultFont = () => quoteFonts().regular as unknown as string;
+const invalidSeal = () => new ErpStoreError(503, "직인은 8비트 PNG의 Base64를 줄바꿈 없이 한 줄로 등록해 주세요.");
+let checkedSeal: { encoded: string; bytes: Buffer | null } | undefined;
 export function quoteSeal(encoded = process.env.ERP_QUOTE_SEAL_PNG_BASE64) {
   if (!encoded) return null;
-  const invalid = () => new ErpStoreError(503, "등록한 직인 PNG를 확인해 주세요.");
-  if (encoded.length > 350000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw invalid();
-  const bytes = Buffer.from(encoded, "base64");
-  if (
-    bytes.length < 33 || bytes.length > 256 * 1024 ||
-    bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" || bytes.toString("ascii", 12, 16) !== "IHDR"
-  ) throw invalid();
-  const w = bytes.readUInt32BE(16), h = bytes.readUInt32BE(20);
-  if (!w || !h || w > 1024 || h > 1024) throw invalid();
-  return bytes;
+  if (encoded.length > 350000) throw invalidSeal();
+  if (checkedSeal?.encoded === encoded) {
+    if (!checkedSeal.bytes) throw invalidSeal();
+    return checkedSeal.bytes;
+  }
+  checkedSeal = { encoded, bytes: null };
+  let probe: PDFKit.PDFDocument | undefined;
+  try {
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded || bytes.length > 256 * 1024 ||
+      bytes.subarray(0, 16).toString("hex") !== "89504e470d0a1a0a0000000d49484452" ||
+      bytes.subarray(-12).toString("hex") !== "0000000049454e44ae426082") throw invalidSeal();
+    const w = bytes.readUInt32BE(16), h = bytes.readUInt32BE(20);
+    if (!w || !h || w > 1024 || h > 1024 || bytes[24] !== 8 || ![0, 2, 3, 4, 6].includes(bytes[25]) ||
+      bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] > 1) throw invalidSeal();
+    for (let offset = 8; offset < bytes.length;) {
+      const end = offset + 8 + bytes.readUInt32BE(offset);
+      if (crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end) ||
+        (offset > 8 && bytes.toString("ascii", offset + 4, offset + 8) === "IHDR")) throw invalidSeal();
+      offset = end + 4;
+    }
+    probe = new PDFDocument({ font: defaultFont() });
+    // PDFKit은 불투명 PNG의 압축 데이터를 그대로 넣으므로 픽셀도 확인한다.
+    const opened = (probe as unknown as { openImage(b: Buffer): {
+      image: { imgData: Uint8Array; decodePixelsSync(): Uint8Array; palette: number[] };
+    } }).openImage(bytes);
+    const channels = [1, 0, 3, 1, 2, 0, 4][bytes[25]];
+    const raw = inflateSync(opened.image.imgData, { maxOutputLength: h * (w * channels + 7) });
+    if ((bytes[28] === 0 && raw.length !== h * (w * channels + 1)) ||
+      (bytes[25] === 3 && !opened.image.palette.length)) throw invalidSeal();
+    opened.image.decodePixelsSync();
+    probe.image(bytes, 0, 0);
+    probe.end();
+    checkedSeal.bytes = bytes;
+    return bytes;
+  } catch {
+    throw invalidSeal();
+  } finally {
+    probe?.destroy();
+  }
 }
-export async function renderQuotePdf(
-  no: string,
-  revision: number,
-  t: QuoteTerms,
-  seal: Buffer | null = null,
-) {
-  fonts ??= { regular: readFileSync(regularPath), bold: readFileSync(boldPath) };
+export async function renderQuotePdf(no: string, revision: number, t: QuoteTerms, seal: Buffer | null = null) {
+  try {
+    return await drawQuotePdf(no, revision, t, seal);
+  } catch (error) {
+    if (error instanceof ErpStoreError) throw error;
+    throw new ErpStoreError(503, "견적 PDF를 만들 수 없습니다. 글꼴과 직인 설정을 확인해 주세요.");
+  }
+}
+async function drawQuotePdf(no: string, revision: number, t: QuoteTerms, seal: Buffer | null) {
+  const fonts = quoteFonts();
   const doc = new PDFDocument({
     size: "A4",
     margins: { left: 40, right: 40, top: 42, bottom: 55 },
     bufferPages: true,
-    font: regularPath,
+    font: defaultFont(),
     info: {
       Title: no + " · " + t.title,
       Author: t.supplier.organizationName,

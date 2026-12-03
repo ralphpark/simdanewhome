@@ -89,7 +89,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
       <Route path="/erp/quotes"><QuoteList/></Route>
-      <Route path="/erp/quotes/:id">{p=><QuoteRecord id={p.id} staffId={me.id}/>}</Route>
+      <Route path="/erp/quotes/:id">{p=><QuoteRecord id={p.id} staffId={me.id} owner={me.role==="owner"}/>}</Route>
       <Route path="/erp/crm"><CrmBoard me={me}/></Route>
       <Route path="/erp/crm/tasks"><CrmTasks staffId={me.id}/></Route>
       <Route path="/erp/crm/:id">{p=><CrmRecord id={p.id} me={me}/>}</Route>

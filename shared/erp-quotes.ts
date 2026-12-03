@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { billIndustries, lineAmounts } from "./erp-billing";
 import { taxTypes } from "./erp-options";
-import { cleanErpText, safeNote } from "./erp-validation";
+import { cleanErpText, publicLabel, publicText, safeNote } from "./erp-validation";
 
 const text = (max: number, multiline = false) =>
   z.string().transform((v) => cleanErpText(v, multiline).trim()).pipe(z.string().min(1).max(max)).pipe(
@@ -11,6 +11,7 @@ const email = z.string().transform((v) => cleanErpText(v).trim()).pipe(z.string(
 const integer = z.number().int().safe(),
   uuid = z.string().uuid(),
   day = z.string().date().refine((v) => !v.startsWith("0000"), "날짜를 확인해 주세요.");
+export const quoteTotalLabels = { monthly: "월 합계", once: "총액" } as const;
 export const units = ["개", "회", "식", "월"] as const;
 export const quoteLine = z.object({
   name: text(160),
@@ -41,6 +42,18 @@ export const quoteFields = z.object({
   validUntil: day.optional(),
   useSeal: z.boolean().default(false),
 }).strict();
+export const quoteReadRow = z.object({
+  id: uuid,
+  quoteNo: z.string().regex(/^Q-\d{4}-\d{6,}$/),
+  title: z.string().transform(publicText),
+  client: z.string().transform(publicLabel),
+  revision: integer.positive(),
+  serviceKind: quoteFields.shape.serviceKind,
+  totalLabel: z.enum(["월 합계", "총액"]),
+  total: integer,
+  validUntil: day,
+  frozen: z.boolean(),
+}).refine(row => row.totalLabel === quoteTotalLabels[row.serviceKind]);
 export type QuoteFields = z.infer<typeof quoteFields>;
 export function defaultValidity(writtenOn: string) {
   const date = new Date(writtenOn + "T00:00:00Z");

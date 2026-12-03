@@ -1,3 +1,4 @@
+import { quoteReadRow } from "../../shared/erp-quotes";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { billReadRow, contracts, type Field, fields, type Tool } from "../../shared/erp-tool-contracts";
@@ -198,7 +199,7 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
-    case "find_quotes": return list(await store.quotes.toolRows(q.name,offset,limit),z.object({id:uuid,quoteNo:z.string(),title:text,client:label,revision:n,total:n,validUntil:day,frozen:z.boolean()}));
+    case "find_quotes": return list(await store.quotes.toolRows(q.name, offset, limit), quoteReadRow);
     case "find_tasks":
     case "find_opportunities": {
       const rows=await store.crm.toolRows(tool,q.name,offset,limit);

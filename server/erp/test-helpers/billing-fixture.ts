@@ -178,7 +178,12 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
               contexts = [];
               for (const values of batchRows ?? [changes]) {
                 const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...values };
-                if(table===erpQuoteFiles) r.sha256Sum=createHash("sha256").update(r.pdf).digest();
+                if (table === erpQuoteFiles) {
+                  if (!all[name(erpQuoteRevisions)].some(v => v.id === r.revisionId && v.frozenAt)) {
+                    throw Error("고정 판에만 원본 파일을 보관할 수 있습니다.");
+                  }
+                  r.sha256Sum = createHash("sha256").update(r.pdf).digest();
+                }
                 if (table === erpOpportunities || table === erpTasks) r.version ??= 1;
                 if (table === erpOpportunities) {
                   r.stage ??= "inquiry";

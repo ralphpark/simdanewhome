@@ -1,4 +1,4 @@
-import {quoteCommand,quoteCommandProperties} from "../../shared/erp-quotes";
+import {quoteCommand,quoteCommandProperties,quoteReadRow,quoteTotalLabels} from "../../shared/erp-quotes";
 import {activityCommand,crmCommand,manualSources,opportunitiesFilter} from "../../shared/erp-crm";
 import {opportunitySourceLabels,opportunityStages} from "../../shared/erp-options";
 import { billReadRow, customerName, jsonFields, statuses } from "../../shared/erp-tool-contracts";
@@ -30,7 +30,7 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
-  {name:"find_quotes",description:"견적 번호·판·금액을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
+  {name:"find_quotes",description:"견적 번호·판·월 합계 또는 단건 총액을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_opportunities",description:"기회와 다음 기한을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_tasks",description:"예정된 할 일을 기한순으로 최대 20건 조회합니다.",input_schema:{type:"object",properties:{page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_deposits",description:"확정 원장 입금 조회. 오늘이면 today=true. 금액과 조회 기간을 지정한다. 추가 결과는 page로 조회한다.",input_schema:{type:"object",additionalProperties:false,properties:{page:{type:"integer",minimum:1},amount:{type:"integer",minimum:1},today:{type:"boolean"},from:jsonFields.from,to:jsonFields.to}}},
@@ -275,7 +275,7 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
       if(!targets.has("opportunity/"+cmd.opportunityId))throw new ToolError("먼저 같은 대화에서 견적을 만들 기회를 조회해 주세요.");
       const preview=z.object({staffId:uuid,fingerprint:z.string().regex(/^[a-f0-9]{64}$/),target:z.string(),client:z.string(),title:z.string(),total:z.number().int().safe(),tax:z.number().nullable(),validUntil:z.string().date()}).parse(await checkedJson(await request("crm/quote-preview","POST",{...cmd,slackUserId:user})));
       if(preview.staffId!==staffId)throw new ToolError("직원 연결이 바뀌었습니다. 다시 요청해 주세요.");
-      const summary=["견적 초안 작성",publicLabel(preview.target)+" · "+publicLabel(preview.client),publicText(preview.title),...cmd.lines.map(l=>publicText(l.name)+" "+l.quantity+l.unit+" × "+l.unitSupply+"원 − "+l.discount+"원"),(cmd.serviceKind==="monthly"?"월 합계 ":"합계 ")+preview.total+"원 · "+(preview.tax===null?"면세":"세액 "+preview.tax+"원"),"유효일 "+preview.validUntil].join("\n");
+      const summary=["견적 초안 작성",publicLabel(preview.target)+" · "+publicLabel(preview.client),publicText(preview.title),...cmd.lines.map(l=>publicText(l.name)+" "+l.quantity+l.unit+" × "+l.unitSupply+"원 − "+l.discount+"원"),quoteTotalLabels[cmd.serviceKind]+" "+preview.total+"원 · "+(preview.tax===null?"면세":"세액 "+preview.tax+"원"),"유효일 "+preview.validUntil].join("\n");
       return {path:"crm/create_quote_draft",method:"POST",body:{...cmd,fingerprint:preview.fingerprint},summary};
     },
     async billProposal(user:string,name:"create_bill_draft"|"request_bill_approval"|"create_bill_from_deposit",input:unknown,targets:TargetRecords): Promise<WriteProposal> {
@@ -444,9 +444,10 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       const parsed = parseToolInput(tool.name, tool.input);
       let rows;
       switch (parsed.name) {
-        case "find_quotes":{
-          const response=await checkedJson(await erpRequest("crm/find_quotes","GET",undefined,parsed.args,user));
-          rows=z.object({items:z.array(z.object({id:uuid,quoteNo:z.string().regex(/^Q-\d{4}-\d{6,}$/),title:z.string().transform(publicText),client:z.string().transform(publicLabel),revision:z.number().int(),total:z.number().int().safe(),validUntil:z.string().date(),frozen:z.boolean()})).max(20),hasMore:z.boolean()}).parse(response);break;
+        case "find_quotes": {
+          const response = await checkedJson(await erpRequest("crm/find_quotes", "GET", undefined, parsed.args, user));
+          rows = z.object({ items: z.array(quoteReadRow).max(20), hasMore: z.boolean() }).parse(response);
+          break;
         }
         case "find_opportunities":
         case "find_tasks": {
