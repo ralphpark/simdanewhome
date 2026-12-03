@@ -554,6 +554,7 @@ function Resolve({ bill }: { bill: Detail }) {
   );
 }
 export function BillPage({ id, me }: { id: string; me: ErpStaff }) {
+  const source=useErpQuery<{contractId:string;month:string}|null>("bills/"+id+"/contract-source");
   const q = useErpQuery<Detail>("bills/" + id),
     [panel, setPanel] = useState(""),
     [reason, setReason] = useState("");
@@ -579,6 +580,7 @@ export function BillPage({ id, me }: { id: string; me: ErpStaff }) {
         <div>
           <section className="bill-panel">
             <small>{bill.billNo ?? "번호 없음"}</small>
+            {source.data && <p><ErpLink href={"/erp/contracts/"+source.data.contractId}>계약 출처 · {source.data.month.slice(0,7)}</ErpLink></p>}
             <h2>{statusLabel(st)}</h2>
             <ol className="billing-progress" aria-label="발행 진행">
               {(["draft", "requested", "approved", "issuing", "issued"] as const).map((s) => (

@@ -18,6 +18,7 @@ export function registerTaxInvoiceRoutes(
   erpSync?: () => ReturnType<typeof syncTaxInvoices>,
   reconcileCrm?: CrmService["reconcile"],
   maintainSignatures?: () => Promise<void>,
+  syncSubscriptions?: () => Promise<{locked:boolean;processed:number;drafts:number;failed:number}>,
 ) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
@@ -35,6 +36,14 @@ export function registerTaxInvoiceRoutes(
     }
     return handler(req, res, next);
   };
+  if (syncSubscriptions) app.get("/api/erp/subscriptions/sync", async (req,res) => {
+    res.set("Cache-Control","no-store");
+    if(req.method!=="GET")return res.status(405).end();
+    if(!matches(req.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1],env.CRON_SECRET))
+      return res.status(401).json({message:"크론 인증이 필요합니다."});
+    try {const result=await syncSubscriptions(); res.status(result.failed?503:200).json(result);}
+    catch {res.status(503).json({message:"구독 청구 대조를 다시 실행해 주세요."});}
+  });
   if (maintainSignatures) {
     app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
       try {

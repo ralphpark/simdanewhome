@@ -319,7 +319,7 @@ test("로그인 회전 후 동의 POST는 서버 세션의 주소·PKCE·직원�
     nonce,
     decision: "allow",
     payple: "yes",
-    request:"yes", crm:"yes",quotes:"yes",
+    request:"yes", crm:"yes",quotes:"yes",subscriptions:"yes",
     redirect_uri: "https://unknown.example",
     client_id: "bogus",
     state: "bogus",
@@ -414,10 +414,10 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   assert.deepEqual(owner.tools.map((tool: {name: string}) => tool.name).sort(), [
     "find_customers", "find_sites", "find_channels", "find_bills", "find_deposits", "find_receivables",
     "find_receivable_bills", "get_today_summary", "get_payple_balance",
-    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","create_quote_draft",
+    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","find_subscriptions","create_quote_draft",
     "add_note", "create_bill_draft", "request_bill_approval",
   ].sort());
-  assert.equal(member.tools.length, 17);
+  assert.equal(member.tools.length, 18);
   assert.equal(member.cacheScope, "private");
   assert.equal(owner.ttlMs, 0);
   assert.ok(!member.tools.some((x: any) => x.name === "get_payple_balance"));

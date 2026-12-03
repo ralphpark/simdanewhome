@@ -1,3 +1,4 @@
+import { SubscriptionService } from "./subscriptions";
 import { SigningService } from "./sign-service";
 import {QuoteService} from "./quotes";
 import {erpQuotes} from "../../shared/erp-schema";
@@ -56,6 +57,7 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  subscriptions: SubscriptionService;
   signing: SigningService;
   quotes: QuoteService;
   crm: CrmService;
@@ -204,6 +206,7 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly subscriptions: SubscriptionService;
   readonly signing: SigningService;
   readonly quotes: QuoteService;
   readonly crm: CrmService;
@@ -213,6 +216,7 @@ export class DrizzleErpStore implements ErpStore {
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.subscriptions = new SubscriptionService(db);
     this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);
     this.crm = new CrmService(db);

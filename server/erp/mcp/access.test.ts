@@ -223,7 +223,7 @@ test("현재 직원 상태·동의·만료·자원으로 접근과 갱신을 제
   const access = f.tokens.get(digest(pair.access_token).toString("hex")),
     rotation = f.tokens.get(digest(pair.refresh_token).toString("hex"));
   f.state.role = "member";
-  assert.deepEqual((await f.api.authenticate(pair.access_token))?.scopes, ["erp:read","erp:request","erp:crm:read","erp:quotes:read"]);
+  assert.deepEqual((await f.api.authenticate(pair.access_token))?.scopes, ["erp:read","erp:request","erp:crm:read","erp:quotes:read","erp:subscriptions:read"]);
   f.state.active = false;
   assert.equal(await f.api.authenticate(pair.access_token), undefined);
   await assert.rejects(f.api.exchange(refresh(pair.refresh_token)));

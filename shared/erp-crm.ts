@@ -81,7 +81,7 @@ export type OpportunityCard =
   & { staffName: string; clientName: string | null; nextTask: Pick<CrmTask, "body" | "dueOn"> | null };
 export type TaskRow =
   & Pick<CrmTask, "id" | "entity" | "entityId" | "assignedTo" | "body" | "version" | "dueOn" | "completedAt">
-  & { staffName: string; targetName: string };
+  & { staffName: string; targetName: string; contractId?: string | null };
 export function canMoveOpportunity(assignedTo: string, staff: { id: string; role: string }) {
   return staff.role === "owner" || assignedTo === staff.id;
 }

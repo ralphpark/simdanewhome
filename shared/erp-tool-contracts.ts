@@ -82,6 +82,7 @@ function contract(description: string, keys: Field[], paged = true, required: Fi
   };
 }
 export const contracts = {
+  find_subscriptions: contract("정기관리 구독의 월 합계·방문 주기·기간·상태를 조회합니다.", ["name"]),
   find_quotes: contract("견적 번호·판·월 합계 또는 단건 총액·유효일·서명 진행 상태를 조회합니다.", ["name"]),
   find_opportunities: contract("영업 기회·단계·담당·금액을 조회합니다.", ["name"]),
   find_tasks: contract("미완료 할 일과 기한을 조회합니다.", []),

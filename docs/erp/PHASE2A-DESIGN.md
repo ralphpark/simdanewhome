@@ -118,7 +118,7 @@ PDF 모듈을 `server/erp/` 바로 아래에 두면 `new URL('./fonts/…', impo
 
 **크론 연결.**
 
-- **별도 항목.** `vercel.json` `crons`에 기존 세금계산서 동기화와 따로 `{ "path": "/api/erp/subscriptions/sync", "schedule": "0 0 * * *" }`를 더한다. 두 작업의 실패를 서로 묶지 않는다. Vercel 크론은 UTC라 KST 09시이고, Hobby 요금제는 지정한 시 안 아무 때(09:00~09:59)에 돌아서 ‘09시대’로 적는다. 인증은 `server/erp/routes.ts`의 `CRON_SECRET` Bearer 시간 일정 비교를 같이 쓴다. 크론은 운영 배포에서만 돌고 리디렉션을 따라가지 않는다. 이 프로젝트는 Build Output API로 배포하므로 기존 크론이 대시보드에 등록돼 있지 않으면 `script/vercel-build.mjs`가 쓰는 `config.json`에도 `crons`를 넣는다(10장 운영 확인 15). Vercel Schedules는 베타라 2A는 `crons`를 쓰고, 옮길 때 같은 경로를 쓴다. [기존 크론](../../vercel.json) · [크론 인증](../../server/erp/routes.ts)
+- **별도 항목.** `vercel.json` `crons`에 기존 세금계산서 동기화와 따로 `{ "path": "/api/erp/subscriptions/sync", "schedule": "45 0 * * *" }`를 더한다. 두 작업의 실패를 서로 묶지 않는다. Vercel 크론은 UTC라 KST 09시 45분이고, Hobby 요금제는 지정한 시 안 아무 때(09:00~09:59)에 돌아서 ‘09시대’로 적는다. 인증은 `server/erp/routes.ts`의 `CRON_SECRET` Bearer 시간 일정 비교를 같이 쓴다. 크론은 운영 배포에서만 돌고 리디렉션을 따라가지 않는다. 이 프로젝트는 Build Output API로 배포하므로 기존 크론이 대시보드에 등록돼 있지 않으면 `script/vercel-build.mjs`가 쓰는 `config.json`에도 `crons`를 넣는다(10장 운영 확인 15). Vercel Schedules는 베타라 2A는 `crons`를 쓰고, 옮길 때 같은 경로를 쓴다. [기존 크론](../../vercel.json) · [크론 인증](../../server/erp/routes.ts)
 - **겹침 막기.** Vercel은 같은 실행을 두 번 부르거나 건너뛸 수 있다고 적는다. 실행은 트랜잭션 하나에서 먼저 `pg_try_advisory_xact_lock(hashtextextended('erp-subscriptions/sync', 0))`를 잡고, 못 잡으면 아무것도 하지 않고 끝낸다. 계약마다 중첩 트랜잭션(SAVEPOINT)으로 처리해 한 계약의 실패가 다른 계약을 막지 않는다. 중복은 최종적으로 `(contract_id, supply_month)` 고유 키가 막는다. 직원의 ‘초안 만들기’ 버튼은 실행 잠금 없이 계약 행 잠금과 같은 고유 키로 처리한다. Slack DM 같은 외부 호출은 커밋 뒤에 한다.
 - **따라잡기.** ‘오늘 해당하는 달’만 보지 않는다. 계약마다 마지막으로 만든 공급월 다음 달(없으면 시작월)부터 이번 달까지 빠진 달을 날짜순으로 만든다. 한 실행에서 계약당 3개월까지 자동으로 만들고, 넘는 달은 위 ‘누락·기존 1B 건’의 ‘대조 필요’ 할 일로 넘긴다.
 - **날짜.** ‘오늘’과 공급월은 서울 날짜로 구한다(`Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' })` 또는 SQL `now() AT TIME ZONE 'Asia/Seoul'`). 함수는 UTC로 돌고 수동 실행은 다른 시각에 일어날 수 있다. 공급월은 달력 월 1일이라 청구 생성에는 월말 문제가 없다. 계약 기간·갱신 종료일·만료 알림일은 민법 제157조·제160조로 계산한다. 계약은 시작일 0시부터라 첫날을 넣는다. 종료일은 기준일(서명한 시작일)에서 k개월 뒤 같은 날의 전날이고, 그 달에 같은 날이 없으면 그 달 말일이다. 매번 기준일에서 계산하고 앞 결과에 한 달씩 더하지 않는다(1/31 → 2/28 → 3/28로 밀림). 예: 2027-01-15 시작 1개월은 2027-02-14, 2027-01-31 시작은 2027-02-28, 2028-01-31 시작은 2028-02-29 종료다. 새 패키지 없이 설치된 `date-fns` 3.6.0 또는 Postgres 날짜 연산으로 만든다.
@@ -232,7 +232,7 @@ CREATE INDEX erp_tasks_today ON public.erp_tasks(assigned_to, due_on, id)
   WHERE completed_at IS NULL AND archived_at IS NULL;
 ```
 
-원접수 ID는 홈페이지의 varchar 키와 같은 문자열이다. `event_key`는 만료·재배정 등 같은 시스템 할 일이 한 번만 생기게 한다. 공통 활동의 entity/action, 업무 대상 허용 목록, MCP 동의 범위·활동 도구명·쓰기 영수증에 새 도구를 묶음별로 추가한다. ① 기회·할 일 쓰기는 `create_opportunity`, `schedule_activity`, ② 견적 초안은 `create_quote_draft`, ③ 서명 진행은 `find_quotes` 응답으로 조회한다. 발송 승인 요청은 ERP에서 접수한다. 조회의 신규 동의 범위는 ① `erp:crm:read`, ② `erp:quotes:read`다. 해당 영역 쓰기는 그 범위와 기존 `erp:request`를 모두 요구한다. 기존 토큰·연결의 scopes 값은 그대로 유지한다.
+원접수 ID는 홈페이지의 varchar 키와 같은 문자열이다. `event_key`는 만료·재배정 등 같은 시스템 할 일이 한 번만 생기게 한다. 공통 활동의 entity/action, 업무 대상 허용 목록, MCP 동의 범위·활동 도구명·쓰기 영수증에 새 도구를 묶음별로 추가한다. ① 기회·할 일 쓰기는 `create_opportunity`, `schedule_activity`, ② 견적 초안은 `create_quote_draft`, ③ 서명 진행은 `find_quotes` 응답으로 조회한다. 발송 승인 요청은 ERP에서 접수한다. 조회의 신규 동의 범위는 ① `erp:crm:read`, ② `erp:quotes:read`, ④ `erp:subscriptions:read`다. ④의 `find_subscriptions`는 구독 조회에 동의한 연결에서 사용한다. 해당 영역 쓰기는 그 범위와 기존 `erp:request`를 모두 요구한다. 기존 토큰·연결의 scopes 값은 그대로 유지한다.
 
 ### ② 견적·불변 판과 PDF
 
@@ -346,8 +346,8 @@ CREATE TABLE public.erp_contract_events (
 );
 CREATE TABLE public.erp_contract_bills (
   contract_id uuid NOT NULL REFERENCES public.erp_contracts(id), supply_month date NOT NULL,
-  service_kind text NOT NULL CHECK (service_kind IN ('once','recurring')),
-  bill_id uuid NOT NULL UNIQUE REFERENCES public.erp_bills(id), origin text NOT NULL CHECK (origin IN ('generated','linked')),
+  service_kind text NOT NULL CHECK (service_kind IN ('once','monthly')),
+  bill_id uuid NOT NULL UNIQUE REFERENCES public.erp_bills(id), origin text NOT NULL CHECK (origin IN ('automatic','staff','linked')),
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(contract_id,supply_month),
   CHECK (extract(day FROM supply_month)=1)
 );

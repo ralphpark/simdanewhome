@@ -1,3 +1,4 @@
+import {ContractList,ContractRecord} from "./Contracts";
 import {QuoteApproval} from "./Signing";
 import {QuoteList,QuoteRecord} from "./Quotes";
 import { ClaudeConfirm } from "./ClaudeConfirm";
@@ -89,6 +90,8 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/payple/:id?">{p=>me.role==="owner"?<PayplePage key={p.id} id={p.id} staffId={me.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
+      <Route path="/erp/contracts"><ContractList/></Route>
+      <Route path="/erp/contracts/:id">{p=><ContractRecord key={p.id} id={p.id} staffId={me.id} owner={me.role==="owner"}/>}</Route>
       <Route path="/erp/quotes"><QuoteList/></Route>
       <Route path="/erp/quotes/:id">{p=><QuoteRecord id={p.id} staffId={me.id} owner={me.role==="owner"}/>}</Route>
       <Route path="/erp/crm"><CrmBoard me={me}/></Route>

@@ -17,6 +17,7 @@ const company = "주식회사 에스아이엠지오";
 const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }[] = [
   { key: "clients", path: "/erp/clients" },
   { key: "crm", path: "/erp/crm" },
+  { key: "subscriptions", path:"/erp/contracts" },
   { key: "quote", path:"/erp/quotes" },
   { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
   { key: "bank", path: "/erp/bank" },
@@ -89,6 +90,7 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : claudePath };
+  if(location.startsWith("/erp/contracts")) return {app:"subscriptions",name:"계약·구독",items:[{label:"계약 목록",path:"/erp/contracts",selected:true}]};
   if(location.startsWith("/erp/quotes")) return {app:"quote",name:appIcons.quote.label,items:[{label:"견적 목록",path:"/erp/quotes",selected:true}]};
   if (location.startsWith("/erp/crm")) return {app:"crm",name:appIcons.crm.label,items:[{label:"영업 기회",path:"/erp/crm",selected:location!=="/erp/crm/tasks"},{label:"할 일 목록",path:"/erp/crm/tasks",selected:location==="/erp/crm/tasks"}]};
   if (location.startsWith("/erp/receivables")) return {app:"receivables",name:"미수금",items:[{label:"공급월별 미수",path:"/erp/receivables",selected:true}]};

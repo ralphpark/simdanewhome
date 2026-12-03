@@ -18,6 +18,7 @@ import {
 import type { z } from "zod";
 import {
   erpActivity,
+  contractEvents,
   erpClients as clients,
   erpCrmIntake,
   erpOpportunities as o,
@@ -294,9 +295,11 @@ export class CrmService {
       dueOn: t.dueOn,
       completedAt: t.completedAt,
       staffName: staff.name,
+      contractId: contractEvents.contractId,
       targetName: sql<string>`coalesce(${o.title},${clients.name},${sites.name})`,
     })
       .from(t).innerJoin(staff, eq(staff.id, t.assignedTo))
+      .leftJoin(contractEvents,eq(contractEvents.taskId,t.id))
       .leftJoin(o, and(eq(t.entity, "opportunity"), eq(o.id, t.entityId)))
       .leftJoin(clients, and(eq(t.entity, "client"), eq(clients.id, t.entityId)))
       .leftJoin(sites, and(eq(t.entity, "site"), eq(sites.id, t.entityId)))

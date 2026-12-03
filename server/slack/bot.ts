@@ -1,3 +1,4 @@
+import { subscriptionNotices } from "./subscription-notices";
 import {crmQuestion} from "./roles";
 import { createBankFiles, isBankAction } from "./bank-files";
 import type { SlackFile } from "./bank-media";
@@ -406,7 +407,8 @@ export async function startBot(env: NodeJS.ProcessEnv, runtime?:{web:WebClient;s
   await socket.start();
   const poll = () => { void approvals.poll().catch(e => logError("slack_approval_poll",e)); };
   const payple = createPaypleWorker(env,web,runtime?.fetch);
-  const tick = () => { poll(); void payple().catch(e=>logError("payple_poll",e)); };
+  const subscriptions = subscriptionNotices(web,createErpRequest(runtime?.fetch,erp),allow,user=>api.linkedStaff(user,true));
+  const tick = () => { poll(); void subscriptions().catch(e=>logError("subscription_notice",e)); void payple().catch(e=>logError("payple_poll",e)); };
   poll();
   const timer = setInterval(tick,15_000).unref();
   return () => clearInterval(timer);

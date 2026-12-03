@@ -21,6 +21,7 @@ export const appIcons = {
   quote: { label: '견적', bg: '#E8E9F6', mid: '#C9CBEB', deep: '#3B3F86',
     fillPath: 'M7.5 3H13.5L18 7.5V13H6V4.5A1.5 1.5 0 0 1 7.5 3z',
     strokePath: 'M13.5 3H7.5A1.5 1.5 0 0 0 6 4.5v15A1.5 1.5 0 0 0 7.5 21h9a1.5 1.5 0 0 0 1.5-1.5v-12z M13.5 3v4.5H18 M9 9h4 M9 12h6 M8.5 17.6c1-1.4 1.8-2 2.3-1.4.5.6-.4 1.8.3 2 .6.2 1.2-1.2 1.9-1 .5.1.6.8 1.5.8h1' },
+  subscriptions: {label:"계약·구독",bg:"#E6F1EA",mid:"#C3DFCF",deep:"#28674E",fillPath:"M4 5h16v15H4z",strokePath:"M5 5h14v15H5z M8 3v4 M16 3v4 M5 10h14 M9 15l2 2 4-4"},
   visits: { label: '현장 방문', bg: '#ECF0DA', mid: '#D3DDA8', deep: '#4D5E14',
     fillPath: 'M12 21s7-6 7-11.5a7 7 0 0 0-14 0C5 15 12 21 12 21z',
     strokePath: 'M12 21s7-6 7-11.5a7 7 0 0 0-14 0C5 15 12 21 12 21z M12 14.5v-3 M12 11.5c0-2.4 1.4-3.8 3.6-3.8-.1 2.4-1.4 3.8-3.6 3.8z M12 12.6c-.1-1.6-1.2-2.6-2.9-2.6.1 1.6 1.1 2.6 2.9 2.6z' },

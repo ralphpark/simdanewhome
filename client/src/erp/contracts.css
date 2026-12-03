@@ -1,0 +1,9 @@
+.contract-page {max-width: 52rem; min-width:0; overflow-wrap:anywhere;}
+.contract-page section,.contract-page form,.contract-page details,.contract-list li {padding:1rem 0;border-bottom:1px solid #dce4df;}
+.contract-page h2 {margin:.3rem 0 .7rem;font-size:1.12rem;}
+.contract-page label {display:grid;gap:.3rem;margin:.6rem 0;max-width:32rem;}
+.contract-page input,.contract-page select,.contract-page button,.contract-page summary {min-height:44px;max-width:100%;box-sizing:border-box;}
+.contract-page input,.contract-page select {min-width:0;padding:.45rem;border:1px solid #bccdc3;border-radius:.4rem;}
+.contract-page fieldset {min-width:0;border:1px solid #dce4df;}
+.contract-list {list-style:none;padding:0;}
+.contract-page a {color:#165a45;text-decoration:underline;text-underline-offset:.2em;}

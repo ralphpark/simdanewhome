@@ -15,12 +15,15 @@ const chrome = [
   "/usr/bin/chromium",
   "/usr/bin/google-chrome",
 ].find(existsSync);
-test("360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·보관 메모 입력을 확인한다", {
+for (const [entry, title] of [
+  ["crm-board-browser", "360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·보관 메모 입력을 확인한다"],
+  ["contracts-browser", "360px Chromium에서 서명 계약 조회와 월 청구 초안 생성·원장 연결을 확인한다"],
+]) test(title, {
   skip: chrome ? false : "Chromium 미설치",
   timeout: 30000,
 }, async (t) => {
   const assets = await build({
-    entryPoints: ["server/erp/test-helpers/crm-board-browser.tsx"],
+    entryPoints: ["server/erp/test-helpers/" + entry + ".tsx"],
     bundle: true,
     write: false,
     outdir: "test",
@@ -41,7 +44,7 @@ test("360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·
     }
     res.setHeader("Content-Type", "text/html;charset=utf-8");
     res.end(
-      '<link rel="stylesheet" href="/crm-board-browser.css"><div id="root"></div><script src="/crm-board-browser.js"></script>',
+      `<link rel="stylesheet" href="/${entry}.css"><div id="root"></div><script src="/${entry}.js"></script>`,
     );
   });
   app.listen(0, "127.0.0.1");

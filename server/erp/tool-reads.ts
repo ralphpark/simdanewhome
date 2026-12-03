@@ -1,3 +1,4 @@
+import { subscriptionRow } from "../../shared/erp-subscriptions";
 import { quoteReadRow } from "../../shared/erp-quotes";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -16,7 +17,7 @@ import { publicLabel, publicText } from "../../shared/erp-validation";
 import { depositQuery, matchStates } from "../../shared/erp-payments";
 import type { ErpStore } from "./store";
 import { botBillsQuery } from "./bill-reads";
-import { type Authority, quoteScope,crmScope, paypleScope, readScope } from "./mcp/oauth";
+import { type Authority, subscriptionScope,quoteScope,crmScope, paypleScope, readScope } from "./mcp/oauth";
 
 export const readReasons = {
   invalid_input: "조회 조건을 확인해 주세요.",
@@ -46,7 +47,7 @@ export function toolReads(store: ErpStore) {
 }
 export function permitted(auth: Authority, tool: Tool) {
   return auth.scopes.includes(readScope) &&
-    (tool!=="find_quotes" || auth.scopes.includes(quoteScope)) &&
+    (tool!=="find_subscriptions"||auth.scopes.includes(subscriptionScope)) && (tool!=="find_quotes"||auth.scopes.includes(quoteScope)) &&
     (!(tool==="find_opportunities"||tool==="find_tasks") || auth.scopes.includes(crmScope)) &&
     (tool !== "get_payple_balance" || auth.role === "owner" && auth.scopes.includes(paypleScope));
 }
@@ -199,6 +200,7 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
+    case "find_subscriptions": return list(await store.subscriptions.toolRows(q.name,offset,limit),subscriptionRow);
     case "find_quotes": return list(await store.quotes.toolRows(q.name, offset, limit), quoteReadRow);
     case "find_tasks":
     case "find_opportunities": {

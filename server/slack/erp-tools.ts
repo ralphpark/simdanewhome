@@ -1,3 +1,4 @@
+import {subscriptionRow} from "../../shared/erp-subscriptions";
 import {quoteCommand,quoteCommandProperties,quoteReadRow,quoteTotalLabels} from "../../shared/erp-quotes";
 import {activityCommand,crmCommand,manualSources,opportunitiesFilter} from "../../shared/erp-crm";
 import {opportunitySourceLabels,opportunityStages} from "../../shared/erp-options";
@@ -30,6 +31,7 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
+  {name:"find_subscriptions",description:"정기관리 구독의 월 합계·방문 주기·기간·상태를 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_quotes",description:"견적 번호·판·월 합계 또는 단건 총액·서명 진행 상태를 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_opportunities",description:"기회와 다음 기한을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_tasks",description:"예정된 할 일을 기한순으로 최대 20건 조회합니다.",input_schema:{type:"object",properties:{page:{type:"integer",minimum:1}},additionalProperties:false}},
@@ -54,7 +56,7 @@ const readTools: Anthropic.Tool[] = [
 
 
 export function parseToolInput(name: string, input: unknown) {
-  if(name==="find_opportunities" || name==="find_quotes") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional(),q:opportunitiesFilter.shape.q}).strict().parse(input)} as const;
+  if(name==="find_opportunities" || name==="find_quotes" || name==="find_subscriptions") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional(),q:opportunitiesFilter.shape.q}).strict().parse(input)} as const;
   if(name==="find_tasks") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional()}).strict().parse(input)} as const;
   if (name==="find_deposits") return {name,args:z.object({page:z.number().int().min(1).max(100000).optional(),from:z.string().date().optional(),to:z.string().date().optional(),today:z.boolean().optional(),amount:z.number().int().safe().positive().optional()}).strict().parse(input)} as const;
   if (name==="find_receivables") return {name,args:financeQuery.parse(input)} as const;
@@ -444,6 +446,10 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       const parsed = parseToolInput(tool.name, tool.input);
       let rows;
       switch (parsed.name) {
+        case "find_subscriptions": {
+          const response=await checkedJson(await erpRequest("crm/find_subscriptions","GET",undefined,parsed.args,user));
+          rows=z.object({items:z.array(subscriptionRow).max(20),hasMore:z.boolean()}).parse(response);break;
+        }
         case "find_quotes": {
           const response = await checkedJson(await erpRequest("crm/find_quotes", "GET", undefined, parsed.args, user));
           rows = z.object({ items: z.array(quoteReadRow).max(20), hasMore: z.boolean() }).parse(response);

@@ -611,7 +611,7 @@ export class SigningService {
       .innerJoin(r, eq(r.id, a.quoteRevisionId)).where(and(eq(r.quoteId, quoteId), eq(a.state, "pending")));
     const cfg = this.config();
     const [staff] = await this.db.select({ role: aStaff.role }).from(aStaff).where(eq(aStaff.id, staffId));
-    const [contract] = await this.db.select({ assignedTo: contracts.assignedTo }).from(contracts).where(
+    const [contract] = await this.db.select({ id: contracts.id, assignedTo: contracts.assignedTo }).from(contracts).where(
       eq(contracts.quoteId, quoteId),
     );
     const canDownload = staff?.role === "owner" || contract?.assignedTo === staffId;
@@ -645,7 +645,7 @@ export class SigningService {
         })),
       };
     }));
-    return { canDownload, smtp: cfg.enabled, company: !!cfg.company, pending, requests };
+    return { canDownload, contractId: contract?.id, smtp: cfg.enabled, company: !!cfg.company, pending, requests };
   }
   async approvalDetail(id: string, staffId: string) {
     return this.db.transaction(async (tx) => {

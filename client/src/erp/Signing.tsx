@@ -179,6 +179,7 @@ export function SignaturePanel(
               초대 회수
             </button>
           )}
+          {v.state === "signed" && progress.data.contractId && <ErpLink href={"/erp/contracts/"+progress.data.contractId}>계약·청구 보기</ErpLink>}
           {v.state === "signed" && progress.data.canDownload && (
             <a href={"/api/erp/signature-requests/" + v.id + "/completed"} download>완료본 PDF 내려받기</a>
           )}

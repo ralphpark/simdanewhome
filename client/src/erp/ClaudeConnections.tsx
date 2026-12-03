@@ -76,7 +76,7 @@ export function ClaudeConnections({ role }: { role: "member" | "owner" }) {
             {query.data.items.map((c) => (
               <li key={c.id}>
                 <strong>{c.staffName} · {c.client}</strong>
-                <div>{c.scopes.includes("erp:payple:read") ? "ERP 조회 · 페이플 예치금" : "ERP 조회"}{c.scopes.includes("erp:quotes:read") && " · 견적"}{c.scopes.includes("erp:crm:read") && " · 영업 기회·할 일"}{c.scopes.includes("erp:request") && " · 작성 미리보기"}</div>
+                <div>{c.scopes.includes("erp:payple:read") ? "ERP 조회 · 페이플 예치금" : "ERP 조회"}{c.scopes.includes("erp:subscriptions:read") && " · 구독 조회"}{c.scopes.includes("erp:quotes:read") && " · 견적"}{c.scopes.includes("erp:crm:read") && " · 영업 기회·할 일"}{c.scopes.includes("erp:request") && " · 작성 미리보기"}</div>
                 <div>연결 {time(c.grantedAt)} · 만료 {time(c.expiresAt)}</div>
                 <div>최근 사용 {time(c.lastUsedAt)}</div>
                 <button

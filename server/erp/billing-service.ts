@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  contractBills,
   erpClients,
   erpBills as b,
   erpApprovals as a,
@@ -170,7 +171,10 @@ export class BillingService {
     });
   }
   async create(staffId: string, input: z.infer<typeof createBillInput>, slack?: {user:string; fingerprint:string}) {
-    return this.db.transaction(async tx=>({id:(await this.createIn(tx,staffId,input,slack)).id}));
+    return this.db.transaction(tx=>this.createDraftIn(tx,staffId,input,slack));
+  }
+  async createDraftIn(tx:BillingTx,staffId:string,input:z.infer<typeof createBillInput>,slack?:{user:string;fingerprint:string}) {
+    return {id:(await this.createIn(tx,staffId,input,slack)).id};
   }
   async createAndRequest(staffId:string,input:z.infer<typeof draftPreviewInput>,slack:{user:string;fingerprint:string},duplicateIds:string[],deposit?:DepositSource) {
     return this.db.transaction(async tx=>{
@@ -222,6 +226,10 @@ export class BillingService {
       const fields = {...patch,...normalizedLines(patch,bill)};
       const updated = { ...bill, ...fields };
       validParties(updated.clientId, updated.siteId, ctx);
+      if (bill.clientId !== updated.clientId || bill.siteId !== updated.siteId || bill.supplyMonth !== updated.supplyMonth) {
+        const [source] = await tx.select({ id: contractBills.contractId }).from(contractBills).where(eq(contractBills.billId,id));
+        if (source) throw conflict("계약에 연결한 청구는 거래처·현장·공급월을 바꿀 수 없습니다.");
+      }
       validateAmount(updated);
       if (!Object.entries(fields).some(([k, v]) => !isDeepStrictEqual(bill[k as keyof ErpBill],v))) return { id };
       if (bill.clientId !== updated.clientId || amountsFor(bill).total !== amountsFor(updated).total) await assertUnallocated(tx,id);

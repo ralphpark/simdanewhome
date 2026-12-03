@@ -42,7 +42,7 @@ export function log(message: string, source = "express") {
 export const app = express();
 const erpStore = new DrizzleErpStore(db);
 registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync(),
-  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain());
+  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync());
 
 const secret = process.env.SESSION_SECRET!;
 const access = new McpAccess(pool, secret);

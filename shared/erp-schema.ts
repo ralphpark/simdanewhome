@@ -1,5 +1,5 @@
 import { signStates, purposes, deliveryLabels } from "./erp-options";
-import { customType, inet } from "drizzle-orm/pg-core";
+import { primaryKey, customType, inet } from "drizzle-orm/pg-core";
 import type {QuoteTerms,SignatureBox} from "./erp-quotes";
 import { paypleWithdrawals } from "./erp-payple-schema";
 export * from "./erp-payple-schema";
@@ -533,6 +533,7 @@ export const signContracts = pgTable("erp_contracts", {
   serviceKind: text("service_kind", {enum: ["monthly","once"]}).notNull(),
   createdAt: time("created_at").defaultNow().notNull(), retainThrough: date("retain_through"), archivedAt: time("archived_at"),
 }, t => [
+  unique("erp_contract_id_kind").on(t.id,t.serviceKind),
   foreignKey({columns: [t.requestId, t.revisionId], foreignColumns: [signRequests.id, signRequests.revisionId]}),
   foreignKey({columns: [t.revisionId, t.quoteId], foreignColumns: [erpQuoteRevisions.id, erpQuoteRevisions.quoteId]}),
   foreignKey({columns: [t.siteId, t.clientId], foreignColumns: [erpSites.id, erpSites.clientId]}),
@@ -543,3 +544,26 @@ export const signDeliveries = pgTable("erp_quote_deliveries", {
   state: text("state").$type<keyof typeof deliveryLabels>().notNull(), messageId: text("message_id").unique(),
   claimedAt: time("claimed_at"), resultAt: time("result_at"), errorClass: text("error_class"), attempts: integer("attempts").notNull().default(0),
 }, t => [unique().on(t.requestId, t.purpose)]).enableRLS();
+
+export const subscriptionTerms = pgTable("erp_subscription_terms", {
+  contractId: uuid("contract_id").primaryKey().references(() => signContracts.id),
+  startOn: date("start_on").notNull(), signedEndOn: date("signed_end_on").notNull(), currentEndOn: date("current_end_on").notNull(),
+  activatedOn: date("activated_on").notNull(), monthlyTotal: whole("monthly_total").notNull(),
+  visitCycle: text("visit_cycle").notNull(), autoRenew: boolean("auto_renew").notNull(), renewMonths: integer("renew_months"),
+  noticeDays: integer("notice_days").notNull(), partialMonthRule: text("partial_month_rule").notNull(),
+  stopOn: date("stop_on"), stopBy: uuid("stop_by").references(() => erpStaff.id), stopReason: text("stop_reason"),
+  previousId: uuid("previous_id").unique().references(() => signContracts.id),
+}).enableRLS();
+export const contractEvents = pgTable("erp_contract_events", {
+  id: uuid("id").primaryKey().defaultRandom(), contractId: uuid("contract_id").notNull().references(() => signContracts.id),
+  event: text("event").notNull(), effectiveOn: date("effective_on").notNull(), note: text("note").notNull(),
+  oldEnd: date("old_end"), newEnd: date("new_end"), staffId: uuid("staff_id").references(() => erpStaff.id),
+  taskId: uuid("task_id").unique().references(() => erpTasks.id), dmClaimedAt:time("dm_claimed_at"), dmState: text("dm_state", {enum:["pending","claimed","sent","off","review"]}),
+  at: time("at").notNull().defaultNow(),
+}, t=>[unique().on(t.contractId,t.event,t.effectiveOn)]).enableRLS();
+export const contractBills = pgTable("erp_contract_bills", {
+  contractId: uuid("contract_id").notNull().references(() => signContracts.id), supplyMonth: date("supply_month").notNull(),
+  serviceKind: text("service_kind",{enum:["monthly","once"]}).notNull(), billId: uuid("bill_id").unique().notNull().references(() => erpBills.id),
+  origin: text("origin",{enum:["automatic","staff","linked"]}).notNull(), staffId: uuid("staff_id").references(() => erpStaff.id),
+  reason: text("reason"), createdAt: time("created_at").defaultNow().notNull(),
+},t=>[foreignKey({columns:[t.contractId,t.serviceKind],foreignColumns:[signContracts.id,signContracts.serviceKind]}),primaryKey({columns:[t.contractId,t.supplyMonth]}),uniqueIndex("erp_contract_once_bill").on(t.contractId).where(sql`service_kind='once'`)]).enableRLS();
