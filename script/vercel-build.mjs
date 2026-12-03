@@ -37,7 +37,7 @@ fs.writeFileSync(
   `${out}/config.json`,
   JSON.stringify({
     version: 3,
-    crons: JSON.parse(fs.readFileSync("vercel.json", "utf8")).crons,
+    // 크론은 vercel.json 에서만 등록한다. 여기에도 넣으면 duplicated_cron_job 으로 배포가 거부된다(1ef4c7f).
     routes: [
       { src: "^/sign(?!-assets(?:/|$)).*$", dest: "/api" },
       { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
