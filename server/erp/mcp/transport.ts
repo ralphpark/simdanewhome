@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WriteTool } from "../../../shared/erp-mcp-confirm";
-import { crmWrite, draftLimitReason, isWriteTool, writeContracts } from "./write-input";
+import { writeScope, draftLimitReason, isWriteTool, writeContracts } from "./write-input";
 import { writePreview } from "./confirm";
 import { BillingRuleError, billingReasons, ErpStoreError } from "../error";
 import {
@@ -25,7 +25,7 @@ import {
   issuer,
   metadataUrl,
   OAuthError,
-  crmScope, paypleScope,
+  quoteScope,crmScope, paypleScope,
   readScope,
   requestScope,
   resource,
@@ -35,7 +35,7 @@ const contracts = { ...readContracts, ...writeContracts };
 type Tool = ReadTool | WriteTool;
 function permitted(auth: Authority, tool: Tool) {
   return isWriteTool(tool)
-    ? auth.scopes.includes(readScope) && auth.scopes.includes(requestScope) && (!crmWrite(tool) || auth.scopes.includes(crmScope))
+    ? auth.scopes.includes(readScope) && auth.scopes.includes(requestScope) && (!writeScope(tool) || auth.scopes.includes(writeScope(tool)!))
     : permittedRead(auth, tool);
 }
 const knownMethod = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list", "ping"]);
@@ -155,7 +155,7 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
     }
     if (tool && !permitted(auth, tool)) {
       await access.record(auth, tool, null);
-      const extraScope = crmWrite(tool) ? requestScope+" "+crmScope : ["find_opportunities","find_tasks"].includes(tool) ? crmScope : isWriteTool(tool) ? requestScope : auth.role === "owner" ? paypleScope : undefined;
+      const extraScope = writeScope(tool) ? requestScope+" "+writeScope(tool) : tool==="find_quotes"?quoteScope: ["find_opportunities","find_tasks"].includes(tool) ? crmScope : isWriteTool(tool) ? requestScope : auth.role === "owner" ? paypleScope : undefined;
       if (extraScope) {
         res.set(
           "WWW-Authenticate",

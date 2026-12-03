@@ -108,6 +108,8 @@ function request(router: Router, { path, method = "GET", body = {}, type = "appl
     const headers: Record<string, string> = {};
     const res = { statusCode: 200, locals: {}, set(key: string, value: string) { headers[key] = value; return this; },
       status(n: number) { this.statusCode = n; return this; },
+      type(value:string){headers["Content-Type"]=value;return this;},
+      send(value:unknown){resolve({status:this.statusCode,body:value,headers});return this;},
       json(value: unknown) { resolve({ status: this.statusCode, body: value, headers }); return this; } };
     (router as unknown as (req: Request, res: Response, next: NextFunction) => void)(req, res as unknown as Response,
       err => reject(err ?? Error("route did not answer")));
@@ -1084,4 +1086,19 @@ test("영업 CSV·기회는 직원 세션, 봇은 등록 팀과 연결 직원이
   assert.deepEqual((await request(router,read)).body,{items:[],hasMore:false});assert.equal(calls,1);
   const wrong=await request(router,{path:"/bot/crm/create_opportunity",method:"POST",header:read.header,team:"T1",body:{slackUserId:read.slackUser,title:"정원",requestKey:member.id,expectedStaffId:"00000000-0000-4000-8000-000000000099"}});
   assert.equal(wrong.status,409);
+});
+
+test("견적 PDF 미리보기와 다운로드는 활성 직원에게 동일한 바이트와 SHA-256을 준다",async()=>{
+ const payload=Buffer.from("%PDF-1.3 견적"),hash="a".repeat(64),calls:unknown[][]=[];
+ const quotes={document:async(...args:unknown[])=>{calls.push(args);return {pdf:payload,hash,quoteNo:"Q-2026-000001"};}} as unknown as ErpStore["quotes"];
+ const router=createErpRouter(fixtureStore({quotes})),path="/quotes/"+member.id+"/revisions/1/pdf?version=3";
+ assert.equal((await request(router,{path})).status,401);assert.equal(calls.length,0);
+ for(const mode of ["inline","attachment"]){
+   const result=await request(router,{path:path+(mode==="inline"?"":"&download=1"),session:signedIn()});
+   assert.equal(result.status,200);assert.equal(result.headers["Cache-Control"],"no-store");
+   assert.equal(result.headers["Content-Type"],"application/pdf");assert.equal(result.headers["X-Quote-SHA256"],hash);
+   assert.equal(result.headers["Content-Disposition"],mode+'; filename="Q-2026-000001-v1.pdf"');assert.deepEqual(result.body,payload);
+ }
+ assert.deepEqual(calls,[[member.id,1,3],[member.id,1,3]]);
+ assert.equal((await request(router,{method:"POST",path:"/quotes/"+member.id+"/send",session:signedIn()})).status,404);
 });

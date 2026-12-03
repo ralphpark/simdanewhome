@@ -1,3 +1,5 @@
+import {QuoteService} from "./quotes";
+import {erpQuotes} from "../../shared/erp-schema";
 import {CrmService} from "./crm";
 import {erpOpportunities,erpTasks} from "../../shared/erp-schema";
 import { writeUnit, type WriteUnit } from "./mcp/write-store";
@@ -53,6 +55,7 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  quotes: QuoteService;
   crm: CrmService;
   withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T>;
   withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T>;
@@ -92,7 +95,7 @@ function requireRow<T>(row: T | undefined): T {
   if (!row) throw new ErpStoreError(404, "항목을 찾을 수 없습니다.");
   return row;
 }
-const entityTables = { opportunity:erpOpportunities, task:erpTasks, bill: erpBills, client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
+const entityTables = { quote:erpQuotes, opportunity:erpOpportunities, task:erpTasks, bill: erpBills, client: erpClients, channel: erpChannels, site: erpSites, staff: erpStaff, auth: erpStaff };
 const publicStaff = { id: erpStaff.id, name: erpStaff.name, role: erpStaff.role, login: erpStaff.login, active: erpStaff.active, lastLoginAt: erpStaff.lastLoginAt, slackUserId: erpStaff.slackUserId };
 const botClient = {
   name: erpClients.name, legalName: erpClients.legalName, businessNumber: erpClients.businessNumber, representative: erpClients.representative,
@@ -199,6 +202,7 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly quotes: QuoteService;
   readonly crm: CrmService;
   readonly payple: PaypleBalance;
   readonly withdrawals: PaypleWithdrawals;
@@ -206,6 +210,7 @@ export class DrizzleErpStore implements ErpStore {
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.quotes = new QuoteService(db);
     this.crm = new CrmService(db);
     this.payple = new PaypleBalance(db);
     this.withdrawals = new PaypleWithdrawals(db);
@@ -417,7 +422,7 @@ export class DrizzleErpStore implements ErpStore {
     const rows = await this.db.select({ ...getTableColumns(erpActivity), staffName: erpStaff.name }).from(erpActivity)
       .leftJoin(erpStaff, eq(erpActivity.staffId, erpStaff.id)).where(and(eq(erpActivity.entity, entity), eq(erpActivity.entityId, id)))
       .orderBy(desc(erpActivity.createdAt), desc(erpActivity.id));
-    if (entity==="opportunity" || entity==="task") for(const row of rows){
+    if (entity==="opportunity" || entity==="task" || entity==="quote") for(const row of rows){
       if(row.note) row.note=publicText(row.note);
       if(row.staffName) row.staffName=publicLabel(row.staffName);
     }

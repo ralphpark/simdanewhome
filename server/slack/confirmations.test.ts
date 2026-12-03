@@ -202,3 +202,23 @@ test("영업 기회·할 일은 원래 DM·팀·요청자가 누른 버튼만 �
     assert.match(edits.at(-1).blocks[0].block_id,/^crm_reply:/);
   }
 });
+
+test("견적 초안은 조회한 기회·직원 DM에서 품목과 세액을 보여 주고 본인 버튼으로 한 번만 저장한다",async()=>{
+  const team="T1",posts:any[]=[],calls:{path:string;body:any}[]=[];
+  const api=createBotWriteApi(async(url,init)=>{
+    const path=new URL(String(url)).pathname,body=init?.body&&JSON.parse(String(init.body));calls.push({path,body});
+    if(init?.method==="GET")return Response.json({id,name:"직원",role:"member"});
+    if(path.endsWith("/quote-preview"))return Response.json({staffId:id,fingerprint:"a".repeat(64),title:"정원 관리",target:"상담",client:"거래처",total:11006,tax:1001,validUntil:"2026-12-31"});
+    return Response.json({success:true});
+  },{team,token:"fixture",baseUrl:"https://erp.invalid"});
+  const c=createConfirmations({async postMessage(v){posts.push(v);return {ok:true,ts:"3"};},async update(){return {ok:true};},async postEphemeral(){return {ok:true};}},api,()=>0,team);
+  const command={name:"create_quote_draft",input:{opportunityId:id,title:"정원 관리",industry:"정기 식물관리",taxType:"TAXABLE",serviceKind:"monthly",lines:[{name:"방문",quantity:1,unit:"월",unitSupply:10005}]}};
+  const records:TargetRecords=new Map([["opportunity/"+id,{name:"상담",fields:{version:1}}]]);
+  const dm={channel:"D1",thread_ts:"1"};assert.match(await c.propose(user,dm,command,new Map()),/기회를 조회/);
+  await c.propose(user,dm,command,records);assert.equal(posts.length,1);assert.match(posts[0].blocks[0].text.text,/방문.*10005원[\s\S]*세액 1001원/);
+  const value=posts[0].blocks.at(-1).elements[0].value;
+  const click=(who:string)=>c.interact({ack:async()=>{},body:{type:"block_actions",team:{id:team},user:{id:who},channel:{id:"D1"},message:{ts:"3"},actions:[{action_id:"erp_register",value}]}});
+  await click("U87654321");assert.ok(!calls.some(x=>x.path.endsWith("/create_quote_draft")));
+  await Promise.all([click(user),click(user)]);const writes=calls.filter(x=>x.path.endsWith("/create_quote_draft"));
+  assert.equal(writes.length,1);assert.equal(writes[0].body.expectedStaffId,id);assert.equal(writes[0].body.fingerprint,"a".repeat(64));
+});

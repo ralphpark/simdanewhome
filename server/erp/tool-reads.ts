@@ -15,7 +15,7 @@ import { publicLabel, publicText } from "../../shared/erp-validation";
 import { depositQuery, matchStates } from "../../shared/erp-payments";
 import type { ErpStore } from "./store";
 import { botBillsQuery } from "./bill-reads";
-import { type Authority, crmScope, paypleScope, readScope } from "./mcp/oauth";
+import { type Authority, quoteScope,crmScope, paypleScope, readScope } from "./mcp/oauth";
 
 export const readReasons = {
   invalid_input: "조회 조건을 확인해 주세요.",
@@ -45,6 +45,7 @@ export function toolReads(store: ErpStore) {
 }
 export function permitted(auth: Authority, tool: Tool) {
   return auth.scopes.includes(readScope) &&
+    (tool!=="find_quotes" || auth.scopes.includes(quoteScope)) &&
     (!(tool==="find_opportunities"||tool==="find_tasks") || auth.scopes.includes(crmScope)) &&
     (tool !== "get_payple_balance" || auth.role === "owner" && auth.scopes.includes(paypleScope));
 }
@@ -197,6 +198,7 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
+    case "find_quotes": return list(await store.quotes.toolRows(q.name,offset,limit),z.object({id:uuid,quoteNo:z.string(),title:text,client:label,revision:n,total:n,validUntil:day,frozen:z.boolean()}));
     case "find_tasks":
     case "find_opportunities": {
       const rows=await store.crm.toolRows(tool,q.name,offset,limit);

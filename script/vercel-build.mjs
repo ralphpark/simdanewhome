@@ -20,8 +20,10 @@ await build({
   outfile: `${fn}/index.mjs`,
   external: ["pg-native"],
   // 묶인 CommonJS 패키지가 require 를 쓸 수 있게
-  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
 });
+fs.copyFileSync("node_modules/unicode-properties/data.trie", `${fn}/data.trie`);
+fs.cpSync("server/erp/fonts", `${fn}/fonts`, {recursive:true});
 fs.writeFileSync(
   `${fn}/.vc-config.json`,
   JSON.stringify({ runtime: "nodejs24.x", handler: "index.mjs", launcherType: "Nodejs", regions: ["icn1"] }),

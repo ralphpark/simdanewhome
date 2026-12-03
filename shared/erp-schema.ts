@@ -1,3 +1,5 @@
+import {customType} from "drizzle-orm/pg-core";
+import type {QuoteTerms,SignatureBox} from "./erp-quotes";
 import { paypleWithdrawals } from "./erp-payple-schema";
 export * from "./erp-payple-schema";
 import type { BankInput, BankReviewSnapshot } from "./erp-bank";
@@ -426,3 +428,66 @@ export const erpCrmIntake = pgTable("erp_crm_intake", {
 }, t=>[check("erp_crm_intake_one",sql`id=1`)]).enableRLS();
 export type Opportunity = typeof erpOpportunities.$inferSelect;
 export type CrmTask = typeof erpTasks.$inferSelect;
+
+export const erpQuotes = pgTable(
+  "erp_quotes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    quoteNo: text("quote_no").notNull().unique(),
+    opportunityId: uuid("opportunity_id").notNull().references(() => erpOpportunities.id),
+    latest: integer("latest").notNull().default(1),
+    createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+    creationKey: uuid("creation_key").notNull(),
+    inputHash: text("input_hash").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    archivedAt: time("archived_at"),
+  },
+  (t) => [
+    unique().on(t.createdBy, t.creationKey),
+    check("erp_quotes_latest_check", sql`latest > 0`),
+    index("erp_quotes_opportunity").on(t.opportunityId, t.createdAt),
+  ],
+).enableRLS();
+export const erpQuoteRevisions = pgTable(
+  "erp_quote_revisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    quoteId: uuid("quote_id").notNull().references(() => erpQuotes.id),
+    revision: integer("revision").notNull(),
+    contentVersion: integer("content_version").notNull().default(1),
+    clientId: uuid("client_id").notNull().references(() => erpClients.id),
+    siteId: uuid("site_id"),
+    validUntil: date("valid_until").notNull(),
+    terms: jsonb("terms").$type<QuoteTerms>().notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    frozenAt: time("frozen_at"),
+  },
+  (t) => [
+    unique().on(t.quoteId, t.revision),
+    unique().on(t.id, t.quoteId),
+    check("erp_quote_revisions_revision_check", sql`revision > 0`),
+    check("erp_quote_revisions_content_version_check", sql`content_version > 0`),
+    check("erp_quote_revisions_terms_check", sql`jsonb_typeof(terms) = 'object'`),
+    foreignKey({ columns: [t.siteId, t.clientId], foreignColumns: [erpSites.id, erpSites.clientId] }),
+    uniqueIndex("erp_quote_one_draft").on(t.quoteId).where(sql`frozen_at IS NULL`),
+  ],
+).enableRLS();
+const pdfBytes = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
+export const erpQuoteFiles = pgTable(
+  "erp_quote_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    revisionId: uuid("revision_id").notNull().references(() => erpQuoteRevisions.id),
+    kind: text("kind", { enum: ["original", "signed"] }).notNull(),
+    pdf: pdfBytes("pdf").notNull(),
+    sha256Sum: pdfBytes("sha256_sum").generatedAlwaysAs(sql`sha256(pdf)`),
+    signatureBox: jsonb("signature_box").$type<SignatureBox>().notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique().on(t.revisionId, t.kind),
+    check("erp_quote_files_kind_check", sql`kind IN ('original','signed')`),
+    check("erp_quote_files_pdf_check", sql`octet_length(pdf) BETWEEN 1 AND 4194304`),
+    check("erp_quote_files_signature_box_check", sql`jsonb_typeof(signature_box) = 'object'`),
+  ],
+).enableRLS();

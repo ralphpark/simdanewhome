@@ -1,3 +1,4 @@
+import {quoteWebRoutes,quoteBotRoutes} from "./quote-routes";
 import {crmWebRoutes, crmBotRoutes} from "./crm-routes";
 import { toolReads } from "./tool-reads";
 import { depositSource, slackBankPreview } from "../../shared/erp-slack-bank";
@@ -25,9 +26,9 @@ const staffInput = z.object({
   role: z.enum(staffRoles),
 }).strict();
 const staffPatch = staffInput.omit({ login: true }).extend({ active: z.boolean() }).partial();
-const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill","bank_import","opportunity","task"]), id: uuid }).strict();
+const activityQuery = z.object({ entity: z.enum(["client","site","channel","staff","auth","bill","bank_import","opportunity","task","quote"]), id: uuid }).strict();
 const noteInput = activityQuery.extend({
-  entity: z.enum(["client", "site", "channel", "staff", "bill", "opportunity", "task"]),
+  entity: z.enum(["client", "site", "channel", "staff", "bill", "opportunity", "task","quote"]),
   note: activityNoteInput,
 });
 const loginInput = z.object({ login: loginName, password: z.string().min(1).max(256) }).strict();
@@ -128,7 +129,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     if (owner && staff.role !== "owner") throw new ErpStoreError(403, "지정된 대표만 처리할 수 있습니다.");
     return staff;
   }
-  router.use("/bot/crm", (req,_res,next)=>{bankTeam(req);next();}, crmBotRoutes(store, linked));
+  router.use("/bot/crm", (req,_res,next)=>{bankTeam(req);next();}, crmBotRoutes(store, linked),quoteBotRoutes(store, linked));
   const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
   function bankTeam(req: Request) {
     if (!env.ERP_SLACK_TEAM_ID) {
@@ -289,7 +290,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     res.json(staff);
   }));
   router.use(requireErp(store));
-  router.use(crmWebRoutes(store));
+  router.use(crmWebRoutes(store),quoteWebRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);
@@ -518,7 +519,7 @@ function recordWrites(store: ErpStore, bot: boolean) {
   }
   router.post("/activity/note", write(async (body, _id, actor, role) => {
     const { entity, id, note } = noteInput.parse(body);
-    if (bot && (entity === "staff" || entity === "bill" || entity === "opportunity" || entity === "task")) throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
+    if (bot && (entity === "staff" || entity === "bill" || entity === "opportunity" || entity === "task" || entity === "quote")) throw new ErpStoreError(403, "봇은 거래처·현장·채널에만 메모할 수 있습니다.");
     assertActivityAccess(entity, role);
     await store.note(entity, id, note, actor);
     return { success: true };

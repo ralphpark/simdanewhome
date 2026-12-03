@@ -18,7 +18,7 @@ export const appIcons = {
   crm: { label: 'CRM · 고객관리', bg: '#F1E6F1', mid: '#DEC2E0', deep: '#6B3570',
     fillPath: 'M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z',
     strokePath: 'M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z M3.5 19.5c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8 M15.6 5.1a3.1 3.1 0 0 1 0 6 M17.6 14.9c1.6.7 2.6 2.2 2.9 4.6' },
-  quote: { label: '견적·전자서명', bg: '#E8E9F6', mid: '#C9CBEB', deep: '#3B3F86',
+  quote: { label: '견적', bg: '#E8E9F6', mid: '#C9CBEB', deep: '#3B3F86',
     fillPath: 'M7.5 3H13.5L18 7.5V13H6V4.5A1.5 1.5 0 0 1 7.5 3z',
     strokePath: 'M13.5 3H7.5A1.5 1.5 0 0 0 6 4.5v15A1.5 1.5 0 0 0 7.5 21h9a1.5 1.5 0 0 0 1.5-1.5v-12z M13.5 3v4.5H18 M9 9h4 M9 12h6 M8.5 17.6c1-1.4 1.8-2 2.3-1.4.5.6-.4 1.8.3 2 .6.2 1.2-1.2 1.9-1 .5.1.6.8 1.5.8h1' },
   visits: { label: '현장 방문', bg: '#ECF0DA', mid: '#D3DDA8', deep: '#4D5E14',

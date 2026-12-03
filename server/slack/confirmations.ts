@@ -43,7 +43,7 @@ export function createConfirmations(chat: Chat, api: ReturnType<typeof createBot
     try {
       staff = await api.linkedStaff(user,isCrmWrite(tool.name));
       if (!staff) return "ERP 직원 연결이 필요합니다. 설정 › 직원에서 슬랙 사용자 ID를 연결해 주세요.";
-      proposal = isCrmWrite(tool.name) ? crmProposal(tool.name,tool.input,targets) : tool.name === "create_bill_draft" || tool.name === "request_bill_approval" || tool.name==="create_bill_from_deposit"
+      proposal = tool.name==="create_quote_draft"?await api.quoteProposal(user,tool.input,targets,staff.id):isCrmWrite(tool.name) ? crmProposal(tool.name,tool.input,targets) : tool.name === "create_bill_draft" || tool.name === "request_bill_approval" || tool.name==="create_bill_from_deposit"
         ? await api.billProposal(user, tool.name, tool.input, targets) : prepareWrite(tool.name, tool.input, targets);
       if(isCrmWrite(tool.name)) {
         if(!staff.id) return "ERP 직원 연결을 다시 확인해 주세요.";

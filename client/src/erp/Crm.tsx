@@ -1,3 +1,4 @@
+import {OpportunityQuotes} from "./Quotes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useSearch } from "wouter";
 import {
@@ -553,7 +554,8 @@ function OpportunityForm({ row, me }: { row?: Detail; me: Viewer }) {
             )
             : row && (
               <>
-                <dl className="crm-facts">
+                <OpportunityQuotes id={row.id} canCreate={!!row.clientId && !row.archivedAt}/>
+              <dl className="crm-facts">
                   {[
                     ["단계", row.archivedAt ? "보관됨" : stages[row.stage]],
                     ["담당", row.staffName],

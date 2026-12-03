@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { billAmounts, lineAmounts } from "../../../shared/erp-billing";
@@ -15,14 +15,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import { erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -40,7 +40,8 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
     if (token === "now()") return "2026-11-30T00:00:00Z";
     if (token.startsWith("$")) return params[Number(token.slice(1)) - 1];
     const [table, field] = token.split(".");
-    return ctx[table]?.[field];
+    const json=field?.match(/^(\w+)->>'(\w+)'$/);
+    return json ? ctx[table]?.[json[1]]?.[json[2]] : ctx[table]?.[field];
   }
   function check(text: string): boolean {
     for (const op of [" or ", " and "]) {
@@ -81,6 +82,7 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
 }
 
 export function fixtureDatabase(execute?: (query: string, params: unknown[], rows: Tables) => Row[]) {
+  let quoteSequence=0;
   const locks:string[]=[];
   let rows: Tables = Object.fromEntries(tables.map((t) => [name(t), []]));
   let tail = Promise.resolve();
@@ -176,6 +178,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
               contexts = [];
               for (const values of batchRows ?? [changes]) {
                 const r: Row = { ...defaults, id: randomUUID(), createdAt: "2026-11-30T00:00:00Z", ...values };
+                if(table===erpQuoteFiles) r.sha256Sum=createHash("sha256").update(r.pdf).digest();
                 if (table === erpOpportunities || table === erpTasks) r.version ??= 1;
                 if (table === erpOpportunities) {
                   r.stage ??= "inquiry";
@@ -236,8 +239,9 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
       insert: (t: Table) => operation("insert", t),
       update: (t: Table) => operation("update", t),
       execute: async (query: SQL) => {
-        if (!execute) return { rows: [] };
         const statement = dialect.sqlToQuery(query);
+        if(statement.sql.includes("nextval('public.erp_quote_number_seq')")) return {rows:[{serial:String(++quoteSequence)}]};
+        if (!execute) return { rows: [] };
         return { rows: execute(statement.sql, statement.params, data()) };
       },
       async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {

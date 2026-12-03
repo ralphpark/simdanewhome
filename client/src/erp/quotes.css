@@ -1,0 +1,67 @@
+.quote-editor {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.quote-editor label {
+  min-width: 0;
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+}
+.quote-editor label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+.quote-editor input:not([type="checkbox"]), .quote-editor select, .quote-editor textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.quote-editor textarea {
+  min-height: 6rem;
+  border: 1px solid #d5d5da;
+  border-radius: 8px;
+  padding: 0.6rem;
+}
+.quote-wide {
+  grid-column: 1/-1;
+}
+.quote-line {
+  display: grid;
+  grid-template-columns: 2fr repeat(4, minmax(0, 1fr)) auto;
+  gap: 0.4rem;
+  padding: 0.8rem;
+  border: 1px solid #d7dedb;
+  border-radius: 8px;
+  margin: 0.7rem 0;
+  min-width: 0;
+  align-items: end;
+}
+.quote-line legend {
+  padding: 0 0.4rem;
+}
+.quote-page iframe {
+  width: 100%;
+  height: min(70vh, 780px);
+  border: 1px solid #c9d4ce;
+  display: block;
+  margin: 0.6rem 0;
+}
+@media (max-width: 900px) {
+  .quote-line {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quote-line label:first-of-type {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 600px) {
+  .quote-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .quote-page .erp-record-layout > * {
+    min-width: 0;
+  }
+}

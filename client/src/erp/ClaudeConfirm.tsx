@@ -78,6 +78,7 @@ export function ConfirmationPanel({ result, error, busy, commit }: {
                       <bdi>{view.target}</bdi>
                     </strong>
                   </dd>
+                  {view.quote && <><dt>품목과 계산</dt><dd>{view.quote.lines.map((l,i)=><div key={i}>{l.name} · {l.quantity}{l.unit} × {won(l.unitSupply)} − {won(l.discount)} = {won(l.supplyAmount)}</div>)}</dd><dt>공급가 / 세액</dt><dd>{won(view.quote.supply)} / {view.quote.tax===null?"면세":won(view.quote.tax)}</dd><dt>{view.quote.serviceKind==="monthly"?"월 합계":"합계"}</dt><dd>{won(view.quote.total)}</dd><dt>유효일</dt><dd>{view.quote.validUntil}</dd></>}
                   {bill && (
                     <>
                       <dt>합계</dt>
