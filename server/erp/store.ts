@@ -1,3 +1,5 @@
+import {VisitService} from "./visits";
+import {VisitReminders} from "./visit-reminders";
 import { DriveService } from "./drive";
 import { SubscriptionService } from "./subscriptions";
 import { closeSalesSigning, SigningService } from "./sign-service";
@@ -52,7 +54,7 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
+type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
@@ -62,6 +64,8 @@ export interface ErpStore {
   subscriptions: SubscriptionService;
   signing: SigningService;
   quotes: QuoteService;
+  visits: VisitService;
+  visitReminders: VisitReminders;
   crm: CrmService;
   withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T>;
   withMcpSnapshot<T>(read: (store:ErpStore)=>Promise<T>): Promise<T>;
@@ -212,6 +216,8 @@ export class DrizzleErpStore implements ErpStore {
   readonly subscriptions: SubscriptionService;
   readonly signing: SigningService;
   readonly quotes: QuoteService;
+  readonly visits: VisitService;
+  readonly visitReminders: VisitReminders;
   readonly crm: CrmService;
   readonly payple: PaypleBalance;
   readonly withdrawals: PaypleWithdrawals;
@@ -223,6 +229,8 @@ export class DrizzleErpStore implements ErpStore {
     this.subscriptions = new SubscriptionService(db);
     this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);
+    this.visits=new VisitService(db);
+    this.visitReminders=new VisitReminders(db);
     this.crm = new CrmService(db);
     this.payple = new PaypleBalance(db);
     this.withdrawals = new PaypleWithdrawals(db);

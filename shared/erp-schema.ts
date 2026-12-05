@@ -535,7 +535,7 @@ export const signContracts = pgTable("erp_contracts", {
   syncFailures: integer("sync_failures").notNull().default(0),
   createdAt: time("created_at").defaultNow().notNull(), retainThrough: date("retain_through"), archivedAt: time("archived_at"),
 }, t => [
-  unique("erp_contract_id_kind").on(t.id,t.serviceKind),
+  unique("erp_visit_contract_client_pair").on(t.id,t.clientId),unique("erp_contract_id_kind").on(t.id,t.serviceKind),
   foreignKey({columns: [t.requestId, t.revisionId], foreignColumns: [signRequests.id, signRequests.revisionId]}),
   foreignKey({columns: [t.revisionId, t.quoteId], foreignColumns: [erpQuoteRevisions.id, erpQuoteRevisions.quoteId]}),
   foreignKey({columns: [t.siteId, t.clientId], foreignColumns: [erpSites.id, erpSites.clientId]}),
@@ -609,3 +609,57 @@ export const driveCopies = pgTable("erp_drive_copies", {
   attempts:integer("attempts").notNull().default(0), due:time("next_at").notNull().defaultNow(), checked:time("checked_at"),
   errorClass:text("error_class"),
 },t=>[unique().on(t.documentId,t.connectionId,t.folder),unique().on(t.connectionId,t.fileId)]).enableRLS();
+
+export const erpSiteAssets = pgTable("erp_site_assets", {
+  ...recordColumns(), siteId:uuid("site_id").notNull().references(()=>erpSites.id), name:text("name").notNull(),
+  kind:text("kind",{enum:["plant","pot","equipment"]}).notNull(), quantity:integer("quantity").notNull(),
+  location:text("location"),installedOn:date("installed_on"),state:text("state",{enum:["normal","watch","replace","retired"]}).notNull(),
+  version:integer("version").notNull().default(1),creationKey:uuid("creation_key").notNull().unique(),
+  inputHash:text("input_hash").notNull(),createdBy:uuid("created_by").notNull().references(()=>erpStaff.id)
+},t=>[
+  check("erp_site_assets_kind_check",sql`kind IN ('plant','pot','equipment')`),
+  check("erp_site_assets_name_check",sql`btrim(name)<>''`),
+  check("erp_site_assets_quantity_check",sql`quantity>=0`),
+  check("erp_site_assets_state_check",sql`state IN ('normal','watch','replace','retired')`),
+  check("erp_site_assets_version_check",sql`version>0`),
+  check("erp_site_assets_in_use_check",sql`state='retired' OR quantity>0`),
+  unique().on(t.id,t.siteId),index("erp_assets_site").on(t.siteId,t.state)]).enableRLS();
+export const erpVisits = pgTable("erp_visits", {
+  ...recordColumns(),clientId:uuid("client_id").notNull(),siteId:uuid("site_id").notNull(),contractId:uuid("contract_id"),
+  siteConfirmedBy:uuid("site_confirmed_by").references(()=>erpStaff.id),siteConfirmReason:text("site_confirm_reason"),
+  assignedTo:uuid("assigned_to").notNull().references(()=>erpStaff.id),purpose:text("purpose"),
+  creationKey:uuid("creation_key").notNull().unique(),inputHash:text("input_hash").notNull(),createdBy:uuid("created_by").references(()=>erpStaff.id),
+  dueOn:date("due_on"),startsAt:clockTime("starts_at"),endsAt:clockTime("ends_at"),
+  state:text("state",{enum:["scheduled","postponed","done","cancelled","missed"]}).notNull().default("scheduled"),
+  reason:text("reason"),actualOn:date("actual_on"),completedAt:time("completed_at"),completedBy:uuid("completed_by").references(()=>erpStaff.id),
+  followsVisitId:uuid("follows_visit_id"),manualOverride:boolean("manual_override").notNull().default(false),version:integer("version").notNull().default(1)
+},t=>[
+  check("erp_visits_state_check",sql`state IN ('scheduled','done','cancelled','missed','postponed')`),
+  check("erp_visits_version_check",sql`version>0`),
+  check("erp_visits_site_proof_check",sql`num_nonnulls(site_confirmed_by,site_confirm_reason) IN (0,2)`),
+  check("erp_visits_due_check",sql`due_on IS NOT NULL OR state IN ('postponed','cancelled')`),
+  check("erp_visits_slot_check",sql`num_nonnulls(starts_at,ends_at)=0 OR (num_nonnulls(starts_at,ends_at)=2 AND due_on IS NOT NULL AND starts_at<ends_at)`),
+  check("erp_visits_reason_check",sql`state NOT IN ('cancelled','missed','postponed') OR nullif(btrim(reason),'') IS NOT NULL`),
+  check("erp_visits_completed_check",sql`(state='done' AND num_nonnulls(actual_on,completed_at,completed_by)=3) OR (state<>'done' AND num_nonnulls(actual_on,completed_at,completed_by)=0)`),
+  unique().on(t.id,t.siteId),foreignKey({columns:[t.siteId,t.clientId],foreignColumns:[erpSites.id,erpSites.clientId]}),
+  foreignKey({columns:[t.contractId,t.clientId],foreignColumns:[signContracts.id,signContracts.clientId]}),
+  foreignKey({columns:[t.followsVisitId],foreignColumns:[t.id]}),
+  index("erp_visits_today").on(t.assignedTo,t.dueOn,t.startsAt,t.id).where(sql`archived_at IS NULL`),
+  index("erp_visits_calendar").on(t.dueOn,t.siteId).where(sql`archived_at IS NULL`)]).enableRLS();
+export const erpAssetReplacements=pgTable("erp_asset_replacements",{
+  id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
+  visitId:uuid("visit_id"),workedOn:date("worked_on").notNull(),quantity:integer("quantity").notNull(),reason:text("reason").notNull(),
+  staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),creationKey:uuid("creation_key").notNull().unique(),inputHash:text("input_hash").notNull(),
+},t=>[
+  check("erp_asset_replacements_quantity_check",sql`quantity>0`),
+  check("erp_asset_replacements_different_check",sql`old_id<>new_id`),
+  foreignKey({columns:[t.oldId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
+  foreignKey({columns:[t.newId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
+  foreignKey({columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
+export const erpVisitReminders=pgTable("erp_visit_reminders",{
+  id:uuid("id").primaryKey().defaultRandom(),staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),visitOn:date("visit_on").notNull(),
+  state:text("state",{enum:["pending","claimed","sending","sent","off","review","missed"]}).notNull(),
+  claimedAt:time("claimed_at"),attempts:integer("attempts").notNull().default(0),resultAt:time("result_at"),
+},t=>[
+  check("erp_visit_reminders_state_check",sql`state IN ('pending','claimed','sending','sent','off','review','missed')`),
+  unique().on(t.staffId,t.visitOn),index("erp_reminder_due").on(t.visitOn,t.state)]).enableRLS();

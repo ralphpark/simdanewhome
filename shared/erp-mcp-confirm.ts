@@ -2,6 +2,7 @@ import type { BillSummary } from "./erp-slack-billing";
 
 export const confirmationWarning = "이 요청은 Claude 대화에서 만들어졌습니다. 내용이 맞는지 확인하세요.";
 export const confirmActions = {
+  create_visit:"내 방문 일정 등록",
   add_note: "메모 저장",
   create_bill_draft: "초안 저장",
   request_bill_approval: "승인 요청 보내기",

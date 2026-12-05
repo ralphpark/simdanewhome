@@ -54,3 +54,17 @@ test("구독 알림은 연결된 담당자 DM에만 한 번 전송하고 접수 
     }
   }
 });
+
+test("내일 방문 DM은 발송 직전 다시 센 건수와 날짜만 담고 0건이면 보내지 않는다",async()=>{
+ for(const count of [0,2]){
+  const messages:any[]=[];let claimed=false,ready=0;
+  const poll=subscriptionNotices({conversations:{open:async()=>({channel:{id:"D123"}})},chat:{postMessage:async(m:unknown)=>{messages.push(m);return {ts:"1"};}}} as any,
+    async(path,_method,body)=>{
+      if(path.endsWith("/claim")){const notice=claimed?null:{id:n.id,attempt:1,staffId:n.staffId,visitOn:"2026-12-06",user:n.user};claimed=true;return Response.json({notice});}
+      if(path.endsWith("/ready")){ready++;return Response.json({count});}
+      assert.equal((body as any).state,count?"sent":"pending");return Response.json({ok:true});
+    },new Set([n.user]),async()=>({id:n.staffId}),"visit");
+  await poll();await poll();assert.equal(ready,1);assert.equal(messages.length,count?1:0);
+  if(count){assert.equal(messages[0].text,"내일 방문 2건 · ERP 일정 열기\nhttps://simda.kr/erp/visits?date=2026-12-06");assert.equal(messages[0].unfurl_links,false);}
+ }
+});

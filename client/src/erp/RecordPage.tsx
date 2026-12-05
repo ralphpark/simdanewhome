@@ -1,3 +1,4 @@
+import { SiteAssets } from "./SiteAssets";
 import {DriveFiles} from "./Drive";
 import { ClientFinance } from "./Payments";
 import { useState, useSyncExternalStore } from "react";
@@ -43,7 +44,7 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
   const staff = useErpQuery<StaffOption[]>("staff/options", kind !== "sites");
   const listKind = kind === "channels" ? "channels" : "clients";
   const listParams = new URLSearchParams(search);
-  listParams.delete("clientId");
+  listParams.delete("clientId"); listParams.delete("edit");
   // A bookmarked archived record should navigate within the archive.
   if (kind !== "sites" && row?.archivedAt) listParams.set("archived", "true");
   const listSuffix = listParams.toString();
@@ -53,7 +54,7 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
   const listPath = withSearch("/erp/" + listKind, listSuffix);
   const parentPath = withSearch("/erp/clients/" + clientId, listSuffix);
   const title = row ? "site" in row ? row.site : row.name : labels[kind] + " 만들기";
-  const [edit, setEdit] = useState(!row);
+  const [edit, setEdit] = useState(!row || (kind==="sites"&&!row.archivedAt&&params.get("edit")==="1"));
   const [base, setBase] = useState(() => fieldValues(kind, row));
   const [values, setValues] = useState<Values>(base);
   const [error, setError] = useState<unknown>();
@@ -197,7 +198,7 @@ function RecordContent({ kind, row }: { kind: Kind; row?: Detail }) {
           <ErpForm sections={sections} values={shown} edit={edit} errors={fields} disabled={saving} staff={staff.data ?? []}
             onField={(key, v) => { setValues(current => ({ ...current, [key]: v })); setFields(current => ({ ...current, [key]: "" })); }} />
         </form>{siteCards && <div className="erp-edit-sites">{siteCards}</div>}</>}
-      {row && !edit && kind==="sites" && <DriveFiles entity="site" id={row.id} archived={!!row.archivedAt}/>}
+      {row && !edit && kind==="sites" && <>{!row.archivedAt&&<SiteAssets siteId={row.id}/>}<DriveFiles entity="site" id={row.id} archived={!!row.archivedAt}/></>}
     </article>{row && <Chatter archived={!!row.archivedAt} id={row.id} entity={entities[kind]} staff={staff.data} />}</div>
   </div>;
 }

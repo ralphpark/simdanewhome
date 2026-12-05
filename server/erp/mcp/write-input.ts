@@ -1,5 +1,6 @@
 import {quoteCommand,quoteCommandProperties,type QuoteCommand} from "../../../shared/erp-quotes";
-import {crmScope,quoteScope} from "./oauth";
+import {visitCommand,visitToolProperties} from "../../../shared/erp-visits";
+import {visitScope,crmScope,quoteScope} from "./oauth";
 import {crmCommand,activityCommand,manualSources} from "../../../shared/erp-crm";
 import { z } from "zod";
 import { billIndustries } from "../../../shared/erp-billing";
@@ -37,6 +38,7 @@ function json(properties: Record<string, object>, required: string[]) {
   return { type: "object" as const, additionalProperties: false, properties, required };
 }
 export const writeContracts = {
+  create_visit:{description:"내 수동 방문을 미리 봅니다. 같은 직원이 ERP에서 확정하면 등록됩니다.",json:json({...visitToolProperties,requestKey:requestKeyField},["siteId","dueOn","requestKey"])},
   create_quote_draft:{description:"기회에 연결된 거래처의 견적 초안을 미리 봅니다. ERP에서 확정하면 저장됩니다.",json:json({...quoteCommandProperties,requestKey:requestKeyField},[...Object.keys(quoteCommandProperties),"requestKey"])},
   add_note: {
     description: "거래처·현장·채널·청구에 남길 메모를 미리 봅니다. ERP에서 직원이 확정하면 저장됩니다.",
@@ -91,11 +93,12 @@ export function draftLimitReason(raw: unknown) {
     }
   }
 }
-export const writeScope=(name:string)=>name==="create_quote_draft"?quoteScope:crmWrite(name)?crmScope:undefined;
+export const writeScope=(name:string)=>name==="create_visit"?visitScope:name==="create_quote_draft"?quoteScope:crmWrite(name)?crmScope:undefined;
 export const crmWrite = (name:string) => name==="create_opportunity" || name==="schedule_activity";
 export const isWriteTool = (name: string): name is WriteTool => Object.hasOwn(writeContracts, name);
 type Draft = z.infer<typeof draftPreviewInput> & { siteId?: string };
 export type WriteCommand =
+  | {tool:"create_visit";input:z.infer<typeof visitCommand>}
   | {tool:"create_quote_draft";input:QuoteCommand}
   | { tool:"create_opportunity";input:z.infer<typeof crmCommand> }
   | { tool:"schedule_activity";input:z.infer<typeof activityCommand> }
@@ -103,6 +106,7 @@ export type WriteCommand =
   | { tool: "create_bill_draft"; input: Draft }
   | { tool: "request_bill_approval"; input: z.infer<typeof approval> };
 export function prepareCommand(tool: WriteTool, raw: unknown): WriteCommand | { clarification: string } {
+  if(tool==="create_visit")return {tool,input:visitCommand.parse(raw)};
   if(tool==="create_quote_draft") return {tool,input:quoteCommand.parse(raw)};
   if(tool==="create_opportunity") return {tool,input:crmCommand.parse(raw)};
   if(tool==="schedule_activity") return {tool,input:activityCommand.parse(raw)};

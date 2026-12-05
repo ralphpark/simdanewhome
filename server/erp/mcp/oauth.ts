@@ -14,8 +14,9 @@ export const paypleScope = "erp:payple:read";
 export const requestScope = "erp:request";
 export const crmScope = "erp:crm:read";
 export const quoteScope="erp:quotes:read";
+export const visitScope="erp:visits:read";
 export const subscriptionScope="erp:subscriptions:read";
-export const supported = [readScope, paypleScope, requestScope, crmScope,quoteScope,subscriptionScope];
+export const supported = [readScope, paypleScope, requestScope, crmScope,quoteScope,subscriptionScope,visitScope];
 export const challenge = `Bearer resource_metadata="${metadataUrl}"`;
 export const randomToken = () => randomBytes(32).toString("base64url");
 export const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -44,7 +45,7 @@ export const authorization = z.object({
   state: text,
   code_challenge_method: z.literal("S256"),
   code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  scope: z.string().max(100).optional(),
+  scope: z.string().max(256).optional(),
 }).strip();
 export type Authorization = z.infer<typeof authorization>;
 export type Pending = { input: Authorization; until: number; staffId?: string; nonce: string };
@@ -122,7 +123,7 @@ export const tokenRequest = z.discriminatedUnion("grant_type", [
     ...common,
     grant_type: z.literal("refresh_token"),
     refresh_token: tokenText,
-    scope: z.string().max(100).optional(),
+    scope: z.string().max(256).optional(),
   }).strip(),
 ]);
 export type Exchange = z.infer<typeof tokenRequest>;

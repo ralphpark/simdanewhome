@@ -319,7 +319,7 @@ test("로그인 회전 후 동의 POST는 서버 세션의 주소·PKCE·직원�
     nonce,
     decision: "allow",
     payple: "yes",
-    request:"yes", crm:"yes",quotes:"yes",subscriptions:"yes",
+    request:"yes", crm:"yes",quotes:"yes",subscriptions:"yes",visits:"yes",
     redirect_uri: "https://unknown.example",
     client_id: "bogus",
     state: "bogus",
@@ -414,10 +414,10 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   assert.deepEqual(owner.tools.map((tool: {name: string}) => tool.name).sort(), [
     "find_customers", "find_sites", "find_channels", "find_bills", "find_deposits", "find_receivables",
     "find_receivable_bills", "get_today_summary", "get_payple_balance",
-    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","find_subscriptions","create_quote_draft",
+    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","find_subscriptions","create_quote_draft","find_visits","create_visit",
     "add_note", "create_bill_draft", "request_bill_approval",
   ].sort());
-  assert.equal(member.tools.length, 18);
+  assert.equal(member.tools.length, 20);
   assert.equal(member.cacheScope, "private");
   assert.equal(owner.ttlMs, 0);
   assert.ok(!member.tools.some((x: any) => x.name === "get_payple_balance"));
@@ -427,6 +427,7 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   state.scope = ["erp:read"];
   for (const identity of [token, memberToken]) {
     const old = (await (await rpc("tools/list",{},identity)).json()).result.tools.map((v:any)=>v.name);
+    assert.ok(!old.includes("find_visits")&&!old.includes("create_visit"));
     for(const name of ["add_note","create_bill_draft","request_bill_approval"]) {
       assert.ok(!old.includes(name));
       const denied=await call(name,{},identity);
@@ -799,7 +800,7 @@ test("직원 작성 권한은 요청에 포함되고 동의 상자를 선택한 
 test("SDK가 반환하는 쓰기 도구의 힌트·요청 키 설명과 입력·업무 오류 사유", async (t) => {
   const { rpc, state } = await setup(t);
   const { result: { tools } } = await (await rpc("tools/list")).json();
-  const writeNames = ["add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity","create_quote_draft"];
+  const writeNames = ["create_visit", "add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity","create_quote_draft"];
   for (const tool of tools) {
     if (writeNames.includes(tool.name)) {
       assert.equal(tool.annotations.readOnlyHint, false);

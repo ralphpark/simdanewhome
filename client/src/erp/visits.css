@@ -1,0 +1,113 @@
+.visit-page, .visit-today, .visit-assets {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.visit-page header, .visit-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.visit-page header {
+  justify-content: space-between;
+}
+.visit-controls label, .visit-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.visit-controls a, .visit-card, .visit-today > a, .visit-assets a, .visit-page header > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.visit-page :is(button, input:not([type="checkbox"]), select),
+.visit-assets :is(button, input, select),
+.visit-page summary,
+.visit-today summary,
+.visit-assets summary {
+  min-height: 44px;
+  max-width: 100%;
+}
+.visit-page :is(input, select, button), .visit-assets :is(input, select, button) {
+  border: 1px solid var(--erp-line, #cad2ca);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--erp-surface, #fff);
+  color: inherit;
+}
+.visit-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid #d6dfd7;
+  border-left: 1px solid #d6dfd7;
+}
+.visit-day {
+  min-width: 0;
+  min-height: 85px;
+  padding: 4px;
+  border: solid #d6dfd7;
+  border-width: 0 1px 1px 0;
+}
+.visit-day small {
+  display: block;
+}
+.visit-day.rest > button, .visit-day.rest > small {
+  color: #91422d;
+}
+.visit-day.selected {
+  box-shadow: inset 0 0 0 2px #4b6c49;
+}
+.visit-card {
+  padding: 6px 8px;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  border-left: 3px solid #64825c;
+  margin-bottom: 4px;
+  background: #f1f5f0;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.visit-form {
+  display: grid;
+  gap: 12px;
+  max-width: 38rem;
+  margin: 16px 0;
+}
+.visit-form button {
+  justify-self: start;
+}
+.visit-page summary, .visit-assets summary, .visit-today summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+@media (max-width: 767px) {
+  .visit-grid {
+    display: block;
+    border: 0;
+  }
+  .visit-day {
+    min-height: 0;
+    border: 0;
+  }
+  .visit-day:not(:has(.visit-card)):not(.selected):not(:has(small)) {
+    display: none;
+  }
+  .visit-day {
+    margin-bottom: 8px;
+  }
+  .visit-controls {
+    align-items: flex-end;
+  }
+  .visit-form {
+    width: 100%;
+  }
+}
+
+@media (max-width: 767px) {
+  .visit-day.before-anchor {
+    display: none;
+  }
+}

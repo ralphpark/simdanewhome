@@ -1,3 +1,4 @@
+import {period,slackVisitLookup,visitToolRow,visitToolProperties} from "../../shared/erp-visits";
 import {subscriptionRow} from "../../shared/erp-subscriptions";
 import {quoteCommand,quoteCommandProperties,quoteReadRow,quoteTotalLabels} from "../../shared/erp-quotes";
 import {activityCommand,crmCommand,manualSources,opportunitiesFilter} from "../../shared/erp-crm";
@@ -31,6 +32,7 @@ const billsInput = z.object({
 }).strict().refine(({ from, to }) => !from || !to || from <= to);
 
 const readTools: Anthropic.Tool[] = [
+  {name:"find_visits",description:"오늘 또는 이번 주 현장 방문을 조회합니다.",input_schema:{type:"object",properties:{period:{type:"string",enum:["today","week"]},assignedTo:{type:"string",format:"uuid"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_subscriptions",description:"정기관리 구독의 월 합계·방문 주기·기간·상태를 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_quotes",description:"견적 번호·판·월 합계 또는 단건 총액·서명 진행 상태를 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
   {name:"find_opportunities",description:"기회와 다음 기한을 최대 20건 조회합니다.",input_schema:{type:"object",properties:{q:{type:"string"},page:{type:"integer",minimum:1}},additionalProperties:false}},
@@ -57,6 +59,7 @@ const readTools: Anthropic.Tool[] = [
 
 export function parseToolInput(name: string, input: unknown) {
   if(name==="find_opportunities" || name==="find_quotes" || name==="find_subscriptions") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional(),q:opportunitiesFilter.shape.q}).strict().parse(input)} as const;
+  if(name==="find_visits")return {name,args:z.object({period:period.default("today"),assignedTo:uuid.optional(),page:z.number().int().min(1).max(50000).optional()}).strict().parse(input)} as const;
   if(name==="find_tasks") return {name,args:z.object({page:z.number().int().min(1).max(50000).optional()}).strict().parse(input)} as const;
   if (name==="find_deposits") return {name,args:z.object({page:z.number().int().min(1).max(100000).optional(),from:z.string().date().optional(),to:z.string().date().optional(),today:z.boolean().optional(),amount:z.number().int().safe().positive().optional()}).strict().parse(input)} as const;
   if (name==="find_receivables") return {name,args:financeQuery.parse(input)} as const;
@@ -141,6 +144,7 @@ function writeTool(name: RecordWrite): Anthropic.Tool {
 }
 export const tools: Anthropic.Tool[] = [...readTools, ...[...clientWrites, ...channelWrites].map(writeTool),
   {name:"create_quote_draft",description:"조회한 기회의 견적 초안 작성을 제안합니다. 공급 단가와 줄 할인을 확인하세요.",input_schema:{type:"object",properties:quoteCommandProperties,required:Object.keys(quoteCommandProperties),additionalProperties:false}},
+  {name:"create_visit",description:"내 현장 방문 일정 등록을 제안합니다. 현장명(동명이면 거래처명 · 현장명) 또는 현장 ID와 날짜가 필요합니다.",input_schema:{type:"object",properties:{...visitToolProperties,siteName:{type:"string",maxLength:200}},required:["dueOn"],additionalProperties:false}},
   {name:"create_opportunity",description:"내 담당 기회 생성을 제안합니다.",input_schema:{type:"object",required:["title"],properties:{title:{type:"string"},source:{type:"string",enum:[...manualSources]},expectedWon:{type:"integer",minimum:0}},additionalProperties:false}},
   {name:"schedule_activity",description:"이번에 조회한 기회에 내 할 일을 예약하도록 제안합니다.",input_schema:{type:"object",required:["entityId","dueOn","body"],properties:{entityId:{type:"string",format:"uuid"},dueOn:{type:"string",format:"date"},body:{type:"string"}},additionalProperties:false}},
   { name:"create_bill_from_deposit",description:"이번에 조회한 입금으로 품목별 청구 초안·연결·대표 승인 요청을 한 번에 제안한다.",input_schema:{
@@ -272,6 +276,12 @@ export function crmProposal(name:"create_opportunity"|"schedule_activity",input:
 export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConfig) {
   const request = createErpRequest(fetchImpl, erp);
   return {
+    async visitProposal(user:string,input:unknown,staffId?:string):Promise<WriteProposal>{
+      const {siteName,...cmd}=slackVisitLookup.parse({...z.record(z.unknown()).parse(input),requestKey:randomUUID()});
+      const p=z.object({staffId:uuid,siteId:uuid,site:z.string(),fingerprint:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await checkedJson(await request("crm/visit-preview","POST",{...cmd,siteName,slackUserId:user})));
+      if(p.staffId!==staffId)throw new ToolError("직원 연결이 바뀌었습니다.");
+      return {path:"crm/create_visit",method:"POST",body:{...cmd,siteId:p.siteId,fingerprint:p.fingerprint},summary:["내 방문 일정 등록",publicLabel(p.site),cmd.dueOn,cmd.startsAt?cmd.startsAt+"~"+cmd.endsAt:"시간 미정",publicText(cmd.purpose??"")].join("\n")};
+    },
     async quoteProposal(user:string,raw:unknown,targets:TargetRecords,staffId?:string):Promise<WriteProposal>{
       const cmd=quoteCommand.parse({...z.record(z.unknown()).parse(raw),requestKey:randomUUID()});
       if(!targets.has("opportunity/"+cmd.opportunityId))throw new ToolError("먼저 같은 대화에서 견적을 만들 기회를 조회해 주세요.");
@@ -446,6 +456,10 @@ export function createToolExecutor(user: string, fetchImpl: typeof fetch = fetch
       const parsed = parseToolInput(tool.name, tool.input);
       let rows;
       switch (parsed.name) {
+        case "find_visits": {
+          const response=await checkedJson(await erpRequest("crm/find_visits","GET",undefined,parsed.args,user));
+          rows=z.object({items:z.array(visitToolRow).max(20),hasMore:z.boolean()}).parse(response);break;
+        }
         case "find_subscriptions": {
           const response=await checkedJson(await erpRequest("crm/find_subscriptions","GET",undefined,parsed.args,user));
           rows=z.object({items:z.array(subscriptionRow).max(20),hasMore:z.boolean()}).parse(response);break;

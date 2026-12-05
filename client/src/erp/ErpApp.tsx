@@ -1,3 +1,4 @@
+import {VisitCalendar,VisitRecord} from "./Visits";
 import {DriveSettings} from "./Drive";
 import {ContractList,ContractRecord} from "./Contracts";
 import {QuoteApproval} from "./Signing";
@@ -77,6 +78,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
   useLayoutEffect(() => {
     session.updateStaff(current, isEditing(), warnRoleChange);
     if (current.role !== me.role && current.role === "member") {
+      cache.removeQueries({ predicate: ({queryKey})=>/^(visits|sites\/[^/]+\/assets)/.test(String(queryKey[0])) });
       cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|bank\/|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
     }
     setMe(current);
@@ -91,6 +93,8 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/payple/:id?">{p=>me.role==="owner"?<PayplePage key={p.id} id={p.id} staffId={me.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
+      <Route path="/erp/visits"><VisitCalendar me={me}/></Route>
+      <Route path="/erp/visits/:id">{p=><VisitRecord key={p.id+me.role} id={p.id} me={me}/>}</Route>
       <Route path="/erp/contracts"><ContractList/></Route>
       <Route path="/erp/contracts/:id">{p=><ContractRecord key={p.id} id={p.id} staffId={me.id} owner={me.role==="owner"}/>}</Route>
       <Route path="/erp/quotes"><QuoteList/></Route>

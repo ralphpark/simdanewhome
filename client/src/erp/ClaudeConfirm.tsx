@@ -104,7 +104,7 @@ export function ConfirmationPanel({ result, error, busy, commit }: {
                       <dd>{bill.supplyMonth?.slice(0, 7)} · {bill.writtenOn}</dd>
                     </>
                   )}
-                  {view.dueOn && <><dt>할 일 기한</dt><dd>{view.dueOn}</dd></>}
+                  {view.dueOn && <><dt>{view.tool==="create_visit"?"방문 날짜":"할 일 기한"}</dt><dd>{view.dueOn}</dd></>}
                   {view.source && <><dt>출처 · 예상 금액</dt><dd>{view.source} · {won(view.expectedWon??null)}</dd></>}
                   {view.billNo && (
                     <>

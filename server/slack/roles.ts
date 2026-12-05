@@ -13,16 +13,16 @@ export const writeInstructions = `요청한 값이 도구의 선택지에 없으
 export const clientWrites = ["create_client", "update_client", "archive_client", "note_client",
   "create_site", "update_site", "archive_site", "note_site"] as const;
 export const channelWrites = ["update_channel", "note_channel"] as const;
-export const crmWrites = ["create_opportunity","schedule_activity","create_quote_draft"] as const;
-export const isCrmWrite = (name:string):name is typeof crmWrites[number] => name==="create_opportunity" || name==="schedule_activity" || name==="create_quote_draft";
-export const crmQuestion = (text:string) => /\bCRM\b|구독(?:을|의)?\s*(?:조회|목록|검색|현황|확인|보여)|영업\s*기회|기회(?:를|의)?\s*(?:등록|조회|목록|생성|만들|찾)|할\s*일(?:을)?\s*(?:예약|목록|등록|조회|추가)|견적(?:서)?(?:를|을)?\s*(?:조회|목록|등록|작성|초안|생성|만들|찾|보여|검색|확인|보내|발송|서명)|상담\s*(?:등록|예약)/i.test(text);
+export const crmWrites = ["create_opportunity","schedule_activity","create_quote_draft","create_visit"] as const;
+export const isCrmWrite = (name:string):name is typeof crmWrites[number] => name==="create_visit" || name==="create_opportunity" || name==="schedule_activity" || name==="create_quote_draft";
+export const crmQuestion = (text:string) => /오늘\s*(?:현장\s*)?방문|이번\s*주\s*(?:현장\s*)?방문|방문\s*(?:일정|등록|조회|추가|잡|예약|생성|만들)|현장\s*일정|\bCRM\b|구독(?:을|의)?\s*(?:조회|목록|검색|현황|확인|보여)|영업\s*기회|기회(?:를|의)?\s*(?:등록|조회|목록|생성|만들|찾)|할\s*일(?:을)?\s*(?:예약|목록|등록|조회|추가)|견적(?:서)?(?:를|을)?\s*(?:조회|목록|등록|작성|초안|생성|만들|찾|보여|검색|확인|보내|발송|서명)|상담\s*(?:등록|예약)/i.test(text);
 export const billWrites = ["create_bill_draft","request_bill_approval"] as const;
 export type RecordWrite = typeof clientWrites[number] | typeof channelWrites[number];
 export type WriteTool = "create_bill_from_deposit" | typeof crmWrites[number] | RecordWrite | typeof billWrites[number];
 export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites,...crmWrites,"create_bill_from_deposit"].some(tool => tool === name);
 
 export const roles = {
-  crm:{displayName:"영업 담당",instructions:"영업 기회·할 일·견적을 ERP에서 조회하세요. 견적은 단가·수량·할인·세금을 확인하고 초안 작성 요청만 제안합니다. 발송·서명 요청은 지원하지 않습니다. 기회와 할 일은 미리보기를 보내고 요청자가 DM 버튼으로 확정해야 저장됩니다.",tools:["find_opportunities","find_tasks","find_quotes","find_subscriptions",...crmWrites],requiresChannelLookup:false},
+  crm:{displayName:"영업 담당",instructions:"영업 기회·할 일·견적과 오늘/이번 주 방문을 ERP에서 조회하세요. 내 방문은 현장명 또는 현장 번호와 날짜로 제안하고 요청자가 DM 버튼을 눌러야 등록합니다. 견적은 단가·수량·할인·세금을 확인하고 초안 작성 요청만 제안합니다. 발송·서명 요청은 지원하지 않습니다. 기회와 할 일은 미리보기를 보내고 요청자가 DM 버튼으로 확정해야 저장됩니다.",tools:["find_opportunities","find_tasks","find_quotes","find_subscriptions","find_visits",...crmWrites],requiresChannelLookup:false},
   ceo: {
     displayName: "CEO 비서",
     instructions: "",

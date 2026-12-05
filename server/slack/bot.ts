@@ -408,7 +408,8 @@ export async function startBot(env: NodeJS.ProcessEnv, runtime?:{web:WebClient;s
   const poll = () => { void approvals.poll().catch(e => logError("slack_approval_poll",e)); };
   const payple = createPaypleWorker(env,web,runtime?.fetch);
   const subscriptions = subscriptionNotices(web,createErpRequest(runtime?.fetch,erp),allow,user=>api.linkedStaff(user,true));
-  const tick = () => { poll(); void subscriptions().catch(e=>logError("subscription_notice",e)); void payple().catch(e=>logError("payple_poll",e)); };
+  const visitDm=subscriptionNotices(web,createErpRequest(runtime?.fetch,erp),allow,user=>api.linkedStaff(user,true),"visit");
+  const tick = () => { poll(); void visitDm().catch(e=>logError("visit_notice",e)); void subscriptions().catch(e=>logError("subscription_notice",e)); void payple().catch(e=>logError("payple_poll",e)); };
   poll();
   const timer = setInterval(tick,15_000).unref();
   return () => clearInterval(timer);

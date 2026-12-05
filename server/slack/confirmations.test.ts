@@ -222,3 +222,40 @@ test("견적 초안은 조회한 기회·직원 DM에서 품목과 세액을 보
   await Promise.all([click(user),click(user)]);const writes=calls.filter(x=>x.path.endsWith("/create_quote_draft"));
   assert.equal(writes.length,1);assert.equal(writes[0].body.expectedStaffId,id);assert.equal(writes[0].body.fingerprint,"a".repeat(64));
 });
+
+test("내 수동 방문은 DM 본인 확인과 유효 시간 안에서만 한 번 등록한다", async () => {
+  const team = "T1", posts: any[] = [], writes: any[] = [];
+  let now = 0;
+  const api = createBotWriteApi(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (init?.method === "GET") return Response.json({ id, name: "직원", role: "member" });
+    if (path.endsWith("/visit-preview")) {
+      assert.equal(JSON.parse(String(init?.body)).siteName,"정원");
+      return Response.json({staffId:id,siteId:id,site:"정원",fingerprint:"a".repeat(64)});
+    }
+    assert.match(path, /\/crm\/create_visit$/);
+    writes.push(JSON.parse(String(init?.body)));
+    return Response.json({ success: true });
+  }, { team, token: "fixture", baseUrl: "https://erp.invalid" });
+  const c = createConfirmations({
+    async postMessage(v) { posts.push(v); return { ok: true, ts: "3" }; },
+    async update() { return { ok: true }; },
+    async postEphemeral() { return { ok: true }; },
+  }, api, () => now, team);
+  const command = { name: "create_visit", input: { siteName: "정원", dueOn: "2027-01-03" } };
+  const propose = () => c.propose(user, { channel: "D1", thread_ts: "1" }, command, new Map());
+  const click = (who: string) => c.interact({ ack: async () => {}, body: { type: "block_actions", team: {id: team}, user: {id: who}, channel:{id:"D1"}, message:{ts:"3"}, actions:[{action_id:"erp_register",value:posts.at(-1).blocks.at(-1).elements[0].value}] } });
+  assert.match(await c.propose(user,{channel:"C1",thread_ts:"1"},command,new Map()), /DM/);
+  await propose();
+  assert.match(posts[0].blocks[0].text.text, /정원[\s\S]*2027-01-03/);
+  await click("U87654321");
+  now = 600000;
+  await click(user);
+  assert.equal(writes.length, 0);
+  await propose();
+  await Promise.all([click(user), click(user)]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].expectedStaffId, id);
+  assert.equal(writes[0].siteId,id);
+  assert.equal(writes[0].fingerprint, "a".repeat(64));
+});

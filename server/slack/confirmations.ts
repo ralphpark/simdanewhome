@@ -35,7 +35,7 @@ export function createConfirmations(chat: Chat, api: ReturnType<typeof createBot
   const outcomes = new Map<string, Promise<string>>();
 
   async function propose(user: string, target: Target, tool: { name: string; input: unknown }, targets: TargetRecords) {
-    if(isCrmWrite(tool.name) && (!team || !target.channel.startsWith("D"))) return "영업 기회와 할 일은 요청자 DM에서 확인해 주세요.";
+    if(isCrmWrite(tool.name) && (!team || !target.channel.startsWith("D"))) return "이 등록 요청은 요청자 DM에서 확인해 주세요.";
     if(tool.name==="create_bill_from_deposit" && !target.channel.startsWith("D")) return "입금 연결은 요청자 DM에서 확인해 주세요.";
     if (!isWriteTool(tool.name)) return "지원하지 않는 변경입니다.";
     let proposal: WriteProposal;
@@ -43,7 +43,7 @@ export function createConfirmations(chat: Chat, api: ReturnType<typeof createBot
     try {
       staff = await api.linkedStaff(user,isCrmWrite(tool.name));
       if (!staff) return "ERP 직원 연결이 필요합니다. 설정 › 직원에서 슬랙 사용자 ID를 연결해 주세요.";
-      proposal = tool.name==="create_quote_draft"?await api.quoteProposal(user,tool.input,targets,staff.id):isCrmWrite(tool.name) ? crmProposal(tool.name,tool.input,targets) : tool.name === "create_bill_draft" || tool.name === "request_bill_approval" || tool.name==="create_bill_from_deposit"
+      proposal = tool.name==="create_visit"?await api.visitProposal(user,tool.input,staff.id):tool.name==="create_quote_draft"?await api.quoteProposal(user,tool.input,targets,staff.id):isCrmWrite(tool.name) ? crmProposal(tool.name,tool.input,targets) : tool.name === "create_bill_draft" || tool.name === "request_bill_approval" || tool.name==="create_bill_from_deposit"
         ? await api.billProposal(user, tool.name, tool.input, targets) : prepareWrite(tool.name, tool.input, targets);
       if(isCrmWrite(tool.name)) {
         if(!staff.id) return "ERP 직원 연결을 다시 확인해 주세요.";

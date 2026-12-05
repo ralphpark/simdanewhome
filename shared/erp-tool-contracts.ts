@@ -32,6 +32,8 @@ const day = z.string().date();
 const n = z.number().int().safe();
 const optional = <T extends z.ZodTypeAny>(schema: T) => schema.optional();
 export const fields = {
+  assignedTo:uuid,
+  period:z.enum(["today","week"]),
   name: term,
   site: term,
   customer: term,
@@ -50,6 +52,8 @@ export const fields = {
 };
 export type Field = keyof typeof fields;
 export const jsonFields: Record<Field, object> = {
+  assignedTo:{type:"string",format:"uuid",description:"대표의 담당 직원 필터"},
+  period:{type:"string",enum:["today","week"]},
   name: { type: "string", minLength: 2, maxLength: 100 },
   site: { type: "string", minLength: 2, maxLength: 100 },
   customer: { type: "string", minLength: 2, maxLength: 100 },
@@ -82,6 +86,7 @@ function contract(description: string, keys: Field[], paged = true, required: Fi
   };
 }
 export const contracts = {
+  find_visits:contract("오늘 또는 이번 주 현장 방문 일정을 조회합니다.",["period","assignedTo"]),
   find_subscriptions: contract("정기관리 구독의 월 합계·방문 주기·기간·상태를 조회합니다.", ["name"]),
   find_quotes: contract("견적 번호·판·월 합계 또는 단건 총액·유효일·서명 진행 상태를 조회합니다.", ["name"]),
   find_opportunities: contract("영업 기회·단계·담당·금액을 조회합니다.", ["name"]),

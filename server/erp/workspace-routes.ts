@@ -1,6 +1,7 @@
 import { driveCallback, driveRoutes } from "./drive-routes";
 import {subscriptionRoutes,subscriptionBotRoutes} from "./subscription-routes";
 import {quoteWebRoutes,quoteBotRoutes} from "./quote-routes";
+import {visitRoutes,visitBotRoutes} from "./visit-routes";
 import {crmWebRoutes, crmBotRoutes} from "./crm-routes";
 import { toolReads } from "./tool-reads";
 import { depositSource, slackBankPreview } from "../../shared/erp-slack-bank";
@@ -131,7 +132,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
     if (owner && staff.role !== "owner") throw new ErpStoreError(403, "지정된 대표만 처리할 수 있습니다.");
     return staff;
   }
-  router.use("/bot/crm", (req,_res,next)=>{bankTeam(req);next();}, crmBotRoutes(store, linked),quoteBotRoutes(store, linked),subscriptionBotRoutes(store,linked));
+  router.use("/bot/crm", (req,_res,next)=>{bankTeam(req);next();}, crmBotRoutes(store, linked),quoteBotRoutes(store, linked),subscriptionBotRoutes(store,linked),visitBotRoutes(store,linked));
   const readStaff = (req: Request) => linked(req.get("X-ERP-Slack-User-Id"));
   function bankTeam(req: Request) {
     if (!env.ERP_SLACK_TEAM_ID) {
@@ -298,7 +299,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   );
   router.use(requireErp(store));
   router.use("/drive",driveRoutes(store.drive));
-  router.use(crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
+  router.use(visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);

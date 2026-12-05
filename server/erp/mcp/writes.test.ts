@@ -20,7 +20,7 @@ import { DrizzleErpStore } from "../store";
 import { BillingService } from "../billing-service";
 import { fixtureDatabase } from "../test-helpers/billing-fixture";
 import { reviewConfirmation, writePreview } from "./confirm";
-import { type Authority, quoteScope, crmScope, readScope, requestScope, resource } from "./oauth";
+import { type Authority, visitScope, quoteScope, crmScope, readScope, requestScope, resource } from "./oauth";
 import { prepareCommand, writeContracts } from "./write-input";
 
 const secret = "test-only-confirmation-key", session = "employee-session", email = "invoice@example.invalid";
@@ -41,7 +41,7 @@ function setup(t: TestContext) {
   const state = { connected: true, crm: true };
   const memory = fixtureDatabase((stmt, params, tables) => {
     if (/SELECT g.id FROM erp_mcp_connections/.test(stmt)) {
-      const scopes=params.includes(quoteScope)?[requestScope,quoteScope]:params.includes(crmScope)?[requestScope,crmScope]:[requestScope];
+      const scopes=params.includes(visitScope)?[requestScope,visitScope]:params.includes(quoteScope)?[requestScope,quoteScope]:params.includes(crmScope)?[requestScope,crmScope]:[requestScope];
       assert.deepEqual(params, [authority.connectionId, staffId, resource, ...scopes,...scopes]);
       if(scopes.includes(crmScope) && !state.crm) return [];
       assert.match(stmt, /g.revoked_at IS NULL.*g.expires_at>clock_timestamp\(\)/s);
@@ -56,7 +56,7 @@ function setup(t: TestContext) {
       (tables.receipts ??= []).push({ staff, key, tool, hash, resultId });
     } else if (/INSERT INTO erp_activity/.test(stmt)) {
       tables.erp_activity.push({ staffId: params[0], via: "mcp", tool: params[1], count: 1 });
-    } else assert.match(stmt, /statement_timeout|pg_advisory_xact_lock/i);
+    } else assert.match(stmt, /statement_timeout|pg_advisory_xact_lock|SELECT id FROM erp_staff WHERE id=/i);
     return [];
   });
   memory.rows(erpStaff).push({ id: staffId, name: "직원", role: "member", active: true }, {
@@ -266,7 +266,7 @@ test("과세·면세·부가세 포함의 원 단위 계산과 불명확한 금�
   assert.throws(() =>
     prepareCommand("create_bill_draft", { ...s.draft, items: Array(17).fill(s.draft.items[0]) })
   );
-  assert.deepEqual(Object.keys(writeContracts), ["create_quote_draft","add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity"]);
+  assert.deepEqual(Object.keys(writeContracts), ["create_visit","create_quote_draft","add_note", "create_bill_draft", "request_bill_approval","create_opportunity","schedule_activity"]);
 });
 
 test("최대 16개 품목도 확인표가 전송 한도 안에 들고 ERP에서 원문을 확인할 수 있다", async (t) => {
@@ -478,4 +478,17 @@ test("견적 초안은 별도 동의·동일 직원 ERP 확정 후에만 저장�
  const next=await s.preview("create_quote_draft",input);const {csrf}=await next.review();await Promise.all([next.run(csrf),next.run(csrf)]);
  assert.equal(s.rows(erpQuotes).length,1);assert.equal(s.rows(erpQuoteRevisions)[0].frozenAt,null);
  assert.ok(!JSON.stringify(next.data).includes(email));
+});
+
+test("내 방문은 전용 동의와 동일 직원 ERP 확정 후 한 번 저장된다",async t=>{
+  const s=setup(t),cmd={siteId:s.draft.siteId,dueOn:"2027-01-14",requestKey:randomUUID()};
+  await assert.rejects(s.preview("create_visit",cmd),{status:403});s.authority.scopes.push(visitScope);
+  const p=await s.preview("create_visit",cmd),{csrf}=await p.review();
+  await assert.rejects(p.run(csrf,s.other),{status:403});
+  assert.equal((await p.run(csrf)).saved,true);assert.ok((await p.run(csrf)).already);
+  await assert.rejects(s.preview("create_visit",{...cmd,assignedTo:s.other}),/unrecognized|Unrecognized/);
+  const expiry = await s.preview("create_visit",{...cmd,requestKey:randomUUID(),dueOn:"2027-01-15"});
+  const checked=await expiry.review();
+  t.mock.method(Date,"now",()=>Date.parse(String(expiry.data.expiresAt)));
+  await assert.rejects(expiry.run(checked.csrf),{status:410});
 });

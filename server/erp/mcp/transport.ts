@@ -25,7 +25,7 @@ import {
   issuer,
   metadataUrl,
   OAuthError,
-  subscriptionScope,quoteScope,crmScope, paypleScope,
+  visitScope,subscriptionScope,quoteScope,crmScope, paypleScope,
   readScope,
   requestScope,
   resource,
@@ -155,7 +155,7 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
     }
     if (tool && !permitted(auth, tool)) {
       await access.record(auth, tool, null);
-      const extraScope = writeScope(tool) ? requestScope+" "+writeScope(tool) : tool==="find_subscriptions"?subscriptionScope:tool==="find_quotes"?quoteScope: ["find_opportunities","find_tasks"].includes(tool) ? crmScope : isWriteTool(tool) ? requestScope : auth.role === "owner" ? paypleScope : undefined;
+      const extraScope = writeScope(tool) ? requestScope+" "+writeScope(tool) : tool==="find_visits"?visitScope:tool==="find_subscriptions"?subscriptionScope:tool==="find_quotes"?quoteScope: ["find_opportunities","find_tasks"].includes(tool) ? crmScope : isWriteTool(tool) ? requestScope : auth.role === "owner" ? paypleScope : undefined;
       if (extraScope) {
         res.set(
           "WWW-Authenticate",

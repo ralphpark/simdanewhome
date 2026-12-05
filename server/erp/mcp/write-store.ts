@@ -7,7 +7,7 @@ import { actor, type BillingTx, lockParties, validParties } from "../billing-rec
 import { conflict, missing } from "../billing-domain";
 import { previewDraft, snapshotSummary } from "../slack-billing";
 import { ErpStoreError } from "../error";
-import { type Authority, crmScope, requestScope, resource } from "./oauth";
+import { type Authority, visitScope, crmScope, requestScope, resource } from "./oauth";
 import type { WriteCommand } from "./write-input";
 
 export type TicketActor = Pick<Authority, "staffId" | "connectionId" | "role">;
@@ -21,6 +21,7 @@ const targets = { client: erpClients, site: erpSites, channel: erpChannels, bill
 export function writeUnit(tx: BillingTx, store: ErpStore) {
   return {
     async authorize(user: TicketActor, scope?:string) {
+      if(scope===visitScope)await tx.execute(sql`SELECT id FROM erp_staff WHERE id=${user.staffId} FOR UPDATE`);
       const staff = await actor(tx, user.staffId);
       if (staff.role !== user.role) throw new ErpStoreError(403, "직원 권한이 변경되었습니다.");
       const grant = await tx.execute(sql`SELECT g.id FROM erp_mcp_connections g
@@ -34,6 +35,11 @@ export function writeUnit(tx: BillingTx, store: ErpStore) {
       }
     },
     async inspect(user: TicketActor, cmd: WriteCommand): Promise<Review> {
+      if(cmd.tool==="create_visit"){
+        const p=await store.visits.preview({id:user.staffId,role:user.role},cmd.input);
+        const time=cmd.input.startsAt?cmd.input.startsAt+"~"+cmd.input.endsAt:"시간 미정";
+        return {detail:{tool:cmd.tool,target:p.site,targetId:cmd.input.siteId,dueOn:cmd.input.dueOn,title:time,note:cmd.input.purpose},revision:p.fingerprint};
+      }
       if(cmd.tool==="create_quote_draft"){
         const v=await store.quotes.commandPreview(cmd.input),t=v.terms;
         return {detail:{tool:cmd.tool,target:t.clientName,targetId:cmd.input.opportunityId,title:t.title,site:t.siteName,industry:t.industry,quote:{lines:t.lines,supply:t.supply,tax:t.tax,total:t.total,validUntil:t.validUntil,serviceKind:t.serviceKind}},revision:v.fingerprint};
@@ -118,6 +124,7 @@ export function writeUnit(tx: BillingTx, store: ErpStore) {
       return true;
     },
     async save(user: TicketActor, cmd: WriteCommand, review: Review) {
+      if(cmd.tool==="create_visit")return (await store.visits.create(user.staffId,cmd.input,undefined,String(review.revision))).id;
       if(cmd.tool==="create_quote_draft")return (await store.quotes.confirmCommand(user.staffId,cmd.input,String(review.revision))).id;
       if(cmd.tool==="create_opportunity") return (await store.crm.create(user.staffId,cmd.input)).id;
       if(cmd.tool==="schedule_activity") return (await store.crm.schedule(user.staffId,{...cmd.input,expectedVersion:review.detail.version})).id;

@@ -1,3 +1,4 @@
+import {TodayVisits} from "./Visits";
 import {TodayTasks} from "./Crm";
 import { PaypleCard } from "./Payple";
 import { TodayFinance } from "./Payments";
@@ -22,7 +23,7 @@ const apps: { key: AppKey; path?: string; stage?: string; mobileLabel?: string }
   { key: "billing", path: "/erp/bills", mobileLabel: "청구" },
   { key: "bank", path: "/erp/bank" },
   { key: "receivables", path: "/erp/receivables" },
-  { key: "visits", stage: "2B" },
+  { key: "visits", path:"/erp/visits" },
   { key: "inventory", stage: "2C" },
   { key: "purchase", stage: "2C" },
   { key: "tasks", stage: "3" },
@@ -77,6 +78,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
           ? <ErpLink key={key} href={key==="settings" && me.role!=="owner" ? claudePath : path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
+      {!search && <TodayVisits/>}
       {!search && <TodayTasks owner={me.role==="owner"}/>}
       {!search && <TodayFinance/>}
       {!search && me.role==="owner" && <PaypleCard/>}
@@ -90,6 +92,7 @@ type MenuItem = { label: string; path?: string; selected?: boolean; hint?: strin
 
 function appMenu(location: string, owner: boolean): { app: AppKey; name: string; items: MenuItem[] } {
   const settings = { label: "설정", path: owner ? staffPath : claudePath };
+  if(location.startsWith("/erp/visits"))return {app:"visits",name:appIcons.visits.label,items:[{label:appIcons.visits.label,path:"/erp/visits",selected:true}]};
   if(location.startsWith("/erp/contracts")) return {app:"subscriptions",name:"계약·구독",items:[{label:"계약 목록",path:"/erp/contracts",selected:true}]};
   if(location.startsWith("/erp/quotes")) return {app:"quote",name:appIcons.quote.label,items:[{label:"견적 목록",path:"/erp/quotes",selected:true}]};
   if (location.startsWith("/erp/crm")) return {app:"crm",name:appIcons.crm.label,items:[{label:"영업 기회",path:"/erp/crm",selected:location!=="/erp/crm/tasks"},{label:"할 일 목록",path:"/erp/crm/tasks",selected:location==="/erp/crm/tasks"}]};
