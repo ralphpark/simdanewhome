@@ -84,6 +84,7 @@ export class VisitReports {
         hash: reports.hash,
         at: reports.createdAt,
         purged: reports.purgedAt,
+        driveRequested: reports.driveRequested,
       }).from(reports).where(eq(reports.visitId, id)).orderBy(desc(reports.rev));
       const ids = history.map((r) => r.id);
       const approvals = ids.length
@@ -118,6 +119,11 @@ export class VisitReports {
             inArray(copies.reportId, ids),
           )
         : [];
+      for (const r of history) {
+        if (r.driveRequested && !r.purged && !drive.some(c => c.reportId === r.id)) {
+          drive.push({ reportId: r.id, state: "review", errorClass: "destination" });
+        }
+      }
       const [quote] = v.contractId
         ? await tx.select({ terms: erpQuoteRevisions.terms }).from(signContracts).innerJoin(
           erpQuoteRevisions,
@@ -214,6 +220,10 @@ export class VisitReports {
         new Set(input.included).size !== input.included.length ||
         input.included.some((i) => !ph.some((p) => p.id === i && p.state === "ready"))
       ) throw conflict("저장된 방문 사진만 포함할 수 있습니다.");
+      if (input.excluded.length) {
+        await tx.update(fieldPhotos).set({ state: "purging" }).where(and(eq(fieldPhotos.visitId, id),
+          eq(fieldPhotos.state, "reserved"), inArray(fieldPhotos.key, input.excluded.map(e => e.key))));
+      }
       const { key, version, items, ...fields } = input;
       const [updated] = await tx.update(drafts).set({
         ...fields,
@@ -340,6 +350,7 @@ export class VisitReports {
         rev: (last?.rev ?? 0) + 1,
         content,
         privateSnapshot: d,
+        driveRequested: !!input.connectionId,
         pdf,
         hash: pdfHash,
         createdBy: staff,

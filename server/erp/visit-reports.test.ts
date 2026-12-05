@@ -106,20 +106,23 @@ function setup() {
     createdAt: clock().toISOString(),
   });
   const blobs = new Map<string, Buffer>();
-  let token: string | undefined = "private-erp", puts = 0, lose = false;
+  let token: string | undefined = "private-erp", puts = 0, lose = false, offline = false;
   const storage = {
     put: async (k: string, b: Buffer, t: string) => {
       assert.equal(t, "private-erp");
       puts++;
+      assert.ok(!blobs.has(k), "저장된 객체 덮어쓰기 금지");
       blobs.set(k, b);
       if (lose) {
         lose = false;
+        offline = true;
         throw Error("전파 끊김");
       }
     },
     get: async (k: string, t: string) => {
       assert.equal(t, "private-erp");
-      return new Response(new Uint8Array(blobs.get(k)!)).body!;
+      if (offline) { offline = false; throw Error("전파 끊김"); }
+      return blobs.has(k) ? new Response(new Uint8Array(blobs.get(k)!)).body! : null;
     },
     del: async (keys: string[], t: string) => {
       assert.equal(t, "private-erp");
@@ -572,4 +575,65 @@ test("완료 응답은 다음 방문과 보고서 ID를 돌려주고 드라이�
   assert.equal(r.status, 200);
   assert.equal((await r.json()).id, id);
   assert.equal(uploads, 0);
+});
+
+test("실패·제외 예약은 즉시 한도를 돌려주고 만료된 같은 키는 새 객체로 재시도한다", async () => {
+  const s = setup(), p = { kind:"visit" as const,id:s.v }, j=jpeg(), m=s.meta();
+  await s.srv.start(s.v,s.member);
+  s.lose();
+  await assert.rejects(s.photos.upload(p,s.member,m,j,j));
+  assert.ok(s.rows(fieldPhotos)[0].releasedAt);
+  const others = await Promise.all(Array.from({length:8},()=>s.photos.upload(p,s.member,s.meta(),j,j)));
+  await assert.rejects(s.photos.upload(p,s.member,m,j,j),/한도/);
+  // 다른 행을 보관 종료해 재시도할 자리를 확보한다.
+  s.rows(fieldPhotos).find(r=>r.id===others[0].id)!.archivedAt = new Date().toISOString();
+  const first = s.rows(fieldPhotos).find(r=>r.key===m.key)!;
+  first.createdAt = new Date(Date.now()-26*3600000).toISOString();
+  const second = await s.photos.upload(p,s.member,m,j,j);
+  assert.notEqual(second.id,first.id);
+  assert.equal(s.rows(fieldPhotos).find(r=>r.id===first.id)!.state,"purging");
+  const fresh=setup(), fm=fresh.meta(), fp={kind:"visit" as const,id:fresh.v};
+  await fresh.srv.start(fresh.v,fresh.member);
+  fresh.lose();
+  await assert.rejects(fresh.photos.upload(fp,fresh.member,fm,j,j));
+  const saved = fresh.input();
+  saved.excluded=[{key:fm.key,reason:"현장 요청으로 제외"}];
+  await fresh.srv.save(fresh.v,fresh.member,saved);
+  assert.equal((await fresh.photos.inspect(fp,fresh.member)).photos.length,0);
+  await assert.rejects(fresh.photos.upload(fp,fresh.member,fm,j,j),/제외한 사진/);
+});
+
+test("같은 사진 재시도는 이미 보낸 바이트를 재사용하고 손상된 보관·보고서 파일은 열람하지 않는다",async()=>{
+  const s=setup(),p={kind:"visit" as const,id:s.v},m=s.meta(),j=jpeg();
+  await s.srv.start(s.v,s.member);
+  s.lose();
+  await assert.rejects(s.photos.upload(p,s.member,m,j,j));
+  const {id}=await s.photos.upload(p,s.member,m,j,j);
+  assert.equal(s.puts(),2);
+  const row=s.rows(fieldPhotos)[0];
+  s.blobs.set(row.reportKey,Buffer.alloc(j.length));
+  await assert.rejects(s.photos.stream(p,s.member,id,true,true),/내용이 다릅니다/);
+  s.blobs.set(row.objectKey,Buffer.concat([j,j]));
+  await assert.rejects(s.photos.stream(p,s.member,id,false,true),/크기가 다릅니다/);
+  assert.ok(!s.rows(erpActivity).some(r=>r.note?.includes("현장 사진 열람")));
+});
+
+test("선택한 계정에 사본을 예약할 수 없으면 완료 보고서에 확인 필요 상태를 남긴다",async()=>{
+  const s=setup();
+  await s.srv.start(s.v,s.member);
+  await s.srv.save(s.v,s.member,s.input());
+  const id=await s.srv.freeze(s.v,s.member,{...s.finish(),connectionId:randomUUID()});
+  const info=await s.srv.info(s.v,s.member);
+  assert.ok(info.history[0].hash);
+  assert.deepEqual(info.drive,[{reportId:id,state:"review",errorClass:"destination"}]);
+});
+
+test("같은 키 동시 업로드는 한 사진을 반환하고 저장된 바이트를 보존한다",async()=>{
+  const s=setup(),p={kind:"visit" as const,id:s.v},m=s.meta(),j=jpeg();
+  await s.srv.start(s.v,s.member);
+  const [a,b]=await Promise.all([s.photos.upload(p,s.member,m,j,j),s.photos.upload(p,s.member,m,j,j)]);
+  assert.equal(a.id,b.id);
+  assert.equal(s.rows(fieldPhotos).length,1);
+  assert.equal(s.rows(fieldPhotos)[0].state,"ready");
+  assert.equal(s.blobs.size,2);
 });

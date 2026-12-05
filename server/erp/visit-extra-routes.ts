@@ -15,11 +15,13 @@ export function extraRoutes(store: ErpStore) {
       if (!req.path.endsWith(".csv")) return res.json(result);
       await s.logExport(staff, result.rows.length, visit);
       return csv(res, "visit-extras", [
-        ["번호", "방문", "품목", "수량", "단가", "세율", "세액", "합계", "목표월", "상태", "청구", "줄"],
+        ["번호", "방문", "실제 방문일", "현장명", "품목", "수량", "단가", "세율", "세액", "합계", "목표월", "상태", "청구 번호", "줄"],
         ...result.rows.map(
           (a) => [
             a.id,
             visit,
+            result.actualOn,
+            result.siteName,
             a.item,
             a.quantity,
             a.unitSupply,
@@ -32,7 +34,7 @@ export function extraRoutes(store: ErpStore) {
               : a.billId
               ? "배부"
               : a.holdReason ?? (a.confirmedAt ? "담당 확인" : "작성 중"),
-            a.billId,
+            result.linked.find((b) => b.id === a.billId)?.no ?? null,
             a.lineNo,
           ],
         ),
@@ -60,7 +62,8 @@ export function extraRoutes(store: ErpStore) {
   r.get(
     ["/visit-extra-review", "/visit-extra-review/export.csv"],
     handle(async (req, res) => {
-      const staff = res.locals.erpStaff.id, rows = await s.queue(staff);
+      const staff = res.locals.erpStaff.id, all = await s.queue(staff);
+      const rows = req.query.waiting === "1" ? all : all.filter(r => r.group !== "공급월 대기");
       if (!req.path.endsWith(".csv")) return res.json(rows);
       await s.logExport(staff, rows.length);
       return csv(res, "extra-review", [

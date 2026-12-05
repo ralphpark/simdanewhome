@@ -103,7 +103,7 @@ test("DB 원 단위 산식과 API 정수 검증이 1·4·5·10,005원, 면세 NU
 });
 
 function recordingDB(existing: Record<string, unknown>[] = [], history: string[] = [], attemptRows: unknown[][] = [], fixture: {
-  customers?: string[][]; decisions?: string[]; currentNext?: string; storedMax?: string; failAt?: RegExp;
+  allocated?: string[]; customers?: string[][]; decisions?: string[]; currentNext?: string; storedMax?: string; failAt?: RegExp;
 } = {}) {
   const calls: { text: string; params: unknown[] }[] = [];
   const pg = {
@@ -111,6 +111,7 @@ function recordingDB(existing: Record<string, unknown>[] = [], history: string[]
       calls.push({ text: q.text, params });
       if (fixture.failAt?.test(q.text)) throw new Error("모의 트랜잭션 오류");
       if (q.text.includes("FROM public.erp_bill_number_seq")) return { rows: [{ current_next: fixture.currentNext ?? "1", stored_max: fixture.storedMax ?? null }] };
+      if (q.text.includes('from "erp_visit_extras"')) return { rows: (fixture.allocated ?? []).map(id => [id]) };
       if (q.text.includes('from "erp_clients"')) return { rows: fixture.customers ?? [[clientId, clientPage]] };
       if (q.text.includes('from "erp_approvals"')) return { rows: (fixture.decisions ?? []).map(id => [id]) };
       if (q.text.includes('from "erp_bills"')) return { rows: existing.map(row => Object.keys(getTableColumns(erpBills)).map(k => row[k] ?? null)) };
@@ -333,4 +334,15 @@ test("운영 27칸 빈 원본의 미리보기가 성공하고 공식 1원 차이
   assert.match(formulaWarnings(values, {total: 11006, tax: 1000})[0], /차이 1원/);
   assert.deepEqual(formulaWarnings({...values,balance:null,payment:null}, {total:11006,tax:1001}), []);
   assert.throws(() => make({추가칸: rich()}));
+});
+
+test("방문 추가 작업 배부 청구는 가져오기 미리보기와 적용 모두 건너뛴 근거를 표시한다",async()=>{
+  const row=make(), saved={...row,id:other,status:"draft",sourceId:row.sourceId};
+  for(const dryRun of [true,false]){
+    const s=recordingDB([saved],[],[],{allocated:[other]});
+    const result=await importBills(s.db,[{...row,title:"변경 제목"}],dryRun,null);
+    assert.equal(result.steps[0].action,"protected");
+    assert.match(result.steps[0].warnings.join(" "),/방문 추가 작업/);
+    assert.ok(!s.calls.some(c=>c.text.startsWith('update "erp_bills"')));
+  }
 });

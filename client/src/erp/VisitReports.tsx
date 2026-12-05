@@ -15,6 +15,7 @@ type Pending = {
   bytes?: Awaited<ReturnType<typeof preparePhoto>>;
   message?: string;
   exclude: string;
+  retry?: boolean;
 };
 const modes: Record<string, string> = {
   pending: "수동 전달 대기",
@@ -366,7 +367,8 @@ function Editor(
       {data.photoEnabled
         ? (
           <Cameras
-            disabled={busy || queue.length + data.photos.length >= 8}
+            disabled={busy || new Set([...queue.filter(p => !p.message).map(p => p.meta.key),
+              ...data.photos.filter(p => !p.releasedAt && !d.excluded.some(e => e.key === p.key)).map(p => p.key)]).size >= 8}
             pick={(file) =>
               setQueue(
                 (q) => [...q, {
@@ -390,7 +392,7 @@ function Editor(
           <label>
             대상<select
               value={p.meta.itemId ?? ""}
-              disabled={!!p.bytes}
+              disabled={!!p.bytes || p.retry}
               onChange={(e) => patch(p.meta.key, { meta: { ...p.meta, itemId: e.target.value || null } })}
             >
               <option value="">현장 전체</option>
@@ -399,7 +401,7 @@ function Editor(
           </label>
           <label>
             촬영 구분<select
-              disabled={!!p.bytes}
+              disabled={!!p.bytes || p.retry}
               value={p.meta.stage}
               onChange={(e) =>
                 patch(p.meta.key, { meta: { ...p.meta, stage: e.target.value as PhotoMeta["stage"] } })}
@@ -410,7 +412,7 @@ function Editor(
           </label>
           <label>
             사진 설명<input
-              disabled={!!p.bytes}
+              disabled={!!p.bytes || p.retry}
               maxLength={150}
               value={p.meta.caption}
               onChange={(e) => patch(p.meta.key, { meta: { ...p.meta, caption: e.target.value } })}
@@ -419,7 +421,7 @@ function Editor(
           <label>
             <input
               type="checkbox"
-              disabled={!!p.bytes}
+              disabled={!!p.bytes || p.retry}
               checked={p.meta.include}
               onChange={(e) => patch(p.meta.key, { meta: { ...p.meta, include: e.target.checked } })}
             />고객 보고서에 포함
@@ -468,8 +470,14 @@ function Editor(
         p.state === "reserved" && !d.excluded.some((x) => x.key === p.key) &&
         !queue.some((x) => x.meta.key === p.key)
       ).map((p) => (
-        <label key={p.key}>
-          미전송 예약 · 제외 사유<input
+        <fieldset key={p.key} disabled={busy}>
+          <legend>미전송 예약</legend>
+          <label>같은 사진을 다시 선택<input type="file" accept="image/*" onChange={e => {
+            const file = e.target.files?.[0];
+            if (file) setQueue(q => [...q, { file, retry: true, exclude: "",
+              meta: { key: p.key, itemId: p.itemId, stage: p.stage, caption: p.caption, include: p.include } }]);
+          }} /></label>
+          <label>제외 사유<input
             onBlur={(e) => {
               if (e.target.value.trim()) {
                 edit({
@@ -479,7 +487,8 @@ function Editor(
             }}
           />
           <small>고객 보고서에 표시됩니다.</small>
-        </label>
+          </label>
+        </fieldset>
       ))}
       <button disabled={busy || !!conflict} onClick={() => void run(false)}>점검 임시 저장</button>
       <label>
@@ -688,7 +697,7 @@ export function AssetPhoto({ id }: { id: string }) {
   if (visitsPreparing(q.error)) return null;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   if (!q.data) return <Busy />;
-  const p = q.data.photos?.[0];
+  const p = q.data.photos.find(p => p.state === "ready") ?? q.data.photos[0];
   async function upload(f: File, key: string) {
     setBusy(true);
     try {

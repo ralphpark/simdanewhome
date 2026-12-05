@@ -48,7 +48,7 @@ async function photoScope(tx: Tx, parent: Parent, staffId: string, write: boolea
       (!draft || draft.frozen || draft.purgedAt || !["scheduled", "postponed", "done"].includes(v.state) ||
         v.state === "done" && me.role !== "owner")
     ) throw conflict("편집 가능한 점검을 먼저 열어 주세요.");
-    return { site: v.siteId, items: draft?.items ?? [] };
+    return { site: v.siteId, items: draft?.items ?? [], excluded: draft?.excluded ?? [] };
   }
   const [a] = await tx.select().from(assets).where(eq(assets.id, parent.id));
   if (!a) throw missing();
@@ -59,7 +59,7 @@ async function photoScope(tx: Tx, parent: Parent, staffId: string, write: boolea
   await lockAssetScope(tx, viewer, a.siteId, !write);
   const [live] = await tx.select().from(assets).where(eq(assets.id, a.id)).for(write ? "update" : "share");
   if (!live || live.archivedAt || live.state === "retired") throw missing();
-  return { site: a.siteId, items: [] };
+  return { site: a.siteId, items: [], excluded: [] };
 }
 export const activePhoto = () =>
   or(
@@ -67,6 +67,9 @@ export const activePhoto = () =>
     and(eq(photos.state, "reserved"), gt(photos.createdAt, new Date(Date.now() - 86400000).toISOString())),
   );
 const onParent = (p: Parent) => p.kind === "visit" ? eq(photos.visitId, p.id) : eq(photos.assetId, p.id);
+const occupiedPhotos = (tx: Tx, p: Parent) => tx.select({ id: photos.id }).from(photos).where(
+  and(onParent(p), isNull(photos.archivedAt), isNull(photos.releasedAt), activePhoto()),
+);
 const fields = {
   id: photos.id,
   key: photos.key,
@@ -75,6 +78,7 @@ const fields = {
   caption: photos.caption,
   include: photos.include,
   state: photos.state,
+  releasedAt: photos.releasedAt,
 };
 const provider = {
   put: async (key: string, b: Buffer, token: string) => {
@@ -82,17 +86,35 @@ const provider = {
       access: "private",
       token,
       addRandomSuffix: false,
-      allowOverwrite: true,
+      allowOverwrite: false,
       contentType: "image/jpeg",
     });
   },
   get: async (key: string, token: string) => {
     const r = await get(key, { access: "private", token, useCache: false });
-    if (!r?.stream) throw missing();
-    return r.stream;
+    return r?.stream ?? null;
   },
   del: (keys: string[], token: string) => del(keys, { token }),
 };
+async function checkedBytes(stream: ReadableStream<Uint8Array>, bytes: number, hash: string) {
+  const reader = stream.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > bytes || size > photoLimit) {
+        await reader.cancel();
+        throw conflict("저장된 사진 크기가 다릅니다.");
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const data = Buffer.concat(chunks);
+  if (size !== bytes || sha256(data) !== hash) throw conflict("저장된 사진 내용이 다릅니다.");
+  return data;
+}
 export class FieldPhotos {
   constructor(
     private db: BillingDb,
@@ -125,23 +147,27 @@ export class FieldPhotos {
     const hash = sha256(archive),
       reportHash = sha256(report),
       inputHash = sha256(JSON.stringify([p, staff, meta, hash, reportHash]));
-    const row = await this.db.transaction(async (tx) => {
+    const { row, retry } = await this.db.transaction(async (tx) => {
       const scope = await photoScope(tx, p, staff, true);
       if (meta.itemId && !scope.items.some((i) => i.id === meta.itemId)) {
         throw conflict("이 방문의 점검 대상을 선택해 주세요.");
       }
-      const [old] = await tx.select().from(photos).where(eq(photos.key, meta.key));
-      if (old) {
-        if (
-          old.inputHash !== inputHash || old.archivedAt ||
-          old.state === "reserved" && Date.now() - Date.parse(old.createdAt) >= 86400000 ||
-          !["ready", "reserved"].includes(old.state)
-        ) throw conflict("사진 등록 내용이 변경되었습니다.");
-        return old;
+      if (scope.excluded.some((e) => e.key === meta.key)) throw conflict("제외한 사진입니다.");
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"field-photo/" + meta.key}))`);
+      const prior = await tx.select().from(photos).where(eq(photos.key, meta.key)).for("update");
+      if (prior.some(r => r.inputHash !== inputHash)) throw conflict("사진 등록 내용이 변경되었습니다.");
+      const old = prior.find(r => r.state === "reserved" || r.state === "ready");
+      if (old?.archivedAt) throw conflict("보관 종료한 사진입니다.");
+      if (old?.state === "ready") return { row: old, retry: true };
+      const expired = old && Date.now() - Date.parse(old.createdAt) >= 86400000;
+      if (old && !expired && !old.releasedAt) return { row: old, retry: true };
+      const slots = await occupiedPhotos(tx, p);
+      if (slots.length >= photoCaps[p.kind]) throw conflict("사진 등록 한도에 도달했습니다.");
+      if (old && !expired) {
+        await tx.update(photos).set({ releasedAt: null }).where(eq(photos.id, old.id));
+        return { row: old, retry: true };
       }
-      if ((await this.list(tx, p)).length >= photoCaps[p.kind]) {
-        throw conflict("사진 등록 한도에 도달했습니다.");
-      }
+      if (old) await tx.update(photos).set({ state: "purging" }).where(eq(photos.id, old.id));
       const id = randomUUID(), prefix = "erp-field/" + id;
       const [r] = await tx.insert(photos).values({
         id,
@@ -162,15 +188,38 @@ export class FieldPhotos {
         createdBy: staff,
         createdAt: new Date().toISOString(),
       }).returning();
-      return r;
+      return { row: r, retry: false };
     });
     if (row.state !== "ready") {
-      await this.storage.put(row.objectKey, archive, token);
-      await this.storage.put(row.reportKey, report, token);
+      try {
+        for (const [key, data, digest] of [[row.objectKey, archive, hash], [row.reportKey, report, reportHash]] as const) {
+          const existing = retry && await this.storage.get(key, token);
+          if (existing) await checkedBytes(existing, data.length, digest);
+          else {
+            try {
+              await this.storage.put(key, data, token);
+            } catch (err) {
+              // 동시에 같은 키가 생성됐거나 응답만 유실된 경우에만 성공으로 복구한다.
+              const stored = await this.storage.get(key, token);
+              if (!stored) throw err;
+              await checkedBytes(stored, data.length, digest);
+            }
+          }
+        }
+      } catch (err) {
+        await this.db.update(photos).set({ releasedAt: new Date().toISOString() })
+          .where(and(eq(photos.id, row.id), eq(photos.state, "reserved")));
+        throw err;
+      }
       try {
         await this.db.transaction(async (tx) => {
           await photoScope(tx, p, staff, true);
-          const [ready] = await tx.update(photos).set({ state: "ready" }).where(
+          const [current] = await tx.select().from(photos).where(eq(photos.id, row.id)).for("update");
+          if (current?.state === "reserved" && current.releasedAt) {
+            const slots = await occupiedPhotos(tx, p);
+            if (slots.length >= photoCaps[p.kind]) throw conflict("사진 등록 한도에 도달했습니다.");
+          }
+          const [ready] = await tx.update(photos).set({ state: "ready", releasedAt: null }).where(
             and(
               eq(photos.id, row.id),
               isNull(photos.archivedAt),
@@ -231,13 +280,10 @@ export class FieldPhotos {
       });
     const r = await authorize(),
       stream = await this.storage.get(small ? r.reportKey : r.objectKey, this.token());
-    try {
-      await authorize(read);
-      return stream;
-    } catch (e) {
-      await stream.cancel();
-      throw e;
-    }
+    if (!stream) throw missing();
+    const bytes = await checkedBytes(stream, small ? r.reportBytes : r.bytes, small ? r.reportHash : r.hash);
+    await authorize(read);
+    return new Response(new Uint8Array(bytes)).body!;
   }
   async reportBytes(visitId: string, staff: string, id: string, hash: string) {
     const stream = await this.stream({ kind: "visit", id: visitId }, staff, id, true);

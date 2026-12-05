@@ -132,3 +132,6 @@
 .visit-extras :is(button,a), .visit-page.field-report a { display:inline-flex; align-items:center; min-height:44px; }
 
 .field-report a { display:inline-flex; align-items:center; min-height:44px; }
+
+.visit-extras :is(input, select, textarea), .visit-extras label:has(input[type="checkbox"]), .visit-page.field-report label:has(input[type="checkbox"]) { min-height:44px; }
+.visit-extras label:has(input[type="checkbox"]), .visit-page.field-report label:has(input[type="checkbox"]) { display:flex; align-items:center; gap:.5rem; }

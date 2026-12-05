@@ -349,7 +349,7 @@ async function draft(
     and(eq(links.contractId, ctx.contract.id), monthly ? eq(links.supplyMonth, month) : undefined),
   );
   if (existing.length) {
-    await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, existing[0]);
+    await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, existing[0], !staffId);
     return { billId: existing[0].billId, created: false };
   }
   if ((monthly && (!period || month !== cmd.supplyDate)) || cmd.supplyDate > today) {
@@ -471,7 +471,7 @@ async function draft(
     staffId,
     reason: cmd.reason,
   }).returning();
-  await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, source);
+  await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, source, !staffId);
   const [bill] = await tx.select({ no: bills.billNo }).from(bills).where(eq(bills.id, billId));
   await record(
     tx,
@@ -617,7 +617,7 @@ export class SubscriptionService {
             const p = await activate(unit, ctx, today, null);
             if (!p) return 0;
             const end = await periods(unit, ctx, p, today);
-            await contractExtras(unit, this.billing, ctx.contract, ctx.managerId, today);
+            await contractExtras(unit, this.billing, ctx.contract, ctx.managerId, today, undefined, true);
             const processed = await unit.select({ month: links.supplyMonth }).from(links).where(
               eq(links.contractId, id),
             );

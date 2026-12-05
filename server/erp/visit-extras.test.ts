@@ -8,6 +8,7 @@ import { VisitExtras } from "./visit-extras";
 import { extraAmounts, type ExtraFields, type Settlement, targetMonth } from "../../shared/erp-visit-extras";
 import {
   contractBills,
+  erpActivity,
   erpApprovals,
   erpBillBankMatches,
   erpBillIssueAttempts,
@@ -334,7 +335,8 @@ test("명시적 대조는 다른 계약·청구 판·입금 배분을 막고 기
   s.rows(erpBills)[0].status = "issued";
   await assert.rejects(s.s.settle(s.id, s.owner, { ...cmd, mode: "match", lineNo: 1 }), { status: 409 });
   const match = await s.settle([id], "match", s.actualOn, { billId: s.bill, billVersion: 1, lineNo: 1 });
-  await s.s.settle(s.id, s.owner, match);
+  await assert.rejects(s.s.settle(s.id, s.owner, match), /연결 사유/);
+  await s.s.settle(s.id, s.owner, { ...match, verifiedMismatch: true });
   assert.equal(s.rows(erpBills)[0].status, "issued");
   assert.equal(s.rows(erpBills)[0].contentVersion, 1);
   assert.deepEqual(s.rows(visitExtras)[0].billedLine, { name: "정액", supplyAmount: 100 });
@@ -392,11 +394,12 @@ test("1B 편집은 다른 줄만 변경하고 고정 위치와 출처를 보존�
   await assert.rejects(s.billing.patch(s.bill, s.member, { ...common, lineItems: [base[1], base[0]] }), {
     constraint: "erp_extra_bill_fixed",
   });
-  await assert.rejects(s.billing.patch(s.bill, s.member, { ...common, writtenOn: "2027-01-29" }), {
+  await assert.rejects(s.billing.patch(s.bill, s.member, { ...common, writtenOn: "2027-02-01" }), {
     constraint: "erp_extra_bill_fixed",
   });
   await s.billing.patch(s.bill, s.member, {
     ...common,
+    writtenOn: "2027-01-29",
     lineItems: [{ ...base[0], supplyAmount: 250 }, base[1]],
   });
   assert.equal(s.rows(erpBills)[0].contentVersion, 3);
@@ -404,7 +407,7 @@ test("1B 편집은 다른 줄만 변경하고 고정 위치와 출처를 보존�
   const second = await s.add(30);
   await s.confirm();
   assert.match(s.rows(visitExtras)[1].holdReason, /수동 편집/);
-  const cmd = await s.settle([second], "append", "2027-01-31", { billId: s.bill, billVersion: 3 });
+  const cmd = await s.settle([second], "append", "2027-01-29", { billId: s.bill, billVersion: 3 });
   await s.s.settle(s.id, s.owner, cmd);
   assert.equal(s.rows(visitExtras)[1].lineNo, 3);
   const third = await s.add(5);
@@ -432,4 +435,78 @@ test("대표가 다른 실제 공급일의 증빙을 확인한 경우에만 해�
   });
   assert.equal(s.rows(erpBills)[0].writtenOn, s.actualOn);
   assert.equal(s.rows(visitExtras)[0].targetMonth, "2027-01-01");
+});
+
+test("구분자를 둔 청구 표시명을 입력과 확인 때 검사하고 긴 숫자의 원인을 안내한다", async () => {
+  const s = setup();
+  await s.add(1, "TAXABLE", { item: "123456789 화분" });
+  await s.add(1, "TAXABLE", { item: "모델 2024001", quantity: 100 });
+  await assert.rejects(s.add(1, "TAXABLE", { quantity: 1000000000 }), /숫자가 길게/);
+  await assert.rejects(s.add(1, "TAXABLE", { item: "모델 1234567890" }), /숫자가 길게/);
+  const r = s.rows(visitExtras)[1];
+  r.quantity = 1000000000;
+  await assert.rejects(s.confirm(), /숫자가 길게/);
+  assert.ok(s.rows(visitExtras).every(r => !r.confirmedAt));
+  s.rows(visitExtras)[1].quantity = 100;
+  await s.confirm();
+  assert.ok(s.rows(erpBills)[0].lineItems.some((l: {name:string}) => l.name === "12/31 · 모델 2024001 · 100개"));
+});
+
+test("완료 방문 미확인·공급월 대기·예외를 구분하고 비활성 담당은 대표만 사유와 함께 대행한다", async () => {
+  const s = setup("monthly", false);
+  await s.add(5);
+  assert.equal((await s.s.queue(s.owner))[0].group, "담당 확인 대기");
+  await assert.rejects(s.s.change(s.id, s.owner, { action: "confirm", version: 1, reason: "부재" }), {status:403});
+  s.rows(erpStaff).find(r => r.id === s.member)!.active = false;
+  assert.equal((await s.s.info(s.id, s.owner)).proxy, true);
+  await assert.rejects(s.s.change(s.id, s.owner, {action:"confirm",version:1}), /대행하는 사유/);
+  await s.s.change(s.id, s.owner, {action:"confirm",version:1,reason:"퇴직 후 대표 인계"});
+  assert.equal(s.rows(visitExtras)[0].confirmedBy, s.owner);
+  assert.equal(s.rows(visitExtras)[0].proxyReason, "퇴직 후 대표 인계");
+  assert.equal((await s.s.queue(s.owner))[0].group, "예외");
+  s.rows(visitExtras)[0].holdReason = null;
+  assert.equal((await s.s.queue(s.owner))[0].group, "공급월 대기");
+});
+
+test("정정된 원본은 합계와 대표 기준에서 제외하고 철회하면 복구한다", async () => {
+  const s = setup();
+  const id = await s.add(80000);
+  await s.confirm();
+  s.rows(erpBills)[0].status = "cancelled";
+  const key = randomUUID();
+  await s.s.change(s.id,s.owner,{action:"add",key,version:s.version(),fields:s.data(60000),correctsId:id,reason:"취소한 원본 확인"});
+  assert.equal((await s.s.info(s.id,s.owner)).total,66000);
+  await s.confirm();
+  assert.match(s.rows(visitExtras)[1].holdReason,/편집 불가 청구/);
+  assert.equal((await s.s.queue(s.owner))[0].reason.includes("대표 금액"),false);
+  await s.s.change(s.id,s.owner,{action:"withdraw",id:key,version:s.version()});
+  assert.equal((await s.s.info(s.id,s.owner)).total,88000);
+});
+
+test("배부 줄·생성 키·번호·출처 트리거 충돌은 각각의 409로 표시한다", async () => {
+  const { workspaceError } = await import("./workspace-routes");
+  for (const [constraint,code,fragment] of [
+    ["erp_visit_extras_bill_id_bill_line_no_key","23505","다른 작업"],
+    ["erp_visit_extras_creation_key_key","23505","요청 키"],
+    ["erp_visit_extras_pkey","23505","작업 번호"],
+    ["erp_check_extra_source","23514","공급월"],
+  ]) {
+    const res = {status(n:number){assert.equal(n,409);return this},json(r:{message:string}){assert.ok(r.message.includes(fragment))}};
+    workspaceError({cause:{constraint,code}},{} as any,res as any,()=>assert.fail());
+  }
+});
+
+test("한 줄이 1B 변경 뒤 실패해도 그 줄만 되돌려 보류하고 다른 줄을 배부한다",async()=>{
+  const s=setup(), bad=await s.add(115), good=await s.add(209);
+  const patch=s.billing.patchIn.bind(s.billing);
+  s.billing.patchIn=async(...args)=>{
+    const result=await patch(...args);
+    if(args[3].lineItems?.at(-1)?.supplyAmount===115) throw Error("배부 도중 중단");
+    return result;
+  };
+  await s.confirm();
+  assert.ok(s.rows(visitExtras).find(r=>r.id===bad)!.holdReason);
+  assert.equal(s.rows(visitExtras).find(r=>r.id===good)!.billId,s.bill);
+  assert.deepEqual(s.rows(erpBills)[0].lineItems.map((l:{supplyAmount:number})=>l.supplyAmount),[100,209]);
+  assert.equal(s.rows(erpActivity).filter(r=>r.entity==="bill" && r.action==="update").length,1);
 });

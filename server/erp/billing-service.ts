@@ -222,7 +222,8 @@ export class BillingService {
       return this.patchIn(tx, ctx, staffId, input);
     });
   }
-  async patchIn(tx: BillingTx, ctx: Awaited<ReturnType<typeof lockBill>>, staffId: string, input: z.infer<typeof patchBillInput>) {
+  async patchIn(tx: BillingTx, ctx: Awaited<ReturnType<typeof lockBill>>, staffId: string, input: z.infer<typeof patchBillInput>, automatic = false) {
+    await actor(tx, staffId);
     const { expectedVersion, expectedStatus, ...patch } = input, { bill } = ctx, id = bill.id;
     checkVersion(bill, expectedVersion);
     if (!["draft", "requested", "approved"].includes(bill.status) || bill.status !== expectedStatus) throw conflict();
@@ -243,7 +244,7 @@ export class BillingService {
       .where(eq(b.id, id));
     const oldAmounts = amountsFor(bill);
     const newAmounts = amountsFor(updated);
-    await logBill(tx, id, staffId, "청구 내용 변경", "update", "bill", {
+    await logBill(tx, id, automatic ? null : staffId, automatic ? "자동 처리 · 방문 추가 작업 배부" : "청구 내용 변경", "update", "bill", {
       ...(bill.supplyAmount !== updated.supplyAmount && { supplyAmount: [bill.supplyAmount, updated.supplyAmount] }),
       ...(oldAmounts.tax !== newAmounts.tax && { taxAmount: [oldAmounts.tax, newAmounts.tax] }),
       ...(oldAmounts.total !== newAmounts.total && { totalAmount: [oldAmounts.total, newAmounts.total] }),

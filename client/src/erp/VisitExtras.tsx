@@ -1,9 +1,9 @@
 import { type FormEvent, useState } from "react";
 import type { VisitExtras } from "../../../server/erp/visit-extras";
-import { extraAmounts, extraApprovalLimit, type ExtraFields, targetMonth } from "@shared/erp-visit-extras";
-import { monthEnd } from "@shared/erp-billing";
+import { extraAmounts, extraApprovalLimit, extraLine, mismatchedExtraLine, type ExtraFields, targetMonth } from "@shared/erp-visit-extras";
+import { billIndustries, monthEnd } from "@shared/erp-billing";
 import { billStatusLabels } from "@shared/erp-options";
-import { useErpQuery, useRefresh, useWorkspaceRequest, visitsPreparing } from "./api";
+import { ErpError, useErpQuery, useRefresh, useWorkspaceRequest, visitsPreparing } from "./api";
 import { Busy, Failure } from "./components";
 import { ErpLink, useDirty } from "./navigation";
 
@@ -39,7 +39,7 @@ function EditExtra(
       unitSupply: Number(f.unitSupply),
     };
     const result = await run({
-      version: edit.version,
+      version: d.version,
       fields: value,
       ...(r && !edit.correction ? { action: "edit", id: r.id } : {
         action: "add",
@@ -97,7 +97,10 @@ function EditExtra(
             원 청구·취소를 확인한 근거<textarea name="reason" required maxLength={500} />
           </label>
         )}
-        <button>줄 저장</button>{" "}
+        {edit.version !== d.version && <label key={d.version}><input type="checkbox" required />
+          서버의 {d.version}판과 입력 내용을 대조했습니다.
+        </label>}
+        <button disabled={!d.canEdit || (!!r && !edit.correction && !d.rows.some(v => v.id === r.id && !v.archivedAt && !v.billId))}>줄 저장</button>{" "}
         <button
           type="button"
           onClick={() => {
@@ -118,6 +121,7 @@ function Reconcile({ id, d, run, busy }: { id: string; d: Info; run: Action; bus
     [mode, setMode] = useState("append"),
     [picked, setPicked] = useState<string[]>([]),
     [bill, setBill] = useState(""),
+    [lineNo, setLineNo] = useState(""),
     [key, setKey] = useState(() => crypto.randomUUID());
   const q = useErpQuery<Awaited<ReturnType<VisitExtras["preview"]>>>(
     "visits/" + id + "/extras/candidates?date=" + date,
@@ -128,6 +132,9 @@ function Reconcile({ id, d, run, busy }: { id: string; d: Info; run: Action; bus
     target = candidates.find((b) => b.id === bill),
     lines = target?.lines ??
       (target?.itemName && target.supply ? [{ name: target.itemName, supplyAmount: target.supply }] : []);
+  const chosenLine = lines[Number(lineNo) - 1];
+  const mismatch = mode === "match" && selected.length === 1 && chosenLine &&
+    mismatchedExtraLine(chosenLine.name, selected[0].item, extraLine(selected[0], d.actualOn!).name, !!target?.contractId);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = fields(e.currentTarget);
@@ -142,6 +149,8 @@ function Reconcile({ id, d, run, busy }: { id: string; d: Info; run: Action; bus
       supplyDate: date,
       ...(f.verifiedSupplyDate && { verifiedSupplyDate: true }),
       reason: f.reason,
+      ...(mode === "create" && { industry: f.industry }),
+      ...(mismatch && f.verifiedMismatch && { verifiedMismatch: true }),
       candidates: candidates.map(({ id, version, status }) => ({ id, version, status })),
       ...(mode !== "create" && target && { billId: target.id, billVersion: target.version }),
       ...(mode === "match" && { lineNo: Number(f.lineNo) }),
@@ -229,7 +238,7 @@ function Reconcile({ id, d, run, busy }: { id: string; d: Info; run: Action; bus
         )}
         {mode === "match" && (
           <label>
-            원 증빙의 줄<select name="lineNo" required>
+            원 증빙의 줄<select name="lineNo" value={lineNo} onChange={e => setLineNo(e.target.value)} required>
               <option value="">선택</option>
               {lines.map((l, i) => (
                 <option key={i} value={i + 1}>{i + 1}. {l.name} · {won(l.supplyAmount)}</option>
@@ -237,8 +246,15 @@ function Reconcile({ id, d, run, busy }: { id: string; d: Info; run: Action; bus
             </select>
           </label>
         )}
+        {mode === "create" && <label>보충 청구 업종<select name="industry" defaultValue="식물·화분 납품">
+          {billIndustries.map(value => <option key={value}>{value}</option>)}
+        </select></label>}
+        {mismatch && <label key={[bill,lineNo,...picked].join("/")}>
+          <input type="checkbox" name="verifiedMismatch" required />
+          계약 청구의 원 품목이거나 이름이 다릅니다. 이 줄에 연결할 근거를 확인했습니다.
+        </label>}
         <label>
-          대조 근거<textarea name="reason" required maxLength={500} />
+          {mismatch ? "기존 품목과 추가 작업이 다른데 연결하는 대표 사유" : "대조 근거"}<textarea name="reason" required maxLength={500} />
         </label>
         <label
           key={JSON.stringify([
@@ -277,7 +293,9 @@ export function VisitExtrasPanel({ id }: { id: string }) {
       return true;
     } catch (e) {
       fail(e instanceof Error ? e.message : "다시 확인해 주세요.");
-      await q.refetch();
+      if (e instanceof ErpError && e.status === 409) {
+        await refresh();
+      } else await q.refetch();
       return false;
     } finally {
       setBusy(false);
@@ -308,6 +326,7 @@ export function VisitExtrasPanel({ id }: { id: string }) {
             <h3>{r.item} · {status(r, d)}</h3>
             <p>{r.quantity}개 × {won(r.unitSupply)} · {tax(r.taxType)} · {won(extraAmounts(r).total)}</p>
             <p>고객 합의 · {r.basis}</p>
+            {r.proxyReason && <p>대표 담당 확인 대행 사유 · {r.proxyReason}</p>}
             {r.ownerReason && <p>대표 확인 근거 · {r.ownerReason}</p>}
             {r.resolutionReason && <p>배부 대조 근거 · {r.resolutionReason}</p>}
             {r.assetId && <p>관리 대상 · {d.assets.find((a) => a.id === r.assetId)?.name ?? "이전 대상"}</p>}
@@ -362,13 +381,14 @@ export function VisitExtrasPanel({ id }: { id: string }) {
           busy={busy}
         />
       )}
-      {pending.length > 0 && d.canConfirm && !confirmed && (
+      {pending.length > 0 && d.canConfirm && !confirmed && (<>
+        {d.proxy && <label>담당 확인 대행 사유<input value={reason} maxLength={500} onChange={e => setReason(e.target.value)} /></label>}
         <button
-          disabled={busy || !!edit}
-          onClick={() => void run({ action: "confirm", version: d.version })}
+          disabled={busy || !!edit || (d.proxy && !reason.trim())}
+          onClick={() => void run({ action: "confirm", version: d.version, ...(d.proxy && { reason }) })}
         >
-          방문 담당자 전체 판 확인
-        </button>
+          {d.proxy ? "대표가 담당 확인 대행" : "방문 담당자 전체 판 확인"}
+        </button></>
       )}
       {confirmed && needsOwner && d.owner && pending.some((r) => !r.ownerAt) && (
         <div className="visit-form">
@@ -406,22 +426,27 @@ export function VisitExtrasPanel({ id }: { id: string }) {
   );
 }
 export function ExtraReview() {
-  const q = useErpQuery<Awaited<ReturnType<VisitExtras["queue"]>>>("visit-extra-review");
+  const [waiting, setWaiting] = useState(false);
+  const suffix = waiting ? "?waiting=1" : "";
+  const q = useErpQuery<Awaited<ReturnType<VisitExtras["queue"]>>>("visit-extra-review" + suffix);
   if (visitsPreparing(q.error)) return <p>추가 작업 준비 중입니다.</p>;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   if (!q.data) return <Busy />;
   return (
     <section className="visit-page field-report">
       <h1>추가 작업 청구 대조함</h1>
-      <a href="/api/erp/visit-extra-review/export.csv" download>목록 CSV</a>
+      <label><input type="checkbox" checked={waiting} onChange={e => setWaiting(e.target.checked)} />공급월 대기 포함</label>
+      <a href={"/api/erp/visit-extra-review/export.csv" + suffix} download>목록 CSV</a>
       {!q.data.length && <p>대조할 미배부 작업이 없습니다.</p>}
-      {q.data.map((r) => (
+      {["담당 확인 대기", "예외", "공급월 대기"].map(group => q.data.some(r => r.group === group) && <section key={group}>
+        <h2>{group}</h2>
+        {q.data.filter(r => r.group === group).map((r) => (
         <article key={r.id}>
           <ErpLink href={"/erp/visits/" + r.visitId}>{r.site} · {r.item}</ErpLink>
           <p>{r.actualOn} 방문 · {r.month?.slice(0, 7)} 공급월 · {tax(r.taxType)} · {won(r.total)}</p>
           <p>{r.reason}</p>
         </article>
-      ))}
+      ))}</section>)}
     </section>
   );
 }
@@ -429,9 +454,10 @@ export function ExtraSources({ id }: { id: string }) {
   const q = useErpQuery<Awaited<ReturnType<VisitExtras["sources"]>>>("bills/" + id + "/visit-sources");
   if (visitsPreparing(q.error)) return null;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
+  if (!q.data) return <Busy />;
   return (
     <>
-      {q.data?.map((r) => (
+      {q.data.map((r) => (
         <p key={r.id}>
           <ErpLink href={"/erp/visits/" + r.visitId}>
             추가 작업 출처 · {r.actualOn} 방문 · {r.lineNo}번째 줄

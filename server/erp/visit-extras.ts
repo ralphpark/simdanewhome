@@ -18,12 +18,15 @@ import {
   extraAmounts,
   extraApprovalLimit,
   extraLine,
+  extraLabelIssue,
+  mismatchedExtraLine,
   settleExtra,
   type Settlement,
   targetMonth,
 } from "../../shared/erp-visit-extras";
 import { type BillLine, lineAmounts, singleLine } from "../../shared/erp-billing";
 import { lastSupplyDay, monthOf } from "../../shared/erp-subscriptions";
+import { ErpStoreError } from "./error";
 import { actor, type BillingDb, type BillingTx as Tx, lockBill, validParties } from "./billing-records";
 import { BillingService } from "./billing-service";
 import { conflict, createBillInput, denied, missing, seoulDay } from "./billing-domain";
@@ -41,6 +44,11 @@ const stamp = () => new Date().toISOString();
 const billLines = (b: Bill) => b.lineItems ?? singleLine(b.itemName, b.supplyAmount) ?? [];
 const editable = (rows: Row[]) => rows.filter((r) => !r.billId && !r.archivedAt);
 const versionOf = (rows: Row[]) => rows.reduce((n, r) => Math.max(n, r.batchVersion), 0);
+function effectiveRows(rows: Row[]) {
+  const active = rows.filter((r) => !r.archivedAt);
+  const corrected = new Set(active.map((r) => r.correctsId));
+  return active.filter((r) => !corrected.has(r.id));
+}
 function totalOf(rows: Pick<Row, "quantity" | "unitSupply" | "taxType">[]) {
   try {
     const total = rows.reduce((n, r) => n + extraAmounts(r).total, 0);
@@ -53,7 +61,7 @@ function totalOf(rows: Pick<Row, "quantity" | "unitSupply" | "taxType">[]) {
 async function history(
   tx: Tx,
   visitId: string,
-  staffId: string,
+  staffId: string | null,
   action: "create" | "update" | "read",
   note: string,
 ) {
@@ -138,7 +146,15 @@ async function assignLine(
 function appendIssue(lines: BillLine[], row: Row, b: Bill, actual: string) {
   if (row.taxType !== b.taxType) return "문서 세율 불일치";
   if (lines.length >= 16) return "품목 16줄 한도";
-  if (lineAmounts([...lines, extraLine(row, actual)], b.taxType).total === null) return "청구 합계 한도";
+  const line = extraLine(row, actual);
+  const issue = extraLabelIssue(line);
+  if (issue) return issue;
+  // 구분자 도입 전에 확인한 표기가 거절되던 줄은 담당자가 새 표기를 확인한다.
+  const oldName = actual.slice(5).replace("-", "/") + " " + row.item + " " + row.quantity + "개";
+  if (row.confirmedLabel ? row.confirmedLabel !== line.name : extraLabelIssue({ ...line, name: oldName })) {
+    return "청구 품목 표시가 바뀌었습니다. 줄을 수정하고 다시 확인해 주세요.";
+  }
+  if (lineAmounts([...lines, line], b.taxType).total === null) return "청구 합계 한도";
   return null;
 }
 async function append(
@@ -149,6 +165,7 @@ async function append(
   rows: Row[],
   staff: string,
   cmd?: Settlement,
+  automatic = false,
 ) {
   const b = ctx.bill, lines = [...billLines(b)], plan: { r: Row; n: number; line: BillLine }[] = [];
   for (const r of rows) {
@@ -167,7 +184,7 @@ async function append(
     expectedVersion: b.contentVersion,
     expectedStatus: "draft",
     lineItems: lines,
-  });
+  }, automatic);
   for (const p of plan) {
     await assignLine(
       tx,
@@ -182,14 +199,14 @@ async function append(
   await history(
     tx,
     v.id,
-    staff,
+    automatic ? null : staff,
     "update",
-    (cmd ? "대표 대조" : "계약 자동 배부") + " · 청구 " + b.billNo + " · " + plan.length + "줄",
+    (automatic ? "자동 처리 · " : "") + (cmd ? "대표 대조" : "계약 자동 배부") + " · 청구 " + b.billNo + " · " + plan.length + "줄",
   );
 }
 function fullyConfirmed(rows: Row[], total: number, v: Visit) {
   return rows.every((r) =>
-    r.confirmedBy === v.assignedTo && !!r.confirmedAt && (total < extraApprovalLimit || !!r.ownerAt)
+    (r.confirmedBy === v.assignedTo || !!r.proxyReason) && !!r.confirmedAt && (total < extraApprovalLimit || !!r.ownerAt)
   );
 }
 async function autoVisit(
@@ -201,11 +218,12 @@ async function autoVisit(
   staff: string,
   today: string,
   ctx?: Locked,
+  automatic = false,
 ) {
   if (!v.actualOn || v.state !== "done") return;
   const bill = ctx ?? (src ? await lockBill(tx, src.billId) : undefined);
   const all = await rowsFor(tx, v.id).for("update"), pending = editable(all);
-  if (!pending.length || !fullyConfirmed(pending, totalOf(all.filter((r) => !r.archivedAt)), v)) return;
+  if (!pending.length || !fullyConfirmed(pending, totalOf(effectiveRows(all)), v)) return;
   const month = targetMonth(v.actualOn), b = bill?.bill;
   let reason: string | null = null;
   if (!c) reason = "무계약 · 실제 공급일과 거래처 확인";
@@ -246,9 +264,28 @@ async function autoVisit(
   }
   const regular = pending.filter((r) => !r.correctsId);
   await mark(tx, pending.filter((r) => !!r.correctsId), "취소 청구 정정 · 대표 대조");
-  await append(tx, billing, bill, v, regular, staff);
+  for (const r of regular) {
+    try {
+      await tx.transaction(async unit => {
+        const locked = await lockBill(unit, bill.bill.id);
+        await append(unit, billing, locked, v, [r], staff, undefined, automatic);
+      });
+    } catch (err) {
+      await mark(tx, [r], allocationFailure(err));
+    }
+  }
 }
-// 계약 잠금은 구독 초안과 동일하다. 미적용 DB에서는 새 표 조회만 세이브포인트로 되돌린다.
+// 월 청구는 독립적으로 커밋한다. 실패한 방문의 청구 변경과 출처 배부만 함께 되돌린다.
+function allocationFailure(err: unknown) {
+  return err instanceof ErpStoreError && err.status < 500 ? err.message : "추가 작업 배부 오류 · 품목·공급 정보 대조 필요";
+}
+async function tryAllocation(tx: Tx, visitId: string, run: (unit: Tx) => Promise<void>) {
+  try {
+    await tx.transaction(run);
+  } catch (err) {
+    await mark(tx, editable(await rowsFor(tx, visitId)).filter((r) => r.confirmedAt), allocationFailure(err));
+  }
+}
 export async function contractExtras(
   tx: Tx,
   billing: BillingService,
@@ -256,11 +293,11 @@ export async function contractExtras(
   staff: string,
   today: string,
   only?: Source,
+  automatic = false,
 ) {
-  let pending: { v: Visit }[];
   try {
-    pending = await tx.transaction((n) =>
-      n.select({ v: visits }).from(x).innerJoin(visits, eq(visits.id, x.visitId))
+    await tx.transaction(async (n) => {
+      const pending = await n.select({ v: visits }).from(x).innerJoin(visits, eq(visits.id, x.visitId))
         .where(
           and(
             eq(visits.contractId, c.id),
@@ -269,18 +306,25 @@ export async function contractExtras(
             isNotNull(x.confirmedAt),
             only && c.serviceKind === "monthly" ? eq(x.targetMonth, only.supplyMonth) : undefined,
           ),
-        ).orderBy(asc(x.visitId))
-    );
+        ).orderBy(asc(x.visitId));
+      const seen = new Set<string>();
+      for (const { v } of pending) {
+        if (seen.has(v.id) || !v.actualOn) continue;
+        seen.add(v.id);
+        await tryAllocation(n, v.id, async (unit) => {
+          const source = only ?? await billSource(unit, c, v.actualOn!);
+          await autoVisit(unit, billing, v, c, source, staff, today, undefined, automatic);
+        });
+      }
+    });
   } catch (err) {
-    if (fieldSchemaPending(err)) return;
-    throw err;
+    if (!fieldSchemaPending(err)) console.error("[erp] 추가 작업 배부 단계 보류", c.id);
   }
-  const seen = new Set<string>();
-  for (const { v } of pending) {
-    if (seen.has(v.id) || !v.actualOn) continue;
-    seen.add(v.id);
-    await autoVisit(tx, billing, v, c, only ?? await billSource(tx, c, v.actualOn), staff, today);
-  }
+}
+async function inactiveAssignee(tx: Tx, id: string) {
+  const [s] = await tx.select({ active: erpStaff.active, archived: erpStaff.archivedAt })
+    .from(erpStaff).where(eq(erpStaff.id, id)).for("share");
+  return !!s && (!s.active || !!s.archived);
 }
 export class VisitExtras {
   constructor(
@@ -308,17 +352,21 @@ export class VisitExtras {
       const [client] = await tx.select({ name: erpClients.name }).from(erpClients).where(
         eq(erpClients.id, v.clientId),
       );
+      const [site] = await tx.select({ name: erpSites.name }).from(erpSites).where(eq(erpSites.id, v.siteId));
+      const proxy = me.role === "owner" && me.id !== v.assignedTo && await inactiveAssignee(tx, v.assignedTo);
       return {
+        siteName: site.name,
+        proxy,
         clientName: client.name,
         rows,
         linked,
         assets,
         version: versionOf(rows),
-        total: totalOf(rows.filter((r) => !r.archivedAt)),
+        total: totalOf(effectiveRows(rows)),
         actualOn: v.actualOn,
         monthly: contract?.serviceKind === "monthly",
         clientId: v.clientId,
-        canConfirm: v.state === "done" && me.id === v.assignedTo,
+        canConfirm: v.state === "done" && (me.id === v.assignedTo || proxy),
         owner: me.role === "owner",
         canEdit: ["scheduled", "postponed", "done"].includes(v.state),
       };
@@ -353,24 +401,29 @@ export class VisitExtras {
       }
       if (cmd.action === "confirm" || cmd.action === "owner") {
         if (!v.actualOn || v.state !== "done") throw conflict("방문을 완료한 뒤 확인해 주세요.");
-        if (
-          cmd.action === "confirm" && v.assignedTo !== staff || cmd.action === "owner" && me.role !== "owner"
-        ) throw denied();
+        const proxy = cmd.action === "confirm" && v.assignedTo !== staff;
+        if (proxy && (me.role !== "owner" || !await inactiveAssignee(tx, v.assignedTo)) ||
+            cmd.action === "owner" && me.role !== "owner") throw denied();
+        if (proxy && !cmd.reason) throw conflict("담당 확인을 대행하는 사유를 적어 주세요.");
         if (!pending.length) {
           if (active.some((r) => r.billId)) return;
           throw conflict("확인할 추가 작업이 없습니다.");
         }
-        const ids = pending.map((r) => r.id), total = totalOf(active);
-        if (cmd.action === "confirm" && !pending.every((r) => r.confirmedBy === staff)) {
-          await tx.update(x).set({
-            confirmedBy: staff,
-            confirmedAt: stamp(),
-            targetMonth: targetMonth(v.actualOn),
-          }).where(inArray(x.id, ids));
+        const ids = pending.map((r) => r.id), total = totalOf(effectiveRows(active));
+        if (cmd.action === "confirm" && !pending.every((r) => r.confirmedBy === staff && r.confirmedLabel)) {
+          for (const r of pending) {
+            const line = extraLine(r, v.actualOn);
+            const issue = extraLabelIssue(line);
+            if (issue) throw new ErpStoreError(400, issue);
+            await tx.update(x).set({
+              confirmedBy: staff, confirmedAt: stamp(), confirmedLabel: line.name,
+              proxyReason: proxy ? cmd.reason : null, targetMonth: targetMonth(v.actualOn),
+            }).where(eq(x.id, r.id));
+          }
           await history(tx, id, staff, "update", "담당 확인 · " + version + "판");
         }
         if (cmd.action === "owner") {
-          if (total < extraApprovalLimit || !pending.every((r) => r.confirmedBy === v.assignedTo)) {
+          if (total < extraApprovalLimit || !fullyConfirmed(pending, 0, v)) {
             throw conflict("방문 담당자의 전체 판 확인이 필요합니다.");
           }
           if (!pending.every((r) => r.ownerBy === staff)) {
@@ -380,13 +433,15 @@ export class VisitExtras {
             await history(tx, id, staff, "update", "대표 금액 확인 · " + version + "판");
           }
         }
-        await autoVisit(tx, this.billing, v, contract, src, staff, seoulDay(this.clock()), target);
+        await tryAllocation(tx, id, (unit) => autoVisit(unit, this.billing, v, contract, src, staff, seoulDay(this.clock()), target));
         return;
       }
       const row = cmd.action !== "add" ? pending.find((r) => r.id === cmd.id) : undefined;
       if (cmd.action !== "add" && !row) throw conflict("배부되거나 철회한 줄은 변경할 수 없습니다.");
       if (cmd.action !== "withdraw") {
-        totalOf([...active.filter((r) => r.id !== row?.id), cmd.fields]);
+        totalOf([...effectiveRows(active).filter((r) => r.id !== row?.id && r.id !== correcting), cmd.fields]);
+        const issue = extraLabelIssue(extraLine(cmd.fields, v.actualOn ?? v.dueOn ?? seoulDay(this.clock())));
+        if (issue) throw new ErpStoreError(400, issue);
         if (cmd.fields.assetId) {
           const [asset] = await tx.select().from(erpSiteAssets).where(
             and(eq(erpSiteAssets.id, cmd.fields.assetId), eq(erpSiteAssets.siteId, v.siteId)),
@@ -409,6 +464,8 @@ export class VisitExtras {
       const reset = {
         batchVersion: version + 1,
         confirmedBy: null,
+        confirmedLabel: null,
+        proxyReason: null,
         confirmedAt: null,
         ownerBy: null,
         ownerAt: null,
@@ -454,14 +511,14 @@ export class VisitExtras {
         eq(erpSites.id, visits.siteId),
       )
         .where(
-          and(isNotNull(x.confirmedAt), isNull(x.archivedAt), isNull(x.billId), isNull(visits.archivedAt)),
+          and(eq(visits.state, "done"), isNull(x.archivedAt), isNull(x.billId), isNull(visits.archivedAt)),
         ).orderBy(asc(x.targetMonth), asc(x.visitId), asc(x.id));
       const ids = Array.from(new Set(rows.map((r) => r.visitId)));
       const active = ids.length
         ? await tx.select().from(x).where(and(inArray(x.visitId, ids), isNull(x.archivedAt)))
         : [];
       const totals = new Map<string, number>();
-      for (const r of active) totals.set(r.visitId, (totals.get(r.visitId) ?? 0) + extraAmounts(r).total);
+      for (const r of effectiveRows(active)) totals.set(r.visitId, (totals.get(r.visitId) ?? 0) + extraAmounts(r).total);
       return rows.map(({ row: r, ...v }) => ({
         ...v,
         id: r.id,
@@ -469,7 +526,8 @@ export class VisitExtras {
         taxType: r.taxType,
         total: extraAmounts(r).total,
         month: r.targetMonth,
-        reason: r.holdReason ??
+        group: !r.confirmedAt ? "담당 확인 대기" : (r.holdReason || ((totals.get(r.visitId) ?? 0) >= extraApprovalLimit && !r.ownerAt)) ? "예외" : "공급월 대기",
+        reason: !r.confirmedAt ? "담당 확인 대기" : r.holdReason ??
           ((totals.get(r.visitId) ?? 0) >= extraApprovalLimit && !r.ownerAt
             ? "대표 금액 확인 필요"
             : "공급월 대기"),
@@ -515,7 +573,7 @@ export class VisitExtras {
         cmd.version !== versionOf(all)
       ) throw conflict("선택한 줄의 배부·세율·판을 다시 확인해 주세요.");
       const batch = editable(all);
-      if (!fullyConfirmed(batch, totalOf(all.filter((r) => !r.archivedAt)), v)) {
+      if (!fullyConfirmed(batch, totalOf(effectiveRows(all)), v)) {
         throw conflict("담당·대표의 전체 판 확인이 필요합니다.");
       }
       const month = monthOf(cmd.supplyDate),
@@ -547,6 +605,7 @@ export class VisitExtras {
             taxType: cmd.taxType,
             supplyMonth: month,
             writtenOn: cmd.supplyDate,
+            industry: cmd.industry ?? "식물·화분 납품",
             lineItems: lines,
           }),
         );
@@ -590,6 +649,9 @@ export class VisitExtras {
           and(eq(x.billId, b.id), eq(x.lineNo, cmd.lineNo)),
         );
         if (used) throw conflict("이미 배부된 청구 줄입니다.");
+        if (mismatchedExtraLine(line.name, rows[0].item, lines[0].name, !!choice.contractId) && !cmd.verifiedMismatch) {
+          throw conflict("계약 청구의 원 품목이거나 이름이 다릅니다. 대표가 차이와 연결 사유를 확인해 주세요.");
+        }
         await assignLine(tx, rows[0], b.id, b.contentVersion, cmd.lineNo, line, { input: cmd, staff });
         await history(
           tx,

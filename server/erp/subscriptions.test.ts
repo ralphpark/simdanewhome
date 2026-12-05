@@ -1357,3 +1357,32 @@ test("방문 추가분은 다음 달 정액 일할 계산 후 전액으로 한 �
     0,
   );
 });
+
+test("거절되는 옛 청구 표기가 있어도 월 초안과 다음 달 초안은 생성되고 기존 출처를 재사용한다", async () => {
+  const s = setup("2026-12-01"), contract = await s.signed("monthly", {
+    startOn: "2026-12-01", endOn: "2027-03-31", autoRenew: false,
+  });
+  await s.service.activate(contract, s.member);
+  const visit = randomUUID();
+  s.rows(erpVisits).push({id:visit,contractId:contract,siteId:s.site,clientId:s.client,assignedTo:s.member,
+    state:"done",actualOn:"2026-12-28"});
+  for (const [item,quantity] of [["123456789 화분",1],["모델 2024001",100],["화분",1000000000],["정상 품목",1]] as const) {
+    s.rows(visitExtras).push({id:randomUUID(),visitId:visit,item,quantity,unitSupply:1,taxType:"TAXABLE",
+      ownerAt:"2026-12-31",confirmedAt:"2026-12-31",confirmedBy:s.member,targetMonth:"2027-01-01"});
+  }
+  s.day("2027-01-01");
+  assert.equal((await s.service.sync()).failed,0);
+  const allocated = s.rows(visitExtras);
+  assert.equal(allocated.filter(r=>r.holdReason && !r.billId).length,3);
+  const billId=allocated.find(r=>r.item==="정상 품목")!.billId;
+  assert.ok(billId);
+  assert.equal((await s.service.makeDraft(contract,s.member,{supplyDate:"2027-01-01"})).billId,billId);
+  assert.equal(s.rows(contractBills).filter(r=>r.billId===billId).length,1);
+  const automatic=s.rows(erpActivity).filter(r=>r.note?.startsWith("자동 처리 ·"));
+  assert.ok(automatic.some(r=>r.entity==="bill") && automatic.some(r=>r.entity==="visit_extra"));
+  assert.ok(automatic.every(r=>!r.staffId));
+  s.day("2027-02-01");
+  assert.equal((await s.service.sync()).failed,0);
+  assert.ok(s.rows(contractBills).some(r=>r.supplyMonth==="2027-02-01"));
+  assert.equal(s.rows(signContracts)[0].syncFailures ?? 0,0);
+});

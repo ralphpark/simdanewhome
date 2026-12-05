@@ -79,6 +79,7 @@ const send: ErpRequest = async <T,>(path: string, method = "GET", raw?: unknown)
       hash: "a".repeat(64),
       at: new Date().toISOString(),
       purged: null,
+      driveRequested: false,
     });
     return { next: { id: null, day: null, message: "다음 방문 미정" }, pdfMessage: "" } as T;
   }

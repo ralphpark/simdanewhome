@@ -82,8 +82,17 @@ export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
   const dbError = err?.cause ?? err;
-  if (["erp_extra_bill_fixed", "erp_extra_one_correction", "erp_visit_extras_pkey", "erp_visit_extras_creation_key_key"].includes(dbError?.constraint ?? "")) {
-    res.status(409).json({message:"방문에 배부된 원 청구 줄을 확인해 주세요."});return;
+  const extraConflict: Record<string, string> = {
+    erp_extra_bill_fixed: "방문에 배부된 원 청구 줄과 공급월을 유지해 주세요.",
+    erp_extra_one_correction: "원본 줄에 이미 정정이 있습니다.",
+    erp_visit_extras_pkey: "이미 등록된 추가 작업 번호입니다.",
+    erp_visit_extras_creation_key_key: "이미 사용한 추가 작업 요청 키입니다.",
+    erp_visit_extras_bill_id_bill_line_no_key: "이미 다른 작업에 배부된 청구 줄입니다.",
+    erp_check_extra_source: "추가 작업의 현장·담당·공급월과 원 청구 줄을 다시 확인해 주세요.",
+  };
+  if (["23505", "23514"].includes(dbError?.code) && Object.hasOwn(extraConflict, dbError.constraint)) {
+    res.status(409).json({ message: extraConflict[dbError.constraint] });
+    return;
   }
   if (dbError?.code === "23505" && dbError.constraint === "erp_staff_slack_user_id_idx") {
     res.status(409).json({ message: "이미 다른 직원과 연결된 슬랙 사용자 ID입니다.", fields: { slackUserId: "기존 직원의 연결을 먼저 해제해 주세요." } });

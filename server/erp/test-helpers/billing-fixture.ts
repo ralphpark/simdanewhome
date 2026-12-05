@@ -217,7 +217,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                 if (kind === "update" && table === erpBills) {
                   const next = { ...r, ...changes };
                   const lines = next.lineItems ?? [{ name: next.itemName, supplyAmount: next.supplyAmount }];
-                  const partyChanged = ["clientId","siteId","supplyMonth","taxType","writtenOn"].some(k => r[k] !== next[k]);
+                  const partyChanged = ["clientId","siteId","supplyMonth","taxType"].some(k => r[k] !== next[k]) || (r.writtenOn !== next.writtenOn && (!next.writtenOn || next.writtenOn.slice(0,7) !== r.supplyMonth?.slice(0,7)));
                   if (all[name(visitExtras)].some(e => e.billId === r.id &&
                     (partyChanged || !isDeepStrictEqual(lines[e.lineNo - 1], e.billedLine)))) {
                     throw Object.assign(Error("배부된 청구 줄 변경"), { code: "23514", constraint: "erp_extra_bill_fixed" });

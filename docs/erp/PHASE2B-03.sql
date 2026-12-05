@@ -16,7 +16,7 @@ CREATE TABLE public.erp_field_photos (
   state text NOT NULL CHECK(state IN ('reserved','ready','failed','purging','purged')),
   sha256 text NOT NULL, bytes integer NOT NULL CHECK(bytes BETWEEN 1 AND 524288), caption text NOT NULL,
   report_sha256 text NOT NULL, report_bytes integer NOT NULL CHECK(report_bytes BETWEEN 1 AND 524288),
-  include_in_report boolean NOT NULL DEFAULT false, request_key uuid NOT NULL UNIQUE,
+  include_in_report boolean NOT NULL DEFAULT false, released_at timestamptz, request_key uuid NOT NULL,
   created_by uuid NOT NULL REFERENCES public.erp_staff(id), created_at timestamptz NOT NULL DEFAULT now(),
   retain_until date, purged_at timestamptz, archived_at timestamptz,
   CONSTRAINT erp_photo_parent_2b03 CHECK(num_nonnulls(visit_id,asset_id)=1),
@@ -28,7 +28,7 @@ CREATE TABLE public.erp_field_photos (
 );
 CREATE TABLE public.erp_visit_reports (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), visit_id uuid NOT NULL REFERENCES public.erp_visits(id),
-  rev integer NOT NULL CHECK(rev>0), content jsonb, private_snapshot jsonb, request_key uuid NOT NULL UNIQUE, input_hash text NOT NULL, reason text,
+  rev integer NOT NULL CHECK(rev>0), drive_requested boolean NOT NULL DEFAULT false, content jsonb, private_snapshot jsonb, request_key uuid NOT NULL UNIQUE, input_hash text NOT NULL, reason text,
   hold_until date, hold_reason text, CHECK(hold_until IS NULL OR nullif(btrim(hold_reason),'') IS NOT NULL), pdf bytea CHECK(octet_length(pdf) BETWEEN 1 AND 4194304),
   sha256 text NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'), retain_until date, purged_at timestamptz,
   created_by uuid NOT NULL REFERENCES public.erp_staff(id), created_at timestamptz NOT NULL DEFAULT now(),
@@ -76,6 +76,8 @@ ALTER TABLE public.erp_approvals ADD COLUMN visit_recipient_id uuid,
   ADD CONSTRAINT erp_report_recipient_fk FOREIGN KEY(visit_recipient_id,visit_report_id)
     REFERENCES public.erp_visit_recipients(id,report_id),
   ADD CONSTRAINT erp_report_recipient_present CHECK((visit_report_id IS NULL)=(visit_recipient_id IS NULL));
+CREATE UNIQUE INDEX erp_photo_active_key ON public.erp_field_photos(request_key) WHERE state IN ('reserved','ready');
+CREATE INDEX erp_photo_key_history ON public.erp_field_photos(request_key);
 CREATE UNIQUE INDEX field_one_asset_photo ON public.erp_field_photos(asset_id) WHERE asset_id IS NOT NULL AND archived_at IS NULL AND state='ready';
 CREATE INDEX field_photo_visit ON public.erp_field_photos(visit_id) WHERE archived_at IS NULL;
 CREATE INDEX field_photo_asset ON public.erp_field_photos(asset_id) WHERE archived_at IS NULL;
@@ -164,7 +166,7 @@ CREATE TRIGGER photo_identity BEFORE UPDATE ON public.erp_field_photos FOR EACH 
 CREATE TRIGGER report_initial BEFORE INSERT ON public.erp_visit_reports FOR EACH ROW WHEN
  (NEW.purged_at IS NOT NULL OR NEW.pdf IS NULL) EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE TRIGGER report_fixed BEFORE UPDATE ON public.erp_visit_reports FOR EACH ROW WHEN
- (ROW(OLD.id,OLD.visit_id,OLD.rev,OLD.request_key,OLD.input_hash,OLD.created_by,OLD.created_at) IS DISTINCT FROM ROW(NEW.id,NEW.visit_id,NEW.rev,NEW.request_key,NEW.input_hash,NEW.created_by,NEW.created_at)
+ (ROW(OLD.id,OLD.visit_id,OLD.rev,OLD.drive_requested,OLD.request_key,OLD.input_hash,OLD.created_by,OLD.created_at) IS DISTINCT FROM ROW(NEW.id,NEW.visit_id,NEW.rev,NEW.drive_requested,NEW.request_key,NEW.input_hash,NEW.created_by,NEW.created_at)
   OR OLD.sha256 IS NOT NULL AND OLD.sha256 IS DISTINCT FROM NEW.sha256
   OR (OLD.content IS DISTINCT FROM NEW.content OR OLD.private_snapshot IS DISTINCT FROM NEW.private_snapshot OR OLD.reason IS DISTINCT FROM NEW.reason OR OLD.pdf IS NOT NULL AND OLD.pdf IS DISTINCT FROM NEW.pdf)
     AND NOT (NEW.content IS NULL AND NEW.private_snapshot IS NULL AND NEW.reason IS NULL AND NEW.pdf IS NULL AND NEW.purged_at IS NOT NULL

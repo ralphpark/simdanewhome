@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
-import { erpActivity, erpApprovals, erpBillIssueAttempts as attempts, erpBills as bills, erpClients } from "../../shared/erp-schema";
+import { erpActivity, erpApprovals, erpBillIssueAttempts as attempts, erpBills as bills, erpClients, visitExtras } from "../../shared/erp-schema";
 import type { db as appDb } from "../db";
 import type { TaxInvoiceEnvironment } from "../bolta-client";
+import { fieldSchemaPending } from "./intake-log";
 import { importDecision, ImportProblem } from "./notion-import";
 import { lockImport } from "./notion-import-store";
 import { hasOriginalIssueEvidence } from "./notion-schema";
@@ -91,6 +92,9 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
     const existing = await (dryRun ? query : query.for("update"));
     const bySource = new Map(existing.map(b => [b.sourceId, b]));
     const ids = existing.map(b => b.id);
+    const allocated = new Set(ids.length ? await tx.transaction(async unit =>
+      (await unit.select({ id: visitExtras.billId }).from(visitExtras).where(inUuid(visitExtras.billId, ids))).map(r => r.id)
+    ).catch(err => { if (fieldSchemaPending(err)) return []; throw err; }) : []);
     const history = await tx.select({ id: erpActivity.entityId }).from(erpActivity)
       .where(and(eq(erpActivity.entity, "bill"), inUuid(erpActivity.entityId, ids), notInArray(erpActivity.action, ["import", "note"])));
     const decisions = await tx.select({ id: erpApprovals.billId }).from(erpApprovals).where(inUuid(erpApprovals.billId, ids));
@@ -101,7 +105,7 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
       .from(attempts).innerJoin(bills, eq(bills.id, attempts.billId)).where(or(inUuid(attempts.billId, ids),
         inText(attempts.reference, values("boltaReference")), inText(attempts.issuanceKey, values("boltaKey")),
         inText(attempts.ntsTransactionId, values("ntsTransactionId"))));
-    checkBillIdentifiers(incoming, [...existing, ...oldAttempts.map(a => ({
+    checkBillIdentifiers(incoming.filter(r => !allocated.has(bySource.get(r.sourceId)?.id ?? "")), [...existing, ...oldAttempts.map(a => ({
       sourceId: a.sourceId, billNo: null, boltaReference: a.reference,
       boltaKey: a.key, ntsTransactionId: a.nts
     }))]);
@@ -111,6 +115,12 @@ export async function importBills(db: Pick<typeof appDb, "transaction">, incomin
     const steps = [];
     for (const row of incoming) {
       const old = bySource.get(row.sourceId);
+      if (old && allocated.has(old.id)) {
+        steps.push({ sourceId: row.sourceId, action: "protected" as const, status: old.status,
+          writtenOn: old.writtenOn, supplyAmount: old.supplyAmount, clientId: old.clientId,
+          warnings: ["방문 추가 작업이 배부되어 가져오기를 건너뛰었습니다."] });
+        continue;
+      }
       const attempt = row.boltaReference ? priorAttempt.get(row.boltaReference) : undefined;
       if (environment && attempt?.environment && attempt.environment !== environment) {
         throw new ImportProblem(`청구 ${row.sourceId} · 기존 발행 시도의 환경이 다릅니다.`);

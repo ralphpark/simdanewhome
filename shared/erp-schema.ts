@@ -153,7 +153,7 @@ export const erpBills = pgTable("erp_bills", {
 export const erpApprovals = pgTable("erp_approvals", {
   id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal","quote_send","visit_report_send"] }).notNull(),
   billId: uuid("bill_id").references(() => erpBills.id), withdrawalId: uuid("withdrawal_id").references(() => paypleWithdrawals.id),
-  visitReportId:uuid("visit_report_id").references((): AnyPgColumn => visitReports.id),visitRecipientId:uuid("visit_recipient_id"),
+  visitReportId:uuid("visit_report_id"),visitRecipientId:uuid("visit_recipient_id"),
   quoteRevisionId: uuid("quote_revision_id").references(() => erpQuoteRevisions.id),
   requestedBy: uuid("requested_by").notNull().references(() => erpStaff.id), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
   requestedAt: time("requested_at").notNull().defaultNow(), requestKey: uuid("request_key").notNull(),
@@ -168,6 +168,7 @@ export const erpApprovals = pgTable("erp_approvals", {
   unique("erp_approval_request_unique").on(t.requestedBy, t.requestKey), unique("erp_approval_target_unique").on(t.billId, t.id),
   unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
   uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
+  foreignKey({ name: "erp_approvals_visit_report_id_fkey", columns: [t.visitReportId], foreignColumns: [visitReports.id] }),
   unique("erp_approval_report_pair").on(t.visitReportId,t.id),
   uniqueIndex("erp_report_pending").on(t.visitReportId).where(sql`kind='visit_report_send' AND state IN ('pending','approved')`),
   foreignKey({ name:"erp_report_recipient_fk",columns:[t.visitRecipientId,t.visitReportId],foreignColumns:[visitRecipients.id,visitRecipients.reportId] }),
@@ -615,32 +616,41 @@ export const driveCopies = pgTable("erp_drive_copies", {
 },t=>[unique().on(t.documentId,t.connectionId,t.folder),unique().on(t.connectionId,t.fileId)]).enableRLS();
 
 export const erpSiteAssets = pgTable("erp_site_assets", {
-  ...recordColumns(), siteId:uuid("site_id").notNull().references(()=>erpSites.id), name:text("name").notNull(),
+  ...recordColumns(), siteId:uuid("site_id").notNull(), name:text("name").notNull(),
   kind:text("kind",{enum:["plant","pot","equipment"]}).notNull(), quantity:integer("quantity").notNull(),
   location:text("location"),installedOn:date("installed_on"),state:text("state",{enum:["normal","watch","replace","retired"]}).notNull(),
-  version:integer("version").notNull().default(1),creationKey:uuid("creation_key").notNull().unique(),
-  inputHash:text("input_hash").notNull(),createdBy:uuid("created_by").notNull().references(()=>erpStaff.id)
+  version:integer("version").notNull().default(1),creationKey:uuid("creation_key").notNull().unique("erp_site_assets_creation_key_key"),
+  inputHash:text("input_hash").notNull(),createdBy:uuid("created_by").notNull()
 },t=>[
+  foreignKey({ name: "erp_site_assets_site_id_fkey", columns: [t.siteId], foreignColumns: [erpSites.id] }),
+  foreignKey({ name: "erp_site_assets_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
   check("erp_site_assets_kind_check",sql`kind IN ('plant','pot','equipment')`),
   check("erp_site_assets_name_check",sql`btrim(name)<>''`),
   check("erp_site_assets_quantity_check",sql`quantity>=0`),
   check("erp_site_assets_state_check",sql`state IN ('normal','watch','replace','retired')`),
   check("erp_site_assets_version_check",sql`version>0`),
   check("erp_site_assets_in_use_check",sql`state='retired' OR quantity>0`),
-  unique().on(t.id,t.siteId),index("erp_assets_site").on(t.siteId,t.state)]).enableRLS();
+  unique("erp_site_assets_id_site_id_key").on(t.id,t.siteId),index("erp_assets_site").on(t.siteId,t.state)]).enableRLS();
 export const erpClosedDays=pgTable("erp_closed_days",{
-  closedOn:date("closed_on").primaryKey(),name:text("name").notNull(),recordedBy:uuid("recorded_by").notNull().references(()=>erpStaff.id),
+  closedOn:date("closed_on").primaryKey(),name:text("name").notNull(),recordedBy:uuid("recorded_by").notNull(),
   archivedAt:time("archived_at")
-}).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_closed_days_recorded_by_fkey", columns: [t.recordedBy], foreignColumns: [erpStaff.id] }),
+]).enableRLS();
 export const erpVisitRules=pgTable("erp_visit_rules",{
-  id:uuid("id").primaryKey().defaultRandom(),contractId:uuid("contract_id").notNull().references(()=>subscriptionTerms.contractId),rev:integer("rev").notNull(),
+  id:uuid("id").primaryKey().defaultRandom(),contractId:uuid("contract_id").notNull(),rev:integer("rev").notNull(),
   cadence:text("cadence",{enum:["weekly","biweekly","monthly-nth","manual"]}).notNull(),anchorWeek:date("anchor_week"),
   weekday:integer("weekday"),firstN:integer("first_n"),secondN:integer("second_n"),secondWeekday:integer("second_weekday"),
-  startsAt:clockTime("starts_at"),endsAt:clockTime("ends_at"),assignedTo:uuid("assigned_to").notNull().references(()=>erpStaff.id),
+  startsAt:clockTime("starts_at"),endsAt:clockTime("ends_at"),assignedTo:uuid("assigned_to").notNull(),
   validFrom:date("valid_from").notNull(),validUntil:date("valid_until"),confirmedAt:time("confirmed_at").defaultNow().notNull(),
-  confirmedBy:uuid("confirmed_by").notNull().references(()=>erpStaff.id),sourceText:text("source_text").notNull(),
-  previousContractId:uuid("previous_contract_id").references(()=>signContracts.id),
-},t=>[unique().on(t.contractId,t.rev),unique().on(t.id,t.contractId),
+  confirmedBy:uuid("confirmed_by").notNull(),sourceText:text("source_text").notNull(),
+  previousContractId:uuid("previous_contract_id"),
+},t=>[
+  foreignKey({ name: "erp_visit_rules_contract_id_fkey", columns: [t.contractId], foreignColumns: [subscriptionTerms.contractId] }),
+  foreignKey({ name: "erp_visit_rules_assigned_to_fkey", columns: [t.assignedTo], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_rules_confirmed_by_fkey", columns: [t.confirmedBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_rules_previous_contract_id_fkey", columns: [t.previousContractId], foreignColumns: [signContracts.id] }),
+  unique("erp_visit_rules_contract_id_rev_key").on(t.contractId,t.rev),unique("erp_visit_rules_id_contract_id_key").on(t.id,t.contractId),
   uniqueIndex("erp_visit_one_open_rule").on(t.contractId).where(sql`valid_until IS NULL`),
   check("erp_rule_rev",sql`rev>0`),
   check("erp_rule_cadence",sql`cadence IN ('weekly','biweekly','monthly-nth','manual')`),
@@ -659,20 +669,26 @@ export const erpVisitRules=pgTable("erp_visit_rules",{
   check("erp_rule_anchor",sql`(cadence='biweekly')=(anchor_week IS NOT NULL)`),
   check("erp_rule_anchor_day",sql`anchor_week IS NULL OR extract(isodow FROM anchor_week)=1`)]).enableRLS();
 export const erpVisitProgress=pgTable("erp_visit_generation",{
-  contractId:uuid("contract_id").primaryKey().references(()=>subscriptionTerms.contractId),introducedOn:date("introduced_on").notNull(),
+  contractId:uuid("contract_id").primaryKey(),introducedOn:date("introduced_on").notNull(),
   coveredUntil:date("covered_until"),attemptedAt:time("attempted_at"),
-},t=>[index("erp_visit_generation_queue").on(t.attemptedAt,t.contractId)]).enableRLS();
+},t=>[
+  foreignKey({ name: "erp_visit_generation_contract_id_fkey", columns: [t.contractId], foreignColumns: [subscriptionTerms.contractId] }),
+  index("erp_visit_generation_queue").on(t.attemptedAt,t.contractId)]).enableRLS();
 export const erpVisits = pgTable("erp_visits", {
   ruleId:uuid("rule_id"),occurrenceKey:text("occurrence_key"),nominalOn:date("nominal_on"),reviewReason:text("review_reason"),assignmentReview:boolean("assignment_review").notNull().default(false),
   ...recordColumns(),clientId:uuid("client_id").notNull(),siteId:uuid("site_id").notNull(),contractId:uuid("contract_id"),
-  siteConfirmedBy:uuid("site_confirmed_by").references(()=>erpStaff.id),siteConfirmReason:text("site_confirm_reason"),
-  assignedTo:uuid("assigned_to").notNull().references(()=>erpStaff.id),purpose:text("purpose"),
-  creationKey:uuid("creation_key").notNull().unique(),inputHash:text("input_hash").notNull(),createdBy:uuid("created_by").references(()=>erpStaff.id),
+  siteConfirmedBy:uuid("site_confirmed_by"),siteConfirmReason:text("site_confirm_reason"),
+  assignedTo:uuid("assigned_to").notNull(),purpose:text("purpose"),
+  creationKey:uuid("creation_key").notNull().unique("erp_visits_creation_key_key"),inputHash:text("input_hash").notNull(),createdBy:uuid("created_by"),
   dueOn:date("due_on"),startsAt:clockTime("starts_at"),endsAt:clockTime("ends_at"),
   state:text("state",{enum:["scheduled","postponed","done","cancelled","missed"]}).notNull().default("scheduled"),
-  reason:text("reason"),actualOn:date("actual_on"),completedAt:time("completed_at"),completedBy:uuid("completed_by").references(()=>erpStaff.id),
+  reason:text("reason"),actualOn:date("actual_on"),completedAt:time("completed_at"),completedBy:uuid("completed_by"),
   followsVisitId:uuid("follows_visit_id"),manualOverride:boolean("manual_override").notNull().default(false),version:integer("version").notNull().default(1)
 },t=>[
+  foreignKey({ name: "erp_visits_site_confirmed_by_fkey", columns: [t.siteConfirmedBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visits_assigned_to_fkey", columns: [t.assignedTo], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visits_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visits_completed_by_fkey", columns: [t.completedBy], foreignColumns: [erpStaff.id] }),
   unique("erp_visit_once_per_slot").on(t.contractId,t.occurrenceKey),foreignKey({name:"erp_visit_rule_contract",columns:[t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
   check("erp_visit_origin",sql`num_nonnulls(rule_id,occurrence_key,nominal_on)=0 OR (contract_id IS NOT NULL AND num_nonnulls(rule_id,occurrence_key,nominal_on)=3)`),
   check("erp_visits_state_check",sql`state IN ('scheduled','done','cancelled','missed','postponed')`),
@@ -682,50 +698,56 @@ export const erpVisits = pgTable("erp_visits", {
   check("erp_visits_slot_check",sql`num_nonnulls(starts_at,ends_at)=0 OR (num_nonnulls(starts_at,ends_at)=2 AND due_on IS NOT NULL AND starts_at<ends_at)`),
   check("erp_visits_reason_check",sql`state NOT IN ('cancelled','missed','postponed') OR nullif(btrim(reason),'') IS NOT NULL`),
   check("erp_visits_completed_check",sql`(state='done' AND num_nonnulls(actual_on,completed_at,completed_by)=3) OR (state<>'done' AND num_nonnulls(actual_on,completed_at,completed_by)=0)`),
-  unique().on(t.id,t.siteId),foreignKey({columns:[t.siteId,t.clientId],foreignColumns:[erpSites.id,erpSites.clientId]}),
-  foreignKey({columns:[t.contractId,t.clientId],foreignColumns:[signContracts.id,signContracts.clientId]}),
-  foreignKey({columns:[t.followsVisitId],foreignColumns:[t.id]}),
+  unique("erp_visits_id_site_id_key").on(t.id,t.siteId),foreignKey({name: "erp_visits_site_id_client_id_fkey", columns: [t.siteId,t.clientId],foreignColumns:[erpSites.id,erpSites.clientId]}),
+  foreignKey({name: "erp_visits_contract_id_client_id_fkey", columns: [t.contractId,t.clientId],foreignColumns:[signContracts.id,signContracts.clientId]}),
+  foreignKey({name: "erp_visits_follows_visit_id_fkey", columns: [t.followsVisitId],foreignColumns:[t.id]}),
   index("erp_visits_today").on(t.assignedTo,t.dueOn,t.startsAt,t.id).where(sql`archived_at IS NULL`),
   index("erp_visits_calendar").on(t.dueOn,t.siteId).where(sql`archived_at IS NULL`)]).enableRLS();
 export const erpVisitOccurrenceLinks=pgTable("erp_visit_occurrence_links",{
   contractId:uuid("contract_id").notNull(),occurrenceKey:text("occurrence_key").notNull(),ruleId:uuid("rule_id").notNull(),
-  nominalOn:date("nominal_on").notNull(),visitId:uuid("visit_id").notNull().unique(),siteId:uuid("site_id").notNull(),
-  recordedBy:uuid("recorded_by").notNull().references(()=>erpStaff.id),reason:text("reason").notNull(),recordedAt:time("recorded_at").notNull().defaultNow()
-},t=>[primaryKey({columns:[t.contractId,t.occurrenceKey]}),
-  foreignKey({columns:[t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
-  foreignKey({columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
+  nominalOn:date("nominal_on").notNull(),visitId:uuid("visit_id").notNull().unique("erp_visit_occurrence_links_visit_id_key"),siteId:uuid("site_id").notNull(),
+  recordedBy:uuid("recorded_by").notNull(),reason:text("reason").notNull(),recordedAt:time("recorded_at").notNull().defaultNow()
+},t=>[
+  foreignKey({ name: "erp_visit_occurrence_links_recorded_by_fkey", columns: [t.recordedBy], foreignColumns: [erpStaff.id] }),
+  primaryKey({name:"erp_visit_occurrence_links_pkey",columns:[t.contractId,t.occurrenceKey]}),
+  foreignKey({name: "erp_visit_occurrence_links_rule_id_contract_id_fkey", columns: [t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
+  foreignKey({name: "erp_visit_occurrence_links_visit_id_site_id_fkey", columns: [t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
 export const erpVisitReasonHistory = pgTable("erp_visit_reason_history", {
-  visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
+  visitId: uuid("visit_id").notNull(),
   version: integer("version").notNull(),
   kind: text("kind", {enum:["overlap","postponed","cancelled","missed","keep","separate"]}).notNull(),
-  staffId: uuid("staff_id").notNull().references(() => erpStaff.id),
+  staffId: uuid("staff_id").notNull(),
   reason: text("reason").notNull(),
   createdAt: time("created_at").notNull().defaultNow(),
 }, t => [
-  primaryKey({columns:[t.visitId,t.version,t.kind]}),
+  foreignKey({ name: "erp_visit_reason_history_visit_id_fkey", columns: [t.visitId], foreignColumns: [erpVisits.id] }),
+  foreignKey({ name: "erp_visit_reason_history_staff_id_fkey", columns: [t.staffId], foreignColumns: [erpStaff.id] }),
+  primaryKey({name:"erp_visit_reason_history_pkey",columns:[t.visitId,t.version,t.kind]}),
   check("erp_visit_reason_history_version_check", sql`version>0`),
   check("erp_visit_reason_history_kind_check", sql`kind IN ('overlap','postponed','cancelled','missed','keep','separate')`),
 ]).enableRLS();
 export const erpAssetReplacements=pgTable("erp_asset_replacements",{
   id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),createdAt:time("created_at").notNull().defaultNow(),oldLocation:text("old_location"),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
   visitId:uuid("visit_id"),workedOn:date("worked_on").notNull(),quantity:integer("quantity").notNull(),reason:text("reason").notNull(),
-  staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),creationKey:uuid("creation_key").notNull().unique(),inputHash:text("input_hash").notNull(),
+  staffId:uuid("staff_id").notNull(),creationKey:uuid("creation_key").notNull().unique("erp_asset_replacements_creation_key_key"),inputHash:text("input_hash").notNull(),
 },t=>[
+  foreignKey({ name: "erp_asset_replacements_staff_id_fkey", columns: [t.staffId], foreignColumns: [erpStaff.id] }),
   check("erp_asset_replacements_quantity_check",sql`quantity>0`),
   check("erp_asset_replacements_different_check",sql`old_id<>new_id`),
-  foreignKey({columns:[t.oldId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
-  foreignKey({columns:[t.newId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
-  foreignKey({columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
+  foreignKey({name: "erp_asset_replacements_old_id_site_id_fkey", columns: [t.oldId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
+  foreignKey({name: "erp_asset_replacements_new_id_site_id_fkey", columns: [t.newId,t.siteId],foreignColumns:[erpSiteAssets.id,erpSiteAssets.siteId]}),
+  foreignKey({name: "erp_asset_replacements_visit_id_site_id_fkey", columns: [t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
 export const erpVisitReminders=pgTable("erp_visit_reminders",{
-  id:uuid("id").primaryKey().defaultRandom(),staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),visitOn:date("visit_on").notNull(),
+  id:uuid("id").primaryKey().defaultRandom(),staffId:uuid("staff_id").notNull(),visitOn:date("visit_on").notNull(),
   state:text("state",{enum:["pending","claimed","sending","sent","off","review","missed"]}).notNull(),
   claimedAt:time("claimed_at"),attempts:integer("attempts").notNull().default(0),resultAt:time("result_at"),
 },t=>[
+  foreignKey({ name: "erp_visit_reminders_staff_id_fkey", columns: [t.staffId], foreignColumns: [erpStaff.id] }),
   check("erp_visit_reminders_state_check",sql`state IN ('pending','claimed','sending','sent','off','review','missed')`),
-  unique().on(t.staffId,t.visitOn),index("erp_reminder_due").on(t.visitOn,t.state)]).enableRLS();
+  unique("erp_visit_reminders_staff_id_visit_on_key").on(t.staffId,t.visitOn),index("erp_reminder_due").on(t.visitOn,t.state)]).enableRLS();
 
 export const visitChecks = pgTable("erp_visit_checks", {
-  visitId: uuid("visit_id").primaryKey().references(() => erpVisits.id),
+  visitId: uuid("visit_id").primaryKey(),
   items: jsonb("items").$type<import("./erp-visit-report").CheckItem[]>().notNull(),
   internalNote: text("internal_note").notNull(),
   customerNote: text("customer_note").notNull(),
@@ -737,19 +759,22 @@ export const visitChecks = pgTable("erp_visit_checks", {
   version: integer("version").notNull().default(1),
   saveKey: uuid("save_key"),
   saveHash: text("save_hash"),
-  savedBy: uuid("saved_by").notNull().references(() => erpStaff.id),
+  savedBy: uuid("saved_by").notNull(),
   savedAt: time("saved_at").defaultNow().notNull(),
   frozen: boolean("frozen").notNull().default(false),
   purgedAt: time("purged_at"),
-}).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_visit_checks_visit_id_fkey", columns: [t.visitId], foreignColumns: [erpVisits.id] }),
+  foreignKey({ name: "erp_visit_checks_saved_by_fkey", columns: [t.savedBy], foreignColumns: [erpStaff.id] }),
+]).enableRLS();
 export const fieldPhotos = pgTable("erp_field_photos", {
   id: uuid("id").primaryKey().defaultRandom(),
-  siteId: uuid("site_id").notNull().references(() => erpSites.id),
+  siteId: uuid("site_id").notNull(),
   visitId: uuid("visit_id"),
   assetId: uuid("asset_id"),
   itemId: uuid("item_id"),
-  objectKey: text("object_key").unique().notNull(),
-  reportKey: text("report_object_key").unique().notNull(),
+  objectKey: text("object_key").unique("erp_field_photos_object_key_key").notNull(),
+  reportKey: text("report_object_key").unique("erp_field_photos_report_object_key_key").notNull(),
   state: text("state").notNull(),
   hash: text("sha256").notNull(),
   bytes: integer("bytes").notNull(),
@@ -758,70 +783,84 @@ export const fieldPhotos = pgTable("erp_field_photos", {
   stage: text("stage", { enum: ["before", "after"] }).notNull(),
   caption: text("caption").notNull(),
   include: boolean("include_in_report").notNull().default(false),
-  key: uuid("request_key").notNull().unique(),
+  key: uuid("request_key").notNull(),
   inputHash: text("input_hash").notNull(),
-  createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+  createdBy: uuid("created_by").notNull(),
   createdAt: time("created_at").notNull().defaultNow(),
   retainUntil: date("retain_until"),
   purgedAt: time("purged_at"),
+  releasedAt: time("released_at"),
   archivedAt: time("archived_at"),
 }, t => [
-  foreignKey({ columns: [t.visitId, t.siteId], foreignColumns: [erpVisits.id, erpVisits.siteId] }),
-  foreignKey({ columns: [t.assetId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
-  foreignKey({ columns: [t.itemId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  foreignKey({ name: "erp_field_photos_site_id_fkey", columns: [t.siteId], foreignColumns: [erpSites.id] }),
+  foreignKey({ name: "erp_field_photos_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_field_photos_visit_id_site_id_fkey", columns: [t.visitId, t.siteId], foreignColumns: [erpVisits.id, erpVisits.siteId] }),
+  foreignKey({ name: "erp_field_photos_asset_id_site_id_fkey", columns: [t.assetId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  foreignKey({ name: "erp_field_photos_item_id_site_id_fkey", columns: [t.itemId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  index("erp_photo_key_history").on(t.key),
+  uniqueIndex("erp_photo_active_key").on(t.key).where(sql`state IN ('reserved','ready')`),
   uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state='ready'`),
   index('field_photo_visit').on(t.visitId).where(sql`archived_at IS NULL`),
   index('field_photo_asset').on(t.assetId).where(sql`archived_at IS NULL`),
 ]).enableRLS();
 export const visitReports = pgTable("erp_visit_reports", {
   id: uuid("id").primaryKey().defaultRandom(),
-  visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
+  visitId: uuid("visit_id").notNull(),
   rev: integer("rev").notNull(),
+  driveRequested: boolean("drive_requested").notNull().default(false),
   privateSnapshot: jsonb("private_snapshot"),
   content: jsonb("content").$type<import("./erp-visit-report").PublicReport>(),
   pdf: pdfBytes("pdf"),
   hash: text("sha256").notNull(),
-  key: uuid("request_key").notNull().unique(),
+  key: uuid("request_key").notNull().unique("erp_visit_reports_request_key_key"),
   inputHash: text("input_hash").notNull(),
   reason: text("reason"),
   retainUntil: date("retain_until"),
   holdUntil: date("hold_until"),
   holdReason: text("hold_reason"),
   purgedAt: time("purged_at"),
-  createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+  createdBy: uuid("created_by").notNull(),
   createdAt: time("created_at").defaultNow().notNull(),
-}, t => [unique().on(t.visitId,t.rev),unique().on(t.id,t.visitId)]).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_visit_reports_visit_id_fkey", columns: [t.visitId], foreignColumns: [erpVisits.id] }),
+  foreignKey({ name: "erp_visit_reports_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
+  unique("erp_visit_reports_visit_id_rev_key").on(t.visitId,t.rev),unique("erp_visit_reports_id_visit_id_key").on(t.id,t.visitId)]).enableRLS();
 export const visitRecipients = pgTable("erp_visit_recipients", {
   id: uuid("id").primaryKey().defaultRandom(),
-  reportId: uuid("report_id").notNull().references(() => visitReports.id),
+  reportId: uuid("report_id").notNull(),
   recipient: text("recipient"),
   replyTo: text("reply_to"),
   subject: text("subject"),
   source: text("source"),
   includeSurvey: boolean("include_survey").notNull().default(false),
   fingerprint: text("fingerprint").notNull(),
-  verifiedBy: uuid("verified_by").notNull().references(() => erpStaff.id),
+  verifiedBy: uuid("verified_by").notNull(),
   verifiedAt: time("verified_at").notNull().defaultNow(),
   purgedAt: time("purged_at"),
-}, t => [unique().on(t.id,t.reportId)]).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_visit_recipients_report_id_fkey", columns: [t.reportId], foreignColumns: [visitReports.id] }),
+  foreignKey({ name: "erp_visit_recipients_verified_by_fkey", columns: [t.verifiedBy], foreignColumns: [erpStaff.id] }),
+  unique("erp_visit_recipients_id_report_id_key").on(t.id,t.reportId)]).enableRLS();
 export const visitDeliveries = pgTable("erp_visit_deliveries", {
   id: uuid("id").primaryKey().defaultRandom(),
-  reportId: uuid("report_id").notNull().references(() => visitReports.id),
-  approvalId: uuid("approval_id").unique().notNull(),
+  reportId: uuid("report_id").notNull(),
+  approvalId: uuid("approval_id").unique("erp_visit_deliveries_approval_id_key").notNull(),
   mode: text("mode").notNull(),
   state: text("state").notNull(),
-  messageId: text("message_id"),
+  messageId: text("message_id").unique("erp_visit_deliveries_message_id_key"),
   claimedAt: time("claimed_at"),
   resultAt: time("result_at"),
-  deliveredBy: uuid("delivered_by").references(() => erpStaff.id),
+  deliveredBy: uuid("delivered_by"),
   attempts: integer("attempts").notNull().default(0),
   errorClass: text("error_class"),
-}, t => [foreignKey({ columns:[t.reportId,t.approvalId],foreignColumns:[erpApprovals.visitReportId,erpApprovals.id] })]).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_visit_deliveries_delivered_by_fkey", columns: [t.deliveredBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_deliveries_report_id_approval_id_fkey", columns: [t.reportId,t.approvalId],foreignColumns:[erpApprovals.visitReportId,erpApprovals.id] })]).enableRLS();
 export const visitDriveCopies = pgTable("erp_visit_drive_copies", {
   id: uuid("id").primaryKey().defaultRandom(),
-  reportId: uuid("report_id").notNull().references(() => visitReports.id),
-  selectedBy: uuid("selected_by").notNull().references(() => erpStaff.id),
-  connectionId: uuid("connection_id").notNull().references(() => driveConnections.id),
+  reportId: uuid("report_id").notNull(),
+  selectedBy: uuid("selected_by").notNull(),
+  connectionId: uuid("connection_id").notNull(),
   folder: text("folder_id").notNull(),
   fileId: text("file_id"),
   hash: text("sha256"),
@@ -830,14 +869,18 @@ export const visitDriveCopies = pgTable("erp_visit_drive_copies", {
   due: time("next_at").notNull().defaultNow(),
   checked: time("checked_at"),
   errorClass: text("error_class"),
-}, t => [unique().on(t.reportId,t.connectionId,t.folder),unique().on(t.connectionId,t.fileId)]).enableRLS();
+}, t => [
+  foreignKey({ name: "erp_visit_drive_copies_report_id_fkey", columns: [t.reportId], foreignColumns: [visitReports.id] }),
+  foreignKey({ name: "erp_visit_drive_copies_selected_by_fkey", columns: [t.selectedBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_drive_copies_connection_id_fkey", columns: [t.connectionId], foreignColumns: [driveConnections.id] }),
+  unique("erp_visit_drive_copies_report_id_connection_id_folder_id_key").on(t.reportId,t.connectionId,t.folder),unique("erp_visit_drive_copies_connection_id_file_id_key").on(t.connectionId,t.fileId)]).enableRLS();
 
 export const visitExtras = pgTable(
   "erp_visit_extras",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
-    assetId: uuid("asset_id").references(() => erpSiteAssets.id),
+    visitId: uuid("visit_id").notNull(),
+    assetId: uuid("asset_id"),
     item: text("item").notNull(),
     quantity: integer("quantity").notNull(),
     unitSupply: whole("unit_supply").notNull(),
@@ -845,31 +888,41 @@ export const visitExtras = pgTable(
     basis: text("basis").notNull(),
     targetMonth: date("target_month"),
     batchVersion: integer("batch_version").notNull(),
-    confirmedBy: uuid("confirmed_by").references(() => erpStaff.id),
+    confirmedBy: uuid("confirmed_by"),
+    proxyReason: text("proxy_reason"),
+    confirmedLabel: text("confirmed_label"),
     confirmedAt: time("confirmed_at"),
-    ownerBy: uuid("owner_by").references(() => erpStaff.id),
+    ownerBy: uuid("owner_by"),
     ownerAt: time("owner_at"),
     ownerReason: text("owner_reason"),
     holdReason: text("hold_reason"),
-    billId: uuid("bill_id").references(() => erpBills.id),
+    billId: uuid("bill_id"),
     lineNo: integer("bill_line_no"),
     billedLine: jsonb("billed_line").$type<BillLine>(),
     allocatedAt: time("allocated_at"),
     billVersion: whole("bill_version"),
     resolutionKey: uuid("resolution_key"),
     resolutionHash: text("resolution_hash"),
-    resolutionBy: uuid("resolution_by").references(() => erpStaff.id),
+    resolutionBy: uuid("resolution_by"),
     resolutionReason: text("resolution_reason"),
-    correctsId: uuid("corrects_id").references((): AnyPgColumn => visitExtras.id),
+    correctsId: uuid("corrects_id"),
     correctionReason: text("correction_reason"),
-    creationKey: uuid("creation_key").notNull().unique(),
+    creationKey: uuid("creation_key").notNull().unique("erp_visit_extras_creation_key_key"),
     inputHash: text("input_hash").notNull(),
-    createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+    createdBy: uuid("created_by").notNull(),
     createdAt: time("created_at").notNull().defaultNow(),
     archivedAt: time("archived_at"),
   },
   (t) => [
-    unique().on(t.billId, t.lineNo),
+  foreignKey({ name: "erp_visit_extras_visit_id_fkey", columns: [t.visitId], foreignColumns: [erpVisits.id] }),
+  foreignKey({ name: "erp_visit_extras_asset_id_fkey", columns: [t.assetId], foreignColumns: [erpSiteAssets.id] }),
+  foreignKey({ name: "erp_visit_extras_confirmed_by_fkey", columns: [t.confirmedBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_extras_owner_by_fkey", columns: [t.ownerBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_extras_bill_id_fkey", columns: [t.billId], foreignColumns: [erpBills.id] }),
+  foreignKey({ name: "erp_visit_extras_resolution_by_fkey", columns: [t.resolutionBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_visit_extras_corrects_id_fkey", columns: [t.correctsId], foreignColumns: [t.id] }),
+  foreignKey({ name: "erp_visit_extras_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
+  unique("erp_visit_extras_bill_id_bill_line_no_key").on(t.billId, t.lineNo),
     uniqueIndex("erp_extra_one_correction").on(t.correctsId).where(sql`archived_at IS NULL`),
   ],
 ).enableRLS();
