@@ -91,6 +91,7 @@ export class VisitReports {
         ? await tx.select({
           id: erpApprovals.id,
           reportId: erpApprovals.visitReportId,
+          requestedBy:erpApprovals.requestedBy,
           state: erpApprovals.state,
           mode: visitDeliveries.mode,
           result: visitDeliveries.state,
@@ -136,7 +137,7 @@ export class VisitReports {
         actualOn: v.actualOn,
         check: check && !check.purgedAt ? check : null,
         history,
-        approvals,
+        approvals:approvals.map(({requestedBy,...a})=>({...a,requestedByMe:requestedBy===staff})),
         drive,
         photos: await this.photos.list(tx, { kind: "visit", id }),
         photoEnabled: this.photos.enabled(),

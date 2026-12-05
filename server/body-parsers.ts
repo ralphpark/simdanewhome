@@ -8,7 +8,7 @@ declare module "http" {
   }
 }
 export function installBodyParsers(app: Express) {
-  app.post(/^\/api\/erp\/(visits|assets)\/[a-f0-9-]+\/photos\/?$/i,express.json({limit:"1450kb"}));
+  app.post(/^\/api\/erp\/(visits|assets|service-requests)\/[a-f0-9-]+\/photos\/?$/i,express.json({limit:"1450kb"}));
   app.use(["/api/mcp","/api/oauth","/api/erp/claude-confirm"], express.json({limit:"32kb"}), express.urlencoded({extended:false,limit:"32kb",parameterLimit:20}));
   app.post(
     /^\/api\/erp\/(?:bot\/)?bank(?:\/|$)/i,

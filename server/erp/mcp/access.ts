@@ -210,20 +210,20 @@ export class McpAccess {
     }
   }
 
-  async limit(kind: "sign_view" | "sign_submit" | "intake" | "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
+  async limit(kind: "survey_open" | "survey_submit" | "sign_view" | "sign_submit" | "intake" | "staff" | "ip" | "protocol" | "refresh" | "preview", subject: string, db: Pool | PoolClient = this.pool) {
     const hash = createHmac("sha256", this.secret).update(kind + "/" + subject).digest();
     // 공개 폼만 쓰는 기간에도 만료된 IP 카운터를 회수한다.
-    const expire = ["intake","sign_view","sign_submit"].includes(kind) ? "WITH expired AS (DELETE FROM erp_mcp_rate_buckets WHERE starts_at<now()-interval '2 days') " : "";
+    const expire = ["intake","sign_view","sign_submit","survey_open","survey_submit"].includes(kind) ? "WITH expired AS (DELETE FROM erp_mcp_rate_buckets WHERE starts_at<now()-interval '2 days') " : "";
     const { rows } = await db.query(
       expire + `INSERT INTO erp_mcp_rate_buckets(bucket_hash,window_kind,starts_at,hits)
-      SELECT $1::bytea,'minute',date_trunc('minute',now()),1
+      SELECT $1::bytea,$3::text,date_trunc('minute',now()),1
       UNION ALL SELECT $1::bytea,'day_kst', date_trunc('day',now(),'Asia/Seoul'),1 WHERE $2::boolean
       ON CONFLICT (bucket_hash,window_kind,starts_at) DO UPDATE SET hits=erp_mcp_rate_buckets.hits+1
       RETURNING window_kind,hits`,
-      [hash, kind === "staff"],
+      [hash, kind === "staff", kind.startsWith("survey_")?kind:"minute"],
     );
-    const perMinute = kind === "sign_submit" ? 3 : kind === "protocol" ? 60 : kind === "preview" ? 2 : 10;
-    return rows.every((r) => r.hits <= (r.window_kind === "minute" ? perMinute : 100));
+    const perMinute = ["sign_submit","survey_submit"].includes(kind) ? 3 : kind === "protocol" ? 60 : kind === "preview" ? 2 : 10;
+    return rows.every((r) => r.hits <= (r.window_kind === "day_kst" ? 100 : perMinute));
   }
 
   private async audit(tx: PoolClient, staffId: string, name: string, count: number | null) {

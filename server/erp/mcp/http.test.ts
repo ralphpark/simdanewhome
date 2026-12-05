@@ -416,10 +416,10 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   assert.deepEqual(owner.tools.map((tool: {name: string}) => tool.name).sort(), [
     "find_customers", "find_sites", "find_channels", "find_bills", "find_deposits", "find_receivables",
     "find_receivable_bills", "get_today_summary", "get_payple_balance",
-    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","find_subscriptions","create_quote_draft","find_visits","create_visit",
+    "find_opportunities","find_tasks","create_opportunity","schedule_activity","find_quotes","find_subscriptions","create_quote_draft","find_visits","find_service_requests","create_visit",
     "add_note", "create_bill_draft", "request_bill_approval",
   ].sort());
-  assert.equal(member.tools.length, 20);
+  assert.equal(member.tools.length, 21);
   assert.equal(member.cacheScope, "private");
   assert.equal(owner.ttlMs, 0);
   assert.ok(!member.tools.some((x: any) => x.name === "get_payple_balance"));
@@ -429,7 +429,7 @@ test("SDK 두 전송 세대와 요청별 직원 문맥·도구 목록·감사·�
   state.scope = ["erp:read"];
   for (const identity of [token, memberToken]) {
     const old = (await (await rpc("tools/list",{},identity)).json()).result.tools.map((v:any)=>v.name);
-    assert.ok(!old.includes("find_visits")&&!old.includes("create_visit"));
+    assert.ok(!old.includes("find_service_requests")&&!old.includes("find_visits")&&!old.includes("create_visit"));
     for(const name of ["add_note","create_bill_draft","request_bill_approval"]) {
       assert.ok(!old.includes(name));
       const denied=await call(name,{},identity);

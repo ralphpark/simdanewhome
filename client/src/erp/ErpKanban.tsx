@@ -14,6 +14,7 @@ type Props<S extends string, R extends { id: string; stage: S }> = {
   selected: S;
   select: (stage: S) => void;
   busy?: boolean;
+  noun?:string;
 };
 export function ErpKanban<S extends string, R extends { id: string; stage: S }>(p: Props<S, R>) {
   const prefix = useId(), [menu, setMenu] = useState(""), [drag, setDrag] = useState("");
@@ -21,7 +22,7 @@ export function ErpKanban<S extends string, R extends { id: string; stage: S }>(
   if (p.error) return <Failure error={p.error} retry={p.retry} />;
   return (
     <div className="crm-board">
-      <div className="crm-stage-tabs" role="group" aria-label="기회 단계">
+      <div className="crm-stage-tabs" role="group" aria-label={(p.noun??"기회")+" 단계"}>
         {p.stages.map((stage) => (
           <button
             key={stage}
@@ -106,7 +107,7 @@ export function ErpKanban<S extends string, R extends { id: string; stage: S }>(
                   )}
                 </article>
               ))}
-              {!cards.length && <p className="crm-empty">이 단계에 기회가 없습니다.</p>}
+              {!cards.length && <p className="crm-empty">{p.noun ? "등록된 "+p.noun+" 없음" : "이 단계에 기회가 없습니다."}</p>}
             </section>
           );
         })}

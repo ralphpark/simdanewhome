@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   erpApprovals as approvals,
-  visitChecks,
+  visitChecks,visitSurveys,
   visitDeliveries as deliveries,
   visitRecipients as recipients,
   visitReports as reports,
@@ -16,6 +16,7 @@ import { conflict, denied, missing } from "./billing-domain";
 import { closeReportRequests, scopedReport } from "./visit-reports";
 import { auditVisit } from "./visits";
 import { sha256 } from "./quote-pdf";
+import { Surveys } from "./surveys";
 const email = reportText(254).pipe(mailbox);
 export const sendInput = z.object({
   key: z.string().uuid(),
@@ -25,7 +26,7 @@ export const sendInput = z.object({
   subject: reportText(150).pipe(z.string().min(1)),
   mode: z.enum(["manual", "smtp"]),
   verified: z.literal(true),
-  includeSurvey: z.literal(false),
+  includeSurvey: z.boolean(),
 }).strict();
 export const decision = z.object({
   proof: z.string().regex(/^[a-f0-9]{64}$/),
@@ -33,8 +34,8 @@ export const decision = z.object({
   reason: reportText(500),
 }).strict();
 type Recipient = typeof recipients.$inferSelect;
-const fingerprint = (r: Pick<Recipient, "recipient" | "replyTo" | "subject" | "source">) =>
-  sha256(JSON.stringify([r.recipient, r.replyTo, r.subject, r.source, false]));
+const fingerprint = (r: Pick<Recipient, "recipient" | "replyTo" | "subject" | "source" | "includeSurvey">) =>
+  sha256(JSON.stringify([r.recipient, r.replyTo, r.subject, r.source, !!r.includeSurvey]));
 type Snapshot = {
   reportId: string;
   rev: number;
@@ -42,6 +43,7 @@ type Snapshot = {
   mode: "smtp" | "manual";
   recipientId: string;
   digest: string;
+  includeSurvey?: boolean; requestedSurvey?:boolean; surveyReason?:string;
 };
 const proof = (s: Snapshot) =>
   sha256(JSON.stringify([s.reportId, s.rev, s.hash, s.mode, s.recipientId, s.digest]));
@@ -55,7 +57,7 @@ async function current(tx: BillingTx, r: typeof reports.$inferSelect) {
     throw conflict("최신 보고서와 PDF를 다시 확인해 주세요.");
   }
 }
-async function post(recipient: Recipient, pdf: Buffer, id: string, rev: number) {
+async function post(recipient: Recipient, pdf: Buffer, id: string, rev: number, link?:string) {
   const cfg = mailConfig();
   if (!cfg.enabled || !transporter) return "off";
   try {
@@ -64,7 +66,7 @@ async function post(recipient: Recipient, pdf: Buffer, id: string, rev: number) 
       to: { name: "", address: mailbox.parse(recipient.recipient) },
       replyTo: { name: "", address: mailbox.parse(recipient.replyTo) },
       subject: recipient.subject!,
-      text: "현장 방문 보고서를 첨부합니다.",
+      text: "현장 방문 보고서를 첨부합니다." + (link ? "\n\n방문 만족도 설문 (선택)\n1~5점과 한 줄 의견을 남길 수 있습니다. 7일 안에 열어 주세요.\n"+link : ""),
       messageId: id,
       attachments: [{ filename: "현장방문-" + rev + "판.pdf", content: pdf, contentType: "application/pdf" }],
       disableFileAccess: true,
@@ -76,36 +78,40 @@ async function post(recipient: Recipient, pdf: Buffer, id: string, rev: number) 
   }
 }
 export class ReportSending {
-  constructor(private db: BillingDb, private send = post, private config = mailConfig) {}
+  constructor(private db: BillingDb, private send = post, private config = mailConfig, private surveys=new Surveys(db)) {}
+  preview(id:string,staff:string,address:string,mode:string){return this.db.transaction(async tx=>{const {v}=await scopedReport(tx,id,staff,"share"); const {reason}=await this.surveys.slot(tx,v,address,mode);return {reason};});}
   enabled() {
     return this.config().enabled;
   }
   request(id: string, staff: string, input: z.infer<typeof sendInput>) {
     input = sendInput.parse(input);
     return this.db.transaction(async (tx) => {
-      const { r } = await scopedReport(tx, id, staff);
+      const { r,v } = await scopedReport(tx, id, staff);
       await current(tx, r);
-      const digest = fingerprint(input);
+
       const [prior] = await tx.select().from(approvals).where(
         and(eq(approvals.requestKey, input.key), eq(approvals.requestedBy, staff)),
       );
       if (prior) {
         const s = prior.snapshot as Snapshot;
-        if (prior.visitReportId !== id || s.digest !== digest || s.mode !== input.mode) throw conflict();
-        return { id: prior.id };
+        if (prior.visitReportId !== id || s.digest !== fingerprint({...input,includeSurvey:!!s.includeSurvey}) || !!s.requestedSurvey !== input.includeSurvey || s.mode !== input.mode) throw conflict();
+        return { id: prior.id, surveyReason:s.surveyReason };
       }
       if (input.mode === "smtp" && !this.enabled()) {
         throw conflict("메일 전송이 꺼져 있습니다. 수동 전달을 선택해 주세요.");
       }
       const owner = await approvalOwner(tx);
       await closeReportRequests(tx, id, "수신처·발송 조건 다시 확인");
+      const slot=input.includeSurvey?await this.surveys.slot(tx,v,input.recipient,input.mode):undefined;
+      const includeSurvey=!!slot&&!slot.reason;
+      const digest=fingerprint({...input,includeSurvey});
       const [rec] = await tx.insert(recipients).values({
         reportId: id,
         recipient: input.recipient,
         replyTo: input.replyTo,
         source: input.source,
         subject: input.subject,
-        includeSurvey: false,
+        includeSurvey,
         verifiedBy: staff,
         fingerprint: digest,
       }).returning();
@@ -114,7 +120,7 @@ export class ReportSending {
         rev: r.rev,
         hash: r.hash!,
         mode: input.mode,
-        recipientId: rec.id,
+        recipientId: rec.id,includeSurvey,requestedSurvey:input.includeSurvey,surveyReason:slot?.reason,
         digest,
       };
       const [a] = await tx.insert(approvals).values({
@@ -129,8 +135,9 @@ export class ReportSending {
         snapshot,
         state: "pending",
       }).returning({ id: approvals.id });
+      if(includeSurvey && slot)await tx.insert(visitSurveys).values({visitId:v.id,reportId:id,approvalId:a.id,contractId:slot.contractId,month:slot.month,state:"reserved"});
       await auditVisit(tx, "visit", r.visitId, staff, "update", "보고서 " + r.rev + "판 발송 승인 요청");
-      return a;
+      return {...a,surveyReason:slot?.reason};
     });
   }
   private async scoped(tx: BillingTx, id: string, staff: string, mode:"share"|"update"="update") {
@@ -146,7 +153,7 @@ export class ReportSending {
     const s = a.snapshot as Snapshot;
     if (
       !rec?.recipient || rec.reportId !== r.id || s.reportId !== r.id || s.rev !== r.rev ||
-      s.hash !== r.hash || s.recipientId !== rec.id || s.digest !== fingerprint(rec)
+      s.hash !== r.hash || !!s.includeSurvey!==!!rec.includeSurvey || s.recipientId !== rec.id || s.digest !== fingerprint(rec)
     ) throw conflict("발송 조건이 변경되었습니다.");
     const [delivery] = await tx.select().from(deliveries).where(eq(deliveries.approvalId, a.id));
     return { r, a, rec, s, delivery, self: r.createdBy === staff || a.requestedBy === staff };
@@ -166,10 +173,10 @@ export class ReportSending {
         replyTo: rec.replyTo,
         subject: rec.subject,
         source: rec.source,
-        mode: s.mode,
+        mode: s.mode, includeSurvey:!!s.includeSurvey,surveyReason:s.surveyReason,
         proof: proof(s),
         delivery: delivery?.state,
-        reason: a.decisionReason ?? a.closedReason,
+        reason: delivery?.errorClass==="survey_changed"?"설문 수신 조건이 바뀌었습니다. 새 발송 결재를 요청해 주세요.":a.decisionReason ?? a.closedReason,
       };
     });
   }
@@ -221,14 +228,16 @@ export class ReportSending {
       }
     });
     if (work) {
-      let state: string;
+      let state: string, surveyChanged=false;
       try {
-        state = await this.send(work.rec, work.bytes, work.messageId, work.rev);
+        const link=work.rec.includeSurvey?await this.surveys.issue(id):undefined;
+        surveyChanged=work.rec.includeSurvey && !link;
+        state = surveyChanged?"failed":await this.send(work.rec, work.bytes, work.messageId, work.rev,link);
       } catch {
         state = "review";
       }
       await this.db.transaction(async (tx) => {
-        const changed = await tx.update(deliveries).set({ state, resultAt: new Date().toISOString() }).where(
+        const changed = await tx.update(deliveries).set({ state,...(surveyChanged&&{errorClass:"survey_changed"}), resultAt: new Date().toISOString() }).where(
           and(eq(deliveries.id, work.id), eq(deliveries.state, "sending")),
         ).returning({ id: deliveries.id });
         if (changed.length) {
@@ -239,13 +248,26 @@ export class ReportSending {
             staff,
             "update",
             "보고서 " + work.rev + "판 " +
-              ({ accepted: "메일 서버 접수", failed: "메일 거절", off: "메일 꺼짐" }[state] ??
+              ({ accepted: "메일 서버 접수", failed: surveyChanged?"수신 조건 변경 · 발송 보류":"메일 거절", off: "메일 꺼짐" }[state] ??
                 "메일 접수 확인 필요"),
           );
         }
       });
     }
     return this.detail(id, staff);
+  }
+  withdraw(id:string,staff:string){
+    return this.db.transaction(async tx=>{
+      const [hint]=await tx.select({reportId:approvals.visitReportId}).from(approvals).where(eq(approvals.id,id));
+      if(!hint?.reportId)throw missing();
+      const {v,me}=await scopedReport(tx,hint.reportId,staff);
+      const [a]=await tx.select().from(approvals).where(eq(approvals.id,id)).for("update");
+      if(me.role!=="owner"&&a.requestedBy!==staff)throw denied();
+      if(a.state==="closed")return;
+      if(a.state!=="pending")throw conflict("대기 중인 발송 요청만 철회할 수 있습니다.");
+      await tx.update(approvals).set({state:"closed",closedAt:new Date().toISOString(),closedReason:"발송 요청 철회"}).where(eq(approvals.id,id));
+      await auditVisit(tx,"visit",v.id,staff,"update","보고서 발송 요청 철회");
+    });
   }
   async manual(id: string, staff: string) {
     return this.db.transaction(async (tx) => {

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { PDFDocument } from "pdf-lib";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import {
-  erpActivity,
+  erpActivity,serviceRequests,
   erpApprovals,
   erpClients,
   erpSiteAssets,
@@ -636,4 +636,14 @@ test("같은 키 동시 업로드는 한 사진을 반환하고 저장된 바이
   assert.equal(s.rows(fieldPhotos).length,1);
   assert.equal(s.rows(fieldPhotos)[0].state,"ready");
   assert.equal(s.blobs.size,2);
+});
+
+test("요청 사진 네 장을 동시에 올리면 세 장만 보관하고 다른 현장 요청에서 읽을 수 없다",async()=>{
+  const s=setup(),id=randomUUID(),otherId=randomUUID(),parent={kind:"request" as const,id},j=jpeg();
+  s.rows(serviceRequests).push({id,siteId:s.site,assignedTo:s.member,createdBy:s.member,state:"received"},
+    {id:otherId,siteId:randomUUID(),assignedTo:s.member,createdBy:s.member,state:"received"});
+  const attempts=await Promise.allSettled(Array.from({length:4},()=>s.photos.upload(parent,s.member,s.meta(),j,j)));
+  assert.equal(attempts.filter(r=>r.status==="fulfilled").length,3);
+  const stored=s.rows(fieldPhotos);assert.equal(stored.length,3);assert.ok(stored.every(p=>p.requestId===id&&p.state==="ready"));
+  await assert.rejects(s.photos.stream({kind:"request",id:otherId},s.member,stored[0].id,true));
 });

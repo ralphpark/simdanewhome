@@ -155,6 +155,12 @@ export function visitBotRoutes(store: ErpStore, linked: (user: unknown) => Promi
     dm = store.visitReminders,
     id = (req: Request) => uuid.parse(req.params.id),
     attempt = z.number().int().min(1).max(4);
+  r.get("/find_service_requests",visitHandler(async(req,res)=>{
+    const me=await linked(req.get("X-ERP-Slack-User-Id"));
+    const {page}=z.object({page:z.coerce.number().int().min(1).max(50000).default(1)}).strict().parse(req.query);
+    const result=await store.requests.toolRows(me,(page-1)*20,20);
+    await store.requests.log(me.id,"Slack 고객 요청 조회 · "+result.items.length+"건");res.json(result);
+  }));
   r.get(
     "/find_visits",
     visitHandler(async (req, res) => {

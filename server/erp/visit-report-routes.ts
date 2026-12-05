@@ -88,14 +88,18 @@ export function reportRoutes(store: ErpStore) {
       ),
     );
   }
+  router.post(approval+"/withdraw",handle(async(req,res)=>{
+    z.object({}).strict().parse(req.body);await mail.withdraw(uuid.parse(req.params.id),res.locals.erpStaff.id);res.json({saved:true});
+  }));
   router.post(
     approval + "/manual",
     handle(async (req, res) =>
       res.json(await mail.manual(uuid.parse(req.params.id), res.locals.erpStaff.id))
     ),
   );
-  for (const kind of ["visit", "asset"] as const) {
-    const path = "/" + kind + "s/:id/photos";
+  router.post(report+"/survey-preview",handle(async(req,res)=>{const {address,mode}=z.object({address:z.union([z.string().email().max(254),z.literal("")]),mode:z.enum(["manual","smtp"])}).strict().parse(req.body);res.json(await mail.preview(uuid.parse(req.params.id),res.locals.erpStaff.id,address,mode));}));
+  for (const kind of ["visit", "asset", "request"] as const) {
+    const path = (kind==="request"?"/service-requests":"/"+kind+"s")+"/:id/photos";
     router.get(
       path,
       handle(async (req, res) =>

@@ -1,3 +1,5 @@
+import { Surveys } from "./surveys";
+import { ServiceRequests } from "./service-requests";
 import { VisitExtras } from "./visit-extras";
 import { VisitReports } from "./visit-reports";
 import { ReportSending } from "./visit-report-send";
@@ -58,7 +60,7 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "visit_rule" | "closed_day" | "visit_extra" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
+type Entity = Exclude<ActivityEntry["entity"], "service_request" | "visit_survey" | "visit" | "site_asset" | "visit_rule" | "closed_day" | "visit_extra" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
@@ -66,6 +68,8 @@ type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
   extras: VisitExtras;
   reports: VisitReports;
+  surveys:Surveys;
+  requests:ServiceRequests;
   reportSending:ReportSending;
   drive: DriveService;
   subscriptions: SubscriptionService;
@@ -222,6 +226,8 @@ const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 export class DrizzleErpStore implements ErpStore {
   readonly extras: VisitExtras;
   readonly reports:VisitReports;
+  readonly requests:ServiceRequests;
+  readonly surveys:Surveys;
   readonly reportSending:ReportSending;
   readonly drive: DriveService;
   readonly subscriptions: SubscriptionService;
@@ -239,7 +245,9 @@ export class DrizzleErpStore implements ErpStore {
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
     this.drive = new DriveService(db);
     this.reports=new VisitReports(db,undefined,this.drive);
-    this.reportSending=new ReportSending(db);
+    this.surveys=new Surveys(db);
+    this.requests=new ServiceRequests(db);
+    this.reportSending=new ReportSending(db,undefined,undefined,this.surveys);
     this.subscriptions = new SubscriptionService(db);
     this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);

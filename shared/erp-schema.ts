@@ -675,7 +675,7 @@ export const erpVisitProgress=pgTable("erp_visit_generation",{
   foreignKey({ name: "erp_visit_generation_contract_id_fkey", columns: [t.contractId], foreignColumns: [subscriptionTerms.contractId] }),
   index("erp_visit_generation_queue").on(t.attemptedAt,t.contractId)]).enableRLS();
 export const erpVisits = pgTable("erp_visits", {
-  ruleId:uuid("rule_id"),occurrenceKey:text("occurrence_key"),nominalOn:date("nominal_on"),reviewReason:text("review_reason"),assignmentReview:boolean("assignment_review").notNull().default(false),
+  surveyEligible:boolean("survey_eligible").notNull().default(false),ruleId:uuid("rule_id"),occurrenceKey:text("occurrence_key"),nominalOn:date("nominal_on"),reviewReason:text("review_reason"),assignmentReview:boolean("assignment_review").notNull().default(false),
   ...recordColumns(),clientId:uuid("client_id").notNull(),siteId:uuid("site_id").notNull(),contractId:uuid("contract_id"),
   siteConfirmedBy:uuid("site_confirmed_by"),siteConfirmReason:text("site_confirm_reason"),
   assignedTo:uuid("assigned_to").notNull(),purpose:text("purpose"),
@@ -772,6 +772,7 @@ export const fieldPhotos = pgTable("erp_field_photos", {
   siteId: uuid("site_id").notNull(),
   visitId: uuid("visit_id"),
   assetId: uuid("asset_id"),
+  requestId: uuid("service_request_id"),
   itemId: uuid("item_id"),
   objectKey: text("object_key").unique("erp_field_photos_object_key_key").notNull(),
   reportKey: text("report_object_key").unique("erp_field_photos_report_object_key_key").notNull(),
@@ -797,6 +798,7 @@ export const fieldPhotos = pgTable("erp_field_photos", {
   foreignKey({ name: "erp_field_photos_visit_id_site_id_fkey", columns: [t.visitId, t.siteId], foreignColumns: [erpVisits.id, erpVisits.siteId] }),
   foreignKey({ name: "erp_field_photos_asset_id_site_id_fkey", columns: [t.assetId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
   foreignKey({ name: "erp_field_photos_item_id_site_id_fkey", columns: [t.itemId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  foreignKey({ name:"erp_photo_request_fk", columns:[t.requestId,t.siteId],foreignColumns:[serviceRequests.id,serviceRequests.siteId] }),
   index("erp_photo_key_history").on(t.key),
   uniqueIndex("erp_photo_active_key").on(t.key).where(sql`state IN ('reserved','ready')`),
   uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state='ready'`),
@@ -926,3 +928,56 @@ export const visitExtras = pgTable(
     uniqueIndex("erp_extra_one_correction").on(t.correctsId).where(sql`archived_at IS NULL`),
   ],
 ).enableRLS();
+
+export const serviceRequests = pgTable("erp_service_requests", {
+  id: uuid("id").defaultRandom().primaryKey(), siteId: uuid("site_id").notNull(), clientId: uuid("client_id").notNull(),
+  assignedTo: uuid("assigned_to").notNull(), createdBy: uuid("created_by").notNull(),
+  receivedAt: time("received_at").notNull().defaultNow(), channel: text("channel",{enum:["phone","email","kakao","web"]}).notNull(),
+  sourceKind: text("source_kind"), sourceId: text("source_id"), key: uuid("creation_key").notNull().unique("erp_service_requests_creation_key_key"),
+  inputHash: text("input_hash").notNull(), body:text("body"), priority:text("priority",{enum:["normal","urgent"]}).notNull(),
+  state:text("state",{enum:["received","scheduled","resolved","closed"]}).notNull().default("received"),
+  result:text("result"), remoteReason:text("remote_reason"), replyVia:text("reply_via"), repliedAt:time("replied_at"),
+  repliedBy:uuid("replied_by"), replySummary:text("reply_summary"), closeReason:text("close_reason"), closedAt:time("closed_at"),
+  previousId:uuid("previous_id"), purgedAt:time("purged_at"), version:integer("version").notNull().default(1),
+},t=>[
+  unique("erp_request_web_source").on(t.sourceKind,t.sourceId),unique("erp_request_site_pair").on(t.id,t.siteId),
+  foreignKey({name:"erp_request_site_client",columns:[t.siteId,t.clientId],foreignColumns:[erpSites.id,erpSites.clientId]}),
+  foreignKey({name:"erp_request_assignee",columns:[t.assignedTo],foreignColumns:[erpStaff.id]}),
+  foreignKey({name:"erp_request_creator",columns:[t.createdBy],foreignColumns:[erpStaff.id]}),
+  foreignKey({name:"erp_request_responder",columns:[t.repliedBy],foreignColumns:[erpStaff.id]}),
+  foreignKey({name:"erp_request_previous",columns:[t.previousId,t.siteId],foreignColumns:[t.id,t.siteId]}),
+  index("erp_request_queue").on(t.assignedTo,t.state,t.receivedAt),
+]).enableRLS();
+export const requestVisits=pgTable("erp_request_visits",{
+  requestId:uuid("request_id").notNull(), visitId:uuid("visit_id").notNull(), siteId:uuid("site_id").notNull(),
+  linkedAt:time("linked_at").notNull().defaultNow(),releasedAt:time("released_at"),
+},t=>[primaryKey({name:"erp_request_visits_pkey",columns:[t.requestId,t.visitId]}),
+  foreignKey({name:"erp_request_link_request",columns:[t.requestId,t.siteId],foreignColumns:[serviceRequests.id,serviceRequests.siteId]}),
+  foreignKey({name:"erp_request_link_visit",columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]}),
+  uniqueIndex("erp_request_one_visit").on(t.requestId).where(sql`released_at IS NULL`),
+  index("erp_requests_by_visit").on(t.visitId),
+]).enableRLS();
+export const visitSurveys=pgTable("erp_visit_surveys",{
+  id:uuid("id").defaultRandom().primaryKey(),visitId:uuid("visit_id").notNull(),reportId:uuid("report_id").notNull(),
+  approvalId:uuid("approval_id").notNull().unique("erp_visit_surveys_approval_id_key"), contractId:uuid("contract_id"),month:date("visit_month"),
+  state:text("state",{enum:["reserved","released","open","answered","revoked","expired"]}).notNull(),
+  tokenHash:text("token_hash").unique("erp_visit_surveys_token_hash_key"),expiresAt:time("expires_at"),
+  score:integer("score"),comment:text("comment"),answeredAt:time("answered_at"),purgedAt:time("purged_at"),
+  taskId:uuid("task_id").unique("erp_visit_surveys_task_id_key"),
+},t=>[
+  foreignKey({name:"erp_survey_report",columns:[t.reportId,t.visitId],foreignColumns:[visitReports.id,visitReports.visitId]}),
+  foreignKey({name:"erp_survey_approval",columns:[t.reportId,t.approvalId],foreignColumns:[erpApprovals.visitReportId,erpApprovals.id]}),
+  foreignKey({name:"erp_survey_contract",columns:[t.contractId],foreignColumns:[subscriptionTerms.contractId]}),
+  foreignKey({name:"erp_survey_task",columns:[t.taskId],foreignColumns:[erpTasks.id]}),
+  uniqueIndex("erp_survey_one_visit").on(t.visitId).where(sql`state<>'released'`),
+  uniqueIndex("erp_survey_recurring_month").on(t.contractId,t.month).where(sql`contract_id IS NOT NULL AND state<>'released'`),
+]).enableRLS();
+export const surveyOptOuts=pgTable("erp_survey_opt_outs",{
+  id:uuid("id").defaultRandom().primaryKey(),siteId:uuid("site_id").notNull(),fingerprint:text("fingerprint").notNull(),
+  recordedBy:uuid("recorded_by").notNull(),recordedAt:time("recorded_at").notNull().defaultNow(),
+  releasedAt:time("released_at"),releasedBy:uuid("released_by"),releaseReason:text("release_reason"),
+},t=>[foreignKey({name:"erp_opt_site",columns:[t.siteId],foreignColumns:[erpSites.id]}),
+  foreignKey({name:"erp_opt_recorder",columns:[t.recordedBy],foreignColumns:[erpStaff.id]}),
+  foreignKey({name:"erp_opt_releaser",columns:[t.releasedBy],foreignColumns:[erpStaff.id]}),
+  uniqueIndex("erp_survey_opt_active").on(t.siteId,t.fingerprint).where(sql`released_at IS NULL`),
+]).enableRLS();

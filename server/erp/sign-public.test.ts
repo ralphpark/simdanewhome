@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {chrome,chrome360} from "./test-helpers/chrome-360";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { sendSignMail } from "./sign-mail";
@@ -119,80 +118,12 @@ test("인스턴스 간 DB 버킷은 열람 분당 10·제출 분당 3이고 원 
     assert.equal(await b.limit(kind, "ip/127.0.0.1"), false);
   }
 });
-const chrome = [
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-].find(existsSync);
 test("로컬 Chrome 360px에서 내용 열람·타자 서명·완료 PDF 내려받기", {
   skip: chrome ? false : "Chrome 미설치",
   timeout: 30000,
 }, async (t) => {
-  const { s, inv, origin, paths } = await local(t), dir = mkdtempSync(join(tmpdir(), "sign-chrome-"));
-  const child = spawn(chrome!, [
-    "--headless",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-background-networking",
-    "--disable-component-update",
-    "--disable-extensions",
-    "--disable-sync",
-    "--remote-debugging-pipe",
-    "--user-data-dir=" + dir,
-    "--proxy-server=http://127.0.0.1:9",
-    "--proxy-bypass-list=127.0.0.1",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-    "about:blank",
-  ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-  const exited = once(child, "exit");
-  t.after(async () => {
-    if (child.exitCode === null) child.kill();
-    await exited;
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-  });
-  const reader = child.stdio[4] as import("stream").Readable, writer = child.stdio[3] as import("stream").Writable;
-  let seq = 0, pending = "", sid: string | undefined;
-  const wait = new Map<number, (val: any) => void>();
-  reader.setEncoding("utf8");
-  reader.on("data", (chunk) => {
-    pending += chunk;
-    const frames = pending.split("\0");
-    pending = frames.pop()!;
-    for (const frame of frames) {
-      const msg = JSON.parse(frame);
-      if (msg.id) {
-        wait.get(msg.id)?.(msg);
-        wait.delete(msg.id);
-      }
-    }
-  });
-  async function cmd(method: string, params = {}) {
-    const id = ++seq;
-    const p = new Promise<any>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(Error(method + " 시간 초과")), 7000);
-      wait.set(id, (v) => {
-        clearTimeout(timeout);
-        v.error ? reject(Error(v.error.message)) : resolve(v.result);
-      });
-    });
-    writer.write(JSON.stringify({ id, method, params, sessionId: sid }) + "\0");
-    return p;
-  }
-  const { targetId } = await cmd("Target.createTarget", { url: "about:blank" });
-  sid = (await cmd("Target.attachToTarget", { targetId, flatten: true })).sessionId;
-  await cmd("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, mobile: true, deviceScaleFactor: 2 });
-  async function evaluate(expression: string) {
-    const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description);
-    return r.result.value;
-  }
-  async function rendered(selector: string) {
-    for (let n = 0; n < 100; n++) {
-      if (await evaluate("!!document.querySelector(" + JSON.stringify(selector) + ")")) return;
-      await delay(35);
-    }
-    throw Error("화면 확인 실패 " + selector + " " + await evaluate("document.body.innerText"));
-  }
+  const {s,inv,origin,paths}=await local(t),browser=await chrome360(t);
+  const {cmd,evaluate,rendered,dir}=browser;
   await cmd("Page.navigate", { url: origin + "/sign#" + inv.token });
   await rendered("#open:not(:disabled)");
   assert.ok(await evaluate("location.hash.length>1"));
@@ -235,14 +166,14 @@ test("로컬 Chrome 360px에서 내용 열람·타자 서명·완료 PDF 내려�
     if (!opened) await delay(40);
   }
   assert.ok(opened, "완료 PDF 별도 탭 열기");
-  const previous = sid;
+  const previous = browser.session;
   const viewer = (await cmd("Target.attachToTarget", { targetId: opened, flatten: true })).sessionId;
   let painted = false;
   for (let n = 0; n < 24 && !painted; n++) {
-    sid = viewer;
+    browser.session = viewer;
     assert.equal(await evaluate("document.contentType"), "application/pdf");
     const screen = await cmd("Page.captureScreenshot", { format: "png" });
-    sid = previous;
+    browser.session = previous;
     // 문서의 흰 종이와 초록색 심다 견적 글자가 실제 뷰어에 그려졌는지 확인한다.
     painted = await evaluate(
       `(async()=>{const img=new Image();img.src="data:image/png;base64,"+${JSON.stringify(screen.data)};

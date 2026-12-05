@@ -614,6 +614,7 @@ function OpportunityForm({ row, me, onMoveEnd }: { row?: Detail; me: Viewer; onM
             )
             : row && (
               <>
+                {row.sourceId && (row.source==="booking"||row.source==="b2b") && !row.archivedAt && <ErpLink href={"/erp/service-requests/new?"+new URLSearchParams({source:row.source+"/"+row.sourceId,site:row.siteId??""})}>고객 요청으로 옮겨 접수</ErpLink>}
                 <DriveFiles entity="opportunity" id={row.id} canAttach={canManage} archived={!!row.archivedAt}/>
                 <OpportunityQuotes id={row.id} canCreate={!!row.clientId && !row.archivedAt}/>
               <dl className="crm-facts">

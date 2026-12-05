@@ -86,6 +86,7 @@ function contract(description: string, keys: Field[], paged = true, required: Fi
   };
 }
 export const contracts = {
+  find_service_requests:contract("담당 고객 요청의 현장·접수 상태와 상세 링크를 조회합니다.",[]),
   find_visits:contract("오늘 또는 이번 주 현장 방문 일정을 조회합니다.",["period","assignedTo"]),
   find_subscriptions: contract("정기관리 구독의 월 합계·방문 주기·기간·상태를 조회합니다.", ["name"]),
   find_quotes: contract("견적 번호·판·월 합계 또는 단건 총액·유효일·서명 진행 상태를 조회합니다.", ["name"]),

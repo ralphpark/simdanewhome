@@ -119,7 +119,7 @@ function scope(me: Me) {
 }
 export async function auditVisit(
   tx: BillingTx,
-  entity: "site_asset" | "visit",
+  entity: "site_asset" | "visit" | "service_request" | "visit_survey",
   id: string,
   me: string,
   action: "create" | "update" | "read",

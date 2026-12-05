@@ -55,6 +55,11 @@ try {
   const firstRoute=path=>routes.find(r=>r.handle==="filesystem" || r.src && new RegExp(r.src).test(path));
   for (const path of ["/sign","/sign/","/sign/잘못된주소","/sign/one/two"]) assert.equal(firstRoute(path).dest,"/api");
   for (const name of ["sign.js","sign.css"]) assert.equal(firstRoute("/sign-assets/"+name).handle,"filesystem");
+  for(const path of ["/survey","/survey/","/survey/invalid"])assert.equal(firstRoute(path).dest,"/api");
+  for(const file of ["survey.js","survey.css"]){
+    assert.equal(firstRoute("/survey-assets/"+file).handle,"filesystem");
+    assert.ok(fs.statSync(join(".vercel/output/static/survey-assets",file)).size>0);
+  }
   const pickerRoute=firstRoute("/erp-drive-picker.html");
   assert.equal(pickerRoute.headers["Content-Security-Policy"],"frame-ancestors 'self'");
   assert.equal(pickerRoute.headers["X-Frame-Options"],"SAMEORIGIN");

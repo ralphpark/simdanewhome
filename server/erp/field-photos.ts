@@ -1,3 +1,4 @@
+import { requestScope } from "./service-requests";
 import { randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { del, get, put } from "@vercel/blob";
@@ -38,8 +39,13 @@ export async function visitScope(tx: Tx, id: string, staffId: string, mode: "sha
   return { v, me };
 }
 export const photoCaps = { visit: 8, asset: 1, request: 3 } as const;
-export type Parent = { kind: "visit" | "asset"; id: string };
+export type Parent = { kind: "visit" | "asset" | "request"; id: string };
 async function photoScope(tx: Tx, parent: Parent, staffId: string, write: boolean) {
+  if(parent.kind==="request"){
+    const {r}=await requestScope(tx,parent.id,staffId,write);
+    if(write && r.state==="closed")throw conflict("종결한 요청입니다.");
+    return {site:r.siteId,items:[],excluded:[]};
+  }
   if (parent.kind === "visit") {
     const { v, me } = await visitScope(tx, parent.id, staffId, write ? "update" : "share");
     const [draft] = await tx.select().from(visitChecks).where(eq(visitChecks.visitId, v.id));
@@ -66,7 +72,7 @@ export const activePhoto = () =>
     eq(photos.state, "ready"),
     and(eq(photos.state, "reserved"), gt(photos.createdAt, new Date(Date.now() - 86400000).toISOString())),
   );
-const onParent = (p: Parent) => p.kind === "visit" ? eq(photos.visitId, p.id) : eq(photos.assetId, p.id);
+const onParent = (p: Parent) => p.kind === "visit" ? eq(photos.visitId, p.id) : p.kind==="request"?eq(photos.requestId,p.id):eq(photos.assetId, p.id);
 const occupiedPhotos = (tx: Tx, p: Parent) => tx.select({ id: photos.id }).from(photos).where(
   and(onParent(p), isNull(photos.archivedAt), isNull(photos.releasedAt), activePhoto()),
 );
@@ -143,6 +149,7 @@ export class FieldPhotos {
   async upload(p: Parent, staff: string, meta: PhotoMeta, original: Buffer, small: Buffer) {
     const token = this.token();
     meta = photoMeta.parse(meta);
+    if(p.kind==="request" && (meta.include||meta.itemId))throw conflict("요청 사진은 요청에만 연결할 수 있습니다.");
     const archive = cleanFieldJpeg(original, 1600), report = cleanFieldJpeg(small, 1024);
     const hash = sha256(archive),
       reportHash = sha256(report),
@@ -173,6 +180,7 @@ export class FieldPhotos {
         id,
         siteId: scope.site,
         visitId: p.kind === "visit" ? p.id : null,
+        requestId:p.kind==="request"?p.id:null,
         assetId: p.kind === "asset" ? p.id : null,
         itemId: meta.itemId,
         objectKey: prefix + "/archive.jpg",
@@ -269,7 +277,7 @@ export class FieldPhotos {
         if (log) {
           await auditVisit(
             tx,
-            p.kind === "visit" ? "visit" : "site_asset",
+            p.kind === "visit" ? "visit" : p.kind==="request"?"service_request":"site_asset",
             p.id,
             staff,
             "read",

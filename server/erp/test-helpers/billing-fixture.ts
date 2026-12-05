@@ -16,14 +16,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {serviceRequests,requestVisits,visitSurveys,surveyOptOuts,visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [serviceRequests,requestVisits,visitSurveys,surveyOptOuts,visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -214,6 +214,17 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
             for (const ctx of contexts) {
               const r = ctx[tab];
               if (kind !== "select") {
+                if(kind==="update" && table===erpVisits && changes.state){
+                  if(changes.state==="done" && r.state!=="done")r.surveyEligible=true;
+                  if(["cancelled","missed"].includes(changes.state)) for(const link of all[name(requestVisits)].filter(x=>x.visitId===r.id&&!x.releasedAt)){
+                    link.releasedAt=new Date().toISOString();
+                    const req=all[name(serviceRequests)].find(x=>x.id===link.requestId);
+                    if(req?.state==="scheduled"){req.state="received";req.version++;}
+                  }
+                }
+                if(kind==="update" && table===erpApprovals && ["closed","rejected"].includes(changes.state)){
+                  for(const s of all[name(visitSurveys)].filter(x=>x.approvalId===r.id&&x.state==="reserved"))s.state="released";
+                }
                 if (kind === "update" && table === erpBills) {
                   const next = { ...r, ...changes };
                   const lines = next.lineItems ?? [{ name: next.itemName, supplyAmount: next.supplyAmount }];

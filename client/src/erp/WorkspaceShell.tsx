@@ -1,3 +1,4 @@
+import {UrgentRequests} from "./ServiceRequests";
 import {TodayVisits} from "./Visits";
 import {TodayTasks} from "./Crm";
 import { PaypleCard } from "./Payple";
@@ -78,6 +79,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
           ? <ErpLink key={key} href={key==="settings" && me.role!=="owner" ? claudePath : path} className="erp-launch-app" aria-label={name}>{content}</ErpLink>
           : <button key={key} type="button" className="erp-launch-app" aria-disabled="true" aria-label={name + ", " + reason}>{content}</button>;
       })}</nav>
+      {!search && <UrgentRequests/>}
       {!search && <TodayVisits/>}
       {!search && <TodayTasks owner={me.role==="owner"}/>}
       {!search && <TodayFinance/>}

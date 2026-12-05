@@ -12,6 +12,11 @@ export async function maintainFieldReports(db: BillingDb, photos: FieldPhotos) {
       );
       await tx.execute(sql`SELECT public.erp_purge_field_reports()`);
     });
+    await job.transaction(async tx=>{
+      await tx.execute(sql`UPDATE public.erp_service_requests SET body=NULL,result=NULL,remote_reason=NULL,reply_summary=NULL,close_reason=NULL,purged_at=now() WHERE closed_at<now()-interval '1 year' AND purged_at IS NULL`);
+      await tx.execute(sql`UPDATE public.erp_visit_surveys SET comment=NULL,purged_at=now() WHERE answered_at<now()-interval '1 year' AND purged_at IS NULL`);
+      await tx.execute(sql`UPDATE public.erp_visit_surveys SET state='expired' WHERE state='open' AND expires_at<=now()`);
+    });
     if (photos.enabled()) {
       const rows = await job.select().from(fieldPhotos).where(eq(fieldPhotos.state, "purging")).limit(32);
       for (const row of rows) await photos.purge(row);

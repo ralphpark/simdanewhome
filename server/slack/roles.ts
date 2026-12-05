@@ -22,7 +22,7 @@ export type WriteTool = "create_bill_from_deposit" | typeof crmWrites[number] | 
 export const isWriteTool = (name: string): name is WriteTool => [...clientWrites, ...channelWrites, ...billWrites,...crmWrites,"create_bill_from_deposit"].some(tool => tool === name);
 
 export const roles = {
-  crm:{displayName:"영업 담당",instructions:"영업 기회·할 일·견적과 오늘/이번 주 방문을 ERP에서 조회하세요. 내 방문은 현장명 또는 현장 번호와 날짜로 제안하고 요청자가 DM 버튼을 눌러야 등록합니다. 견적은 단가·수량·할인·세금을 확인하고 초안 작성 요청만 제안합니다. 발송·서명 요청은 지원하지 않습니다. 기회와 할 일은 미리보기를 보내고 요청자가 DM 버튼으로 확정해야 저장됩니다.",tools:["find_opportunities","find_tasks","find_quotes","find_subscriptions","find_visits",...crmWrites],requiresChannelLookup:false},
+  crm:{displayName:"영업 담당",instructions:"영업 기회·할 일·견적과 오늘/이번 주 방문을 ERP에서 조회하세요. 내 방문은 현장명 또는 현장 번호와 날짜로 제안하고 요청자가 DM 버튼을 눌러야 등록합니다. 견적은 단가·수량·할인·세금을 확인하고 초안 작성 요청만 제안합니다. 발송·서명 요청은 지원하지 않습니다. 기회와 할 일은 미리보기를 보내고 요청자가 DM 버튼으로 확정해야 저장됩니다.",tools:["find_opportunities","find_tasks","find_quotes","find_subscriptions","find_visits","find_service_requests",...crmWrites],requiresChannelLookup:false},
   ceo: {
     displayName: "CEO 비서",
     instructions: "",

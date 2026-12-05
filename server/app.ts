@@ -26,6 +26,7 @@ import { db, pool } from "./db";
 import { DrizzleErpStore } from "./erp/store";
 import { createErpRouter, workspaceError } from "./erp/workspace-routes";
 
+import { surveyPublic } from "./erp/survey-public";
 import { signPublic } from "./erp/sign-public";
 import { apiLogger } from "./api-logging";
 import { installBodyParsers } from "./body-parsers";
@@ -63,6 +64,7 @@ registerTaxInvoiceRoutes(
 const secret = process.env.SESSION_SECRET!;
 const access = new McpAccess(pool, secret);
 app.use(signPublic(erpStore.signing, secret, (kind, key) => access.limit(kind, key), undefined, id=>erpStore.drive.enqueueSigned(id)));
+app.use(surveyPublic(erpStore.surveys,(kind,key)=>access.limit(kind,key)));
 installBodyParsers(app);
 
 app.use(apiLogger(log));

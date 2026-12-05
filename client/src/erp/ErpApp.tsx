@@ -1,3 +1,4 @@
+import {RequestNew,RequestRecord,RequestsBoard,SurveyResults} from "./ServiceRequests";
 import {ExtraReview} from "./VisitExtras";
 import {ReportApproval} from "./VisitReports";
 import {VisitCalendar,VisitRecord} from "./Visits";
@@ -80,7 +81,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
   useLayoutEffect(() => {
     session.updateStaff(current, isEditing(), warnRoleChange);
     if (current.role !== me.role && current.role === "member") {
-      cache.removeQueries({ predicate: ({queryKey})=>/^(visits|sites\/[^/]+\/assets)/.test(String(queryKey[0])) });
+      cache.removeQueries({ predicate: ({queryKey})=>/^(surveys|service-requests|visits|sites\/[^/]+\/assets)/.test(String(queryKey[0])) });
       cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|bank\/|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
     }
     setMe(current);
@@ -96,6 +97,10 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/bank/:view?">{p => <BankPage key={me.id + me.role + location} view={p.view} owner={me.role === "owner"} />}</Route>
       <Route path="/erp/receivables/:clientId?">{p=><ReceivablesPage key={p.clientId} clientId={p.clientId}/>}</Route>
       {me.role==="owner"&&<Route path="/erp/visit-extra-review"><ExtraReview/></Route>}
+      <Route path="/erp/service-requests"><RequestsBoard/></Route>
+      <Route path="/erp/service-requests/new"><RequestNew me={me}/></Route>
+      <Route path="/erp/service-requests/:id">{p=><RequestRecord key={p.id} id={p.id}/>}</Route>
+      {me.role==="owner"&&<Route path="/erp/surveys/:id?">{p=><SurveyResults key={p.id} id={p.id}/>}</Route>}
       <Route path="/erp/visits"><VisitCalendar me={me}/></Route>
       <Route path="/erp/visits/:id">{p=><VisitRecord key={p.id+me.role} id={p.id} me={me}/>}</Route>
       <Route path="/erp/contracts"><ContractList/></Route>

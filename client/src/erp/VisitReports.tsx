@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { VisitReports } from "../../../server/erp/visit-reports";
 import type { ReportSending } from "../../../server/erp/visit-report-send";
 import { type CheckInput, checks, type PhotoMeta, results } from "@shared/erp-visit-report";
@@ -34,7 +34,7 @@ const modes: Record<string, string> = {
   uploading: "사본 확인 중",
 };
 const err = (e: unknown) => e instanceof Error ? e.message : "다시 시도해 주세요.";
-function Cameras({ pick, disabled }: { pick: (f: File) => void; disabled: boolean }) {
+export function Cameras({ pick, disabled }: { pick: (f: File) => void; disabled: boolean }) {
   return (
     <div className="field-cameras">
       {[true, false].map((camera) => (
@@ -148,6 +148,10 @@ export function VisitReportPanel(
                 {n === 0 && data.check?.frozen && r.hash && <SendForm key={r.id} id={r.id} data={data} />}
                 {data.approvals.filter((a) => a.reportId === r.id).map((a) => (
                   <p key={a.id}>
+                    {a.state==="pending"&&(owner||a.requestedByMe)&&<button disabled={busy} onClick={async()=>{
+                      if(!confirm("보고서 발송 요청을 철회할까요?"))return;
+                      setBusy(true);try{await send("report-approvals/"+a.id+"/withdraw","POST",{});await refresh();}catch(e){setError(err(e));}finally{setBusy(false);}
+                    }}>발송 요청 철회</button>}
                     {owner
                       ? <ErpLink href={"/erp/report-approvals/" + a.id}>발송 결재</ErpLink>
                       : "발송 결재"} · {a.result
@@ -571,19 +575,26 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [key, setKey] = useState(() => crypto.randomUUID());
+  const [address,setAddress]=useState(""),[mode,setMode]=useState("manual"),[surveyReason,setSurveyReason]=useState("수신 주소와 전달 방식을 확인해 주세요.");
+  useEffect(()=>{
+    let live=true;setSurveyReason("설문 조건 확인 중");
+    if(mode!=="smtp"||!address){setSurveyReason(mode==="manual"?"수동 전달은 PDF만 전달합니다.":"업무 수신 주소를 입력해 주세요.");return;}
+    const timer=setTimeout(()=>{void send<{reason:string}>("visit-reports/"+id+"/survey-preview","POST",{address,mode}).then(r=>{if(live)setSurveyReason(r.reason);}).catch(()=>{if(live)setSurveyReason("설문 조건을 확인할 수 없습니다.");});},250);
+    return ()=>{live=false;clearTimeout(timer);};
+  },[address,mode,id,send]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     setBusy(true);
     try {
-      await send("visit-reports/" + id + "/send", "POST", {
+      const response=await send<{surveyReason?:string}>("visit-reports/" + id + "/send", "POST", {
         ...Object.fromEntries(f),
         key,
         verified: true,
-        includeSurvey: false,
+        includeSurvey: mode==="smtp"&&!surveyReason&&f.has("includeSurvey"),
       });
       setKey(crypto.randomUUID());
-      setError("");
+      setError(response.surveyReason??"");
       await refresh();
     } catch (e) {
       setError(err(e));
@@ -596,7 +607,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
       <summary>발송 결재 요청</summary>
       <form className="visit-form" onSubmit={submit} onChange={() => setKey(crypto.randomUUID())}>
         <label>
-          현장 업무 수신 주소<input type="email" name="recipient" list={"candidate-" + id} required />
+          현장 업무 수신 주소<input type="email" name="recipient" onChange={e=>setAddress(e.target.value)} list={"candidate-" + id} required />
         </label>
         <datalist id={"candidate-" + id}>
           {data.candidate && <option value={data.candidate}>서명 견적 수신 후보</option>}
@@ -611,7 +622,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
           제목<input name="subject" defaultValue="[심다] 현장 방문 보고서" required />
         </label>
         <label>
-          전달 방식<select name="mode">
+          전달 방식<select name="mode" onChange={e=>setMode(e.target.value)}>
             <option value="manual">PDF 수동 전달</option>
             {data.smtp && <option value="smtp">이메일</option>}
           </select>
@@ -619,6 +630,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
         <label>
           <input type="checkbox" required />현장 업무 수신처와 사진 제공 범위를 확인했습니다
         </label>
+        {surveyReason?<p>{surveyReason}</p>:<label><input name="includeSurvey" type="checkbox" defaultChecked/>만족도 링크 포함 · 대표 승인 후 발송</label>}
         <button disabled={busy}>이 판의 발송 승인 요청</button>
         {error && <p role="alert">{error}</p>}
       </form>
@@ -656,7 +668,7 @@ export function ReportApproval({ id }: { id: string }) {
     <article className="field-report panel">
       <h1>방문 보고서 발송 결재</h1>
       <ErpLink href={"/erp/visits/" + a.visitId}>방문 열기</ErpLink>
-      <p>{a.rev}판 · {a.mode === "smtp" ? "이메일" : "수동 전달"} · 설문 미포함</p>
+      <p>{a.rev}판 · {a.mode === "smtp" ? "이메일" : "수동 전달"} · {a.includeSurvey?"방문 만족도 설문 포함 · 별점과 한 줄 의견":a.surveyReason||"설문 미포함"}</p>
       <a href={"/api/erp/visit-reports/" + a.reportId + "/pdf"} target="_blank" rel="noreferrer">
         결재 대상 PDF 보기
       </a>

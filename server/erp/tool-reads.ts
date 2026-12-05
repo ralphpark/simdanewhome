@@ -3,6 +3,7 @@ import { subscriptionRow } from "../../shared/erp-subscriptions";
 import { quoteReadRow } from "../../shared/erp-quotes";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import {requestToolRow} from "../../shared/erp-requests";
 import { billReadRow, contracts, type Field, fields, type Tool } from "../../shared/erp-tool-contracts";
 import {
   billingMethods,
@@ -48,7 +49,7 @@ export function toolReads(store: ErpStore) {
 }
 export function permitted(auth: Authority, tool: Tool) {
   return auth.scopes.includes(readScope) &&
-    (tool!=="find_visits"||auth.scopes.includes(visitScope)) && (tool!=="find_subscriptions"||auth.scopes.includes(subscriptionScope)) && (tool!=="find_quotes"||auth.scopes.includes(quoteScope)) &&
+    (!["find_visits","find_service_requests"].includes(tool)||auth.scopes.includes(visitScope)) && (tool!=="find_subscriptions"||auth.scopes.includes(subscriptionScope)) && (tool!=="find_quotes"||auth.scopes.includes(quoteScope)) &&
     (!(tool==="find_opportunities"||tool==="find_tasks") || auth.scopes.includes(crmScope)) &&
     (tool !== "get_payple_balance" || auth.role === "owner" && auth.scopes.includes(paypleScope));
 }
@@ -201,6 +202,7 @@ export async function readTool(
     throw new ReadError("too_large");
   }
   switch (tool) {
+    case "find_service_requests": return list(await store.requests.toolRows({id:auth.staffId,role:auth.role},offset,limit),requestToolRow);
     case "find_visits": return list(await store.visits.toolRows({id:auth.staffId,role:auth.role},q.period??"today",offset,limit,dayKst,q.assignedTo),visitToolRow);
     case "find_subscriptions": return list(await store.subscriptions.toolRows({ id: auth.staffId, role: auth.role },q.name,offset,limit),subscriptionRow);
     case "find_quotes": return list(await store.quotes.toolRows(q.name, offset, limit), quoteReadRow);

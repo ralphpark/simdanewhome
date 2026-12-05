@@ -1,3 +1,4 @@
+import {VisitRequests} from "./ServiceRequests";
 import {VisitExtrasPanel} from "./VisitExtras";
 import {VisitReportPanel,type ReportInfo} from "./VisitReports";
 import { Fragment, type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -135,7 +136,7 @@ function CalendarBody({me, options}: {me:ErpStaff; options:Options}) {
     <div className="visit-page">
       <Breadcrumbs links={[{ text: "현장 일정" }]} />
       <header>
-        <h1>현장 일정</h1>
+        <h1>현장 일정</h1><ErpLink href="/erp/service-requests">현장 요청함</ErpLink>{me.role==="owner"&&<ErpLink href="/erp/surveys">방문 만족도</ErpLink>}
         {me.role==="owner"&&<ErpLink href="/erp/visit-extra-review">추가 작업 대조함</ErpLink>}
         <ErpLink className="erp-primary" href={"/erp/visits/new" + back}>방문 등록</ErpLink>
       </header>
@@ -440,7 +441,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
             {v.nominalOn&&<p>규칙의 원예정일 · {v.nominalOn}</p>}{v.assignmentReview&&<p>배정 확인 필요</p>}{v.reviewReason&&<p>방문 대조 · {v.reviewReason}</p>}
               {v.holiday?.closed&&<p>휴무 확인 · {v.holiday.names.join(" · ")} {v.holiday.previous&&"앞 영업일 제안 "+v.holiday.previous}</p>}{v.holiday?.unknown&&<p>공휴일 미확인</p>}
               {next&&<NextAppointment next={next}/>}{report.data?.history ? <VisitReportPanel id={id} data={report.data} owner={me.role==="owner"} state={v.state}/> : report.isLoading ? <Busy/> : report.error && !visitsPreparing(report.error) ? <Failure error={report.error} retry={report.refetch}/> : <p>방문 보고서 · 도입 전</p>}
-              <VisitExtrasPanel id={id}/>
+              <VisitRequests id={id}/><VisitExtrasPanel id={id}/>
           </>
         )}
         {(fresh || v?.state === "scheduled" || v?.state === "postponed") && (

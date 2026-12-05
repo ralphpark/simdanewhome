@@ -39,6 +39,7 @@ fs.writeFileSync(
     version: 3,
     // 크론은 vercel.json 에서만 등록한다. 여기에도 넣으면 duplicated_cron_job 으로 배포가 거부된다(1ef4c7f).
     routes: [
+      { src: "^/survey(?!-assets(?:/|$)).*$", dest: "/api" },
       { src: "^/sign(?!-assets(?:/|$)).*$", dest: "/api" },
       { src: "^/\\.well-known/oauth-(authorization-server|protected-resource(/api/mcp)?)$", dest: "/api" },
       { src: "^/(api/.*|sitemap\\.xml)$", dest: "/api" },

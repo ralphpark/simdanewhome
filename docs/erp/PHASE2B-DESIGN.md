@@ -106,7 +106,7 @@
 | 처리 완료 | 방문이 끝났을 때 요청별 결과를 별도로 확인한다. ‘병충해 없음, 물주기 조정’ 등 결과를 적는다. 전화 안내만으로 해결된 요청은 방문 없이 사유·결과를 등록할 수 있다. |
 | 종결 | 담당자가 원래 상담 채널에서 회신하고 채널·시각·직원·요약을 기록한다. 승인된 고객용 보고서를 보내면 해당 송달 결과를 참조할 수 있다. 내부 메모를 자동 회신하지 않는다. 회신 불가/철회는 대표가 사유를 기록해 종결한다. 재접수는 이전 요청 ID를 연결한다. |
 
-**현장 QR 공개 접수 폼은 기본 꺼짐.** 사무실에 붙인 QR은 사진을 찍은 사람이 가져갈 수 있다. 고정 링크만으로 현장 식별·내부 방문 조회·사진 업로드까지 허용할 필요가 없다. 첫 배포는 직원 접수와 기존 홈페이지 연락 경로로 운영한다. 후속 채택 여부는 현장별 회수·교체 가능한 불투명 키, 현장/고객 정보 비노출, 공유 속도 제한·스팸 차단·첨부 격리, 피해 시 해당 QR만 비활성화하는 시험 결과로 판단한다. QR 기본값과 운영 확인은 10장에 둔다.
+현장 QR 공개 접수는 도입 안 함 — 후속 판단.
 
 **만족도 한 번.** 완료한 방문 보고서의 발송 미리보기에서 ‘만족도 링크 포함’을 제안한다. 담당자가 수신자를 확인하고 대표가 설문 제목·한 줄 설명·같은 수신처를 **보고서와 함께 승인**하면 같은 SMTP 메일에 링크 하나를 넣는다. 기본값은 방문당 초대 한 번, 정기관리는 같은 계약·실제 방문의 서울 월별 최대 한 번이다. 단건·계약 없는 건은 방문당 한 번이다. 수신 거부·수신 주소 없음·승인 없음·이미 초대됨이면 건너뛰고 이유를 표시한다. 수동 전달은 기본 PDF만 전달한다. ⑤ 이전 완료분에 설문을 소급 발송하지 않는다.
 
@@ -383,48 +383,16 @@ ALTER TABLE public.erp_approvals ADD COLUMN visit_recipient_id uuid,
 
 ### ⑤ 요청·설문 — PHASE2B-05.sql
 
-```sql
-CREATE TABLE public.erp_service_requests (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), site_id uuid NOT NULL, client_id uuid NOT NULL,
-  assigned_to uuid NOT NULL REFERENCES public.erp_staff(id), created_by uuid NOT NULL REFERENCES public.erp_staff(id),
-  received_at timestamptz NOT NULL DEFAULT now(), channel text NOT NULL CHECK(channel IN ('phone','email','kakao','web')),
-  source_id text, creation_key uuid NOT NULL UNIQUE, body text,
-  priority text NOT NULL CHECK(priority IN ('normal','urgent')),
-  state text NOT NULL CHECK(state IN ('received','scheduled','resolved','closed')),
-  result text, reply_via text, replied_at timestamptz, replied_by uuid REFERENCES public.erp_staff(id),
-  close_reason text, previous_id uuid REFERENCES public.erp_service_requests(id), purged_at timestamptz,
-  version integer NOT NULL DEFAULT 1, archived_at timestamptz, UNIQUE(channel,source_id), UNIQUE(id,site_id),
-  FOREIGN KEY(site_id,client_id) REFERENCES public.erp_sites(id,client_id)
-);
-CREATE TABLE public.erp_request_visits (
-  request_id uuid NOT NULL, visit_id uuid NOT NULL, site_id uuid NOT NULL,
-  linked_at timestamptz NOT NULL DEFAULT now(), released_at timestamptz,
-  PRIMARY KEY(request_id,visit_id), FOREIGN KEY(request_id,site_id) REFERENCES public.erp_service_requests(id,site_id),
-  FOREIGN KEY(visit_id,site_id) REFERENCES public.erp_visits(id,site_id)
-);
-CREATE UNIQUE INDEX erp_request_one_visit ON public.erp_request_visits(request_id) WHERE released_at IS NULL;
-ALTER TABLE public.erp_field_photos ADD COLUMN service_request_id uuid,
-  ADD CONSTRAINT erp_photo_request_fk FOREIGN KEY(service_request_id,site_id) REFERENCES public.erp_service_requests(id,site_id),
-  ADD CONSTRAINT erp_photo_parent_2b05 CHECK(num_nonnulls(visit_id,asset_id,service_request_id)=1) NOT VALID;
-ALTER TABLE public.erp_field_photos VALIDATE CONSTRAINT erp_photo_parent_2b05;
-ALTER TABLE public.erp_field_photos DROP CONSTRAINT erp_photo_parent_2b03;
-CREATE TABLE public.erp_visit_surveys (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), visit_id uuid NOT NULL, report_id uuid NOT NULL, approval_id uuid NOT NULL UNIQUE,
-  contract_id uuid REFERENCES public.erp_subscription_terms(contract_id), visit_month date CHECK(extract(day FROM visit_month)=1),
-  state text NOT NULL CHECK(state IN ('reserved','released','open','answered','expired','revoked')),
-  token_hash text UNIQUE CHECK(token_hash ~ '^[0-9a-f]{64}$'), expires_at timestamptz,
-  score smallint CHECK(score BETWEEN 1 AND 5), comment text CHECK(length(comment)<=200), answered_at timestamptz,
-  task_id uuid UNIQUE REFERENCES public.erp_tasks(id), purged_at timestamptz,
-  FOREIGN KEY(report_id,visit_id) REFERENCES public.erp_visit_reports(id,visit_id),
-  FOREIGN KEY(report_id,approval_id) REFERENCES public.erp_approvals(visit_report_id,id),
-  CHECK((contract_id IS NULL)=(visit_month IS NULL)),
-  CHECK(state<>'open' OR (token_hash IS NOT NULL AND expires_at IS NOT NULL)),
-  CHECK((state='answered')=(score IS NOT NULL) AND (score IS NULL)=(answered_at IS NULL))
-);
-CREATE UNIQUE INDEX erp_survey_one_visit ON public.erp_visit_surveys(visit_id) WHERE state<>'released';
-CREATE UNIQUE INDEX erp_survey_recurring_month ON public.erp_visit_surveys(contract_id,visit_month)
-  WHERE contract_id IS NOT NULL AND state<>'released';
-```
+[운영 SQL](PHASE2B-05.sql)은 홈페이지 원 문의를 `bookings.id` 또는 `b2b_proposals.id`로 대조한다. 방문의 `survey_eligible`은 ⑤ 적용 뒤 처음 완료한 경우에만 켜진다.
+
+| 표 또는 제약 | 적용 내용 |
+|---|---|
+| `erp_service_requests` | 생성 키와 원 문의 종류·번호의 고유성을 검사한다. 종결·회신 기록, 이전 요청과 같은 현장인지 대조하는 FK를 둔다. |
+| `erp_request_visits` | 요청·방문에 같은 현장 FK를 적용한다. 요청마다 열린 연결 한 건만 허용하며 방문 취소·미방문 시 연결을 닫고 접수로 되돌린다. |
+| `erp_field_photos.service_request_id` | 방문·대상·요청 중 부모 한 곳을 검증한 뒤 ③ 부모 CHECK를 교체한다. |
+| `erp_visit_surveys` | 보고서·방문·결재 FK, 방문당 및 정기계약 월별 부분 고유 색인, 토큰 해시와 후속 할 일 고유성을 확인한다. |
+| `erp_survey_opt_outs` | 현장과 수신처 지문에 활성 거부 한 건을 허용한다. 해제 근거와 기록 직원을 보존한다. |
+| 공유 속도 제한·활동 | 기존 허용값을 유지하면서 설문 열기·제출과 요청 조회를 추가한다. |
 
 `contract_id,visit_month`는 정기방문의 실제 계약·완료한 서울 방문월에서 서버가 파생하고 저장 전 잠금 검사/트리거로 일치를 강제한다. 단건·무계약은 둘 다 NULL이다. 슬롯 해제는 미발송 예약의 철회만 허용한다. 공개 POST는 유효기간과 미소비 상태를 조건에 넣어 점수·응답 시각·후속 할 일을 원자적으로 기록한다. 예전 응답은 다시 열지 않는다. 수신 거부는 현장과 정규화한 수신 주소의 서버 비밀키 기반 지문을 고유 키로 두고, 기록자·신청일·해제 근거를 보관하는 ⑤ 전용 표를 추가한다. 상태 변경 이력을 보존한다. 속도 제한 종류는 기존 공유 카운터의 허용값을 확장한다. 접수 상태와 열려 있는 방문 연결, 완료 결과/회신자/시각 조건도 같은 거래에서 검사한다.
 
@@ -517,6 +485,8 @@ END $$;
 조사 결과와 실험 조건은 [2B 조사서](PHASE2B-RESEARCH.md)에 있다. 사진 저장은 접두사를 붙인 전용 토큰, 휴일은 설치한 패키지, 지도는 양쪽 웹 링크를 적용한다.
 
 ### 운영 확인
+
+01~04 다음에 [05 SQL](PHASE2B-05.sql)을 적용하고 앱과 99 서버 봇을 배포한다. 서버 전용 `ERP_SURVEY_HMAC_KEY`에 암호학적 난수 32바이트를 64자리 16진수로 등록한다. 키가 없거나 형식이 다르면 요청 업무와 보고서 PDF 발송은 유지하고 설문 초대·응답·수신 거부 지문 생성을 끈다. 수신 거부 지문이 이 키에 연결되므로 재배포에도 같은 값을 유지하고 별도 보관한다. 대표가 테스트 수신처에서 링크를 열어 1회 응답, 저평점 후속 할 일, 수신 거부 후 발송 보류를 대조한다.
 
 알려진 2B 표가 없을 때만 준비 중으로 표시하고 프로세스에서 한 번 경고한다. 반영 리허설에서는 만료·보존 보류 표본으로 소유자의 파기 함수 직접 호출과 일반 UPDATE 차단, 저장된 Drive 사본의 수동 삭제 안내를 함께 확인한다.
 
