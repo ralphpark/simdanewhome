@@ -1,3 +1,4 @@
+import { renderReportPdf } from "./visit-report-pdf";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -18,7 +19,7 @@ import { DriveService } from "./drive";
 import { driveCallback, driveRoutes } from "./drive-routes";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import {
-  driveConnections,
+  visitDriveCopies, visitReports, erpVisits, driveConnections,
   driveCopies,
   driveDestinations,
   driveLinks,
@@ -143,17 +144,19 @@ function setup() {
     if (url.pathname.startsWith("/upload/")) {
       assert.equal(method, "POST");
       const m = JSON.parse(body.split("\r\n\r\n")[1].split("\r\n")[0]);
-      assert.ok(f.rows(driveCopies).some((r) => r.fileId === m.id), "업로드 전에 Google 파일 ID 커밋");
+      assert.ok([...f.rows(driveCopies),...f.rows(visitDriveCopies)].some((r) => r.fileId === m.id), "업로드 전에 Google 파일 ID 커밋");
       assert.equal(url.searchParams.get("supportsAllDrives"), "true");
       assert.match(url.searchParams.get("fields")!, /sha256Checksum/);
       allocated.push(m.id);
       if (uploadError) return json({ error: "access-secret-never-expose" }, uploadError);
       assert.ok(!remote.has(m.id), "기존 파일 변경 금지");
-      const pdf = body.split("Content-Type: application/pdf\r\n\r\n")[1].split("\r\n--")[0];
-      const item = { ...m, trashed: false, ...(checksum ? { sha256Checksum: digest(Buffer.from(pdf)) } : {}) };
+      assert.ok(init.body instanceof Uint8Array);
+      const multipart = Buffer.from(init.body), header = Buffer.from("Content-Type: application/pdf\r\n\r\n");
+      const pdf = multipart.subarray(multipart.indexOf(header) + header.length, multipart.lastIndexOf(Buffer.from("\r\n--")));
+      const item = { ...m, trashed: false, ...(checksum ? { sha256Checksum: digest(pdf) } : {}) };
       remote.set(m.id, item);
       belongs.set(m.id, user);
-      bytes.set(m.id, Buffer.from(pdf));
+      bytes.set(m.id, pdf);
       if (loseResponse) {
         loseResponse = false;
         throw Error("lost access-secret-never-expose");
@@ -986,4 +989,36 @@ test("이전 폴더 전송 오류는 통신 중 새로 지정한 기본 폴더�
   assert.equal(s.rows(driveConnections)[0].folder, "new-folder");
   assert.equal(s.rows(driveConnections)[0].state, "active");
   assert.equal(s.rows(driveCopies)[0].state, "paused");
+});
+
+test("방문 판의 사본은 ERP 바이트를 같은 Google ID로 복구하고 재배정 뒤 업로드를 보류한다", async () => {
+  const s = setup(),
+    account = await s.connect(),
+    visit = randomUUID(),
+    report = randomUUID(),
+    second = randomUUID(),
+    bytes = await renderReportPdf({
+      client:"기관",site:"로비",staff:"직원",actualOn:"2026-12-05",completedAt:"2026-12-05T00:00:00Z",
+      next:null,items:[],customerNote:"현장 확인",nextAdvice:"",photos:[]
+    },1,[]);
+  await s.service.edit(s.staff, account, "공용", "team");
+  s.rows(erpVisits).push({ id: visit, assignedTo: s.member.id });
+  for (const id of [report, second]) {
+    s.rows(visitReports).push({ id, visitId: visit, rev: 1, pdf: bytes, hash: digest(bytes) });
+    await s.db.transaction((tx) => s.service.reserveReport(tx, id, account, s.member));
+    const row = s.rows(visitDriveCopies).find((r) => r.reportId === id)!;
+    row.hash = digest(bytes);
+  }
+  s.lose();
+  await s.service.maintainReports(report);
+  s.tick();
+  await s.service.maintainReports(report);
+  const copy = s.rows(visitDriveCopies).find((r) => r.reportId === report)!;
+  assert.equal(copy.state, "stored");
+  assert.deepEqual(s.bytes.get(copy.fileId), bytes);
+  assert.equal(copy.hash,digest(bytes));
+  s.rows(erpVisits)[0].assignedTo = s.staff.id;
+  await s.service.maintainReports(second);
+  assert.equal(s.rows(visitDriveCopies).find((r) => r.reportId === second)!.state, "paused");
+  assert.equal(s.allocated.length, 1);
 });

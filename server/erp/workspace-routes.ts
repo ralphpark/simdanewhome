@@ -1,3 +1,4 @@
+import {reportRoutes} from "./visit-report-routes";
 import { driveCallback, driveRoutes } from "./drive-routes";
 import {subscriptionRoutes,subscriptionBotRoutes} from "./subscription-routes";
 import {quoteWebRoutes,quoteBotRoutes} from "./quote-routes";
@@ -300,7 +301,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   );
   router.use(requireErp(store));
   router.use("/drive",driveRoutes(store.drive));
-  router.use(visitRuleRoutes(store),visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
+  router.use(reportRoutes(store),visitRuleRoutes(store),visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);

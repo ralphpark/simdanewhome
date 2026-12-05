@@ -1,3 +1,4 @@
+import {VisitReportPanel,type ReportInfo} from "./VisitReports";
 import { Fragment, type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {ClosedDays,NextAppointment,type NextVisit} from "./VisitRules";
 import type {holidayNotice} from "../../../server/erp/visit-calendar";
@@ -249,7 +250,8 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
   const [next,setNext]=useState<NextVisit>();
   const fresh = id === "new",
     opts = useErpQuery<Options>("visits/options"),
-    q = useErpQuery<Detail>("visits/" + id, !fresh);
+    q = useErpQuery<Detail>("visits/" + id, !fresh),
+    report=useErpQuery<ReportInfo>("visits/"+id+"/check",!fresh);
   const send = useWorkspaceRequest(),
     refresh = useRefresh(),
     [error, setError] = useState<unknown>(),
@@ -435,7 +437,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
             )}
             {v.nominalOn&&<p>규칙의 원예정일 · {v.nominalOn}</p>}{v.assignmentReview&&<p>배정 확인 필요</p>}{v.reviewReason&&<p>방문 대조 · {v.reviewReason}</p>}
               {v.holiday?.closed&&<p>휴무 확인 · {v.holiday.names.join(" · ")} {v.holiday.previous&&"앞 영업일 제안 "+v.holiday.previous}</p>}{v.holiday?.unknown&&<p>공휴일 미확인</p>}
-              {next&&<NextAppointment next={next}/>}<p>방문 보고서 · 도입 전</p>
+              {next&&<NextAppointment next={next}/>}{report.data?.history ? <VisitReportPanel id={id} data={report.data} owner={me.role==="owner"} state={v.state}/> : report.isLoading ? <Busy/> : report.error && !visitsPreparing(report.error) ? <Failure error={report.error} retry={report.refetch}/> : <p>방문 보고서 · 도입 전</p>}
           </>
         )}
         {(fresh || v?.state === "scheduled" || v?.state === "postponed") && (
@@ -502,7 +504,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
                     >
                       <option value="postpone">날짜 바꾸기·연기</option>
                       {me.role === "owner" && <option value="assign">재배정</option>}
-                      <option value="complete">완료</option>
+                      {!report.data?.history && <option value="complete">완료</option>}
                       <option value="miss">미방문</option>
                       <option value="cancel">취소</option>
                     </select>

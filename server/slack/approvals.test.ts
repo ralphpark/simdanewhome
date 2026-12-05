@@ -319,3 +319,14 @@ test("견적 발송은 지정 DM의 기존 결재 버튼·자기승인 사유를
   await f.click();assert.match(JSON.stringify(f.views.at(-1)),/수동 전달/);
   await f.submit("거래처와 월 금액을 확인함");assert.equal(f.decisions(),1);
 });
+
+test("방문 보고서 DM은 ERP 결재 상세 링크만 제공한다", async () => {
+  const f = fixture(true);
+  f.n.report = true;
+  f.n.summary = null;
+  await f.poll();
+  const message = JSON.stringify(f.edits.at(-1));
+  assert.match(message, /report-approvals\//);
+  assert.doesNotMatch(message, /action_id|erp_bill_|example\.invalid|11006/);
+  assert.equal(f.views.length, 0);
+});

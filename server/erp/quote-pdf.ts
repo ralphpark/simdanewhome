@@ -8,7 +8,7 @@ import { ErpStoreError } from "./error";
 export const maxPdfBytes = 4 * 1024 * 1024;
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 let fonts: { regular: Buffer; bold: Buffer } | undefined;
-function quoteFonts() {
+export function quoteFonts() {
   return fonts ??= {
     regular: readFileSync(new URL("./fonts/Pretendard-Regular.ttf", import.meta.url)),
     bold: readFileSync(new URL("./fonts/Pretendard-Bold.ttf", import.meta.url)),
@@ -194,17 +194,21 @@ async function drawQuotePdf(no: string, revision: number, t: QuoteTerms, seal: B
     height,
     origin: "bottom-left",
   };
+  numberPages(doc,no,left,width);
+  doc.end();
+  const pdf = await result;
+  return { pdf, hash: sha256(pdf), signatureBox };
+}
+
+export function numberPages(doc:PDFKit.PDFDocument,label:string,left:number,width:number){
   const { count } = doc.bufferedPageRange();
   for (let i = 0; i < count; i++) {
     doc.switchToPage(i);
     doc.font("body").fontSize(8).fillColor("#48514d").text(
-      no + "   ·   " + (i + 1) + " / " + count,
+      label + "   ·   " + (i + 1) + " / " + count,
       left,
       doc.page.height - 43,
       { width, align: "right", lineBreak: false, height: 12 },
     );
   }
-  doc.end();
-  const pdf = await result;
-  return { pdf, hash: sha256(pdf), signatureBox };
 }

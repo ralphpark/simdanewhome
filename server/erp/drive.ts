@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import {
   driveConnections as c,
   driveCopies as copies,
+  visitDriveCopies,visitReports,erpVisits,
   driveDestinations as dest,
   driveLinks as links,
   driveStates as states,
@@ -138,8 +139,8 @@ export class DriveService {
     private config = driveConfig,
     private google = new DriveGoogle(),
     private clock = () => new Date(),
-    private runLocked = (db: BillingDb, work: (db: JobDb) => Promise<void>) =>
-      withErpJobLock(db, "erp-drive-copies", undefined, work),
+    private runLocked = (db: BillingDb, work: (db: JobDb) => Promise<void>, key="erp-drive-copies") =>
+      withErpJobLock(db, key, undefined, work),
   ) {}
   private cfg() {
     const cfg = this.config();
@@ -661,14 +662,85 @@ export class DriveService {
     }
     return { row, job, source };
   }
-  private async process(db: JobDb, id: string) {
-    const work = await db.transaction((tx) => this.ready(tx, id));
+  async reserveReport(tx: Tx, reportId: string, connectionId: string, me: Staff) {
+    if (!this.config()) return;
+    const [row] = await tx.select().from(c).where(eq(c.id, connectionId)).for("update");
+    if (!row) return;
+    const [owner] = await tx.select().from(erpStaff).where(eq(erpStaff.id, row.staffId));
+    if (!canUse(row, me) || row.staffId !== me.id && owner?.role !== "owner") return;
+    if (!row.folder || row.state !== "active" || !owner?.active || owner.archivedAt) return;
+    await tx.insert(visitDriveCopies).values({
+      reportId,
+      connectionId,
+      selectedBy: me.id,
+      folder: row.folder,
+      state: "pending",
+      due: this.now(),
+    });
+  }
+  private async readyReport(tx: Tx, id: string) {
+    const [hint] = await tx.select({ connection: visitDriveCopies.connectionId, staff: c.staffId }).from(
+      visitDriveCopies,
+    ).innerJoin(c, eq(c.id, visitDriveCopies.connectionId)).where(eq(visitDriveCopies.id, id));
+    if (!hint) return;
+    const [owner] = await tx.select().from(erpStaff).where(eq(erpStaff.id, hint.staff)).for("share");
+    const row = await connection(tx, hint.connection);
+    const [job] = await tx.select().from(visitDriveCopies).where(eq(visitDriveCopies.id, id)).for("update");
+    if (
+      !job?.hash || !["pending", "uploading", "paused"].includes(job.state) ||
+      Date.parse(job.due) > +this.clock()
+    ) return;
+    const [source] = await tx.select({
+      assigned: erpVisits.assignedTo,
+      revision: visitReports.rev,
+      purged: visitReports.purgedAt,
+    }).from(visitReports).innerJoin(erpVisits, eq(erpVisits.id, visitReports.visitId)).where(
+      eq(visitReports.id, job.reportId),
+    );
+    const [selector] = await tx.select().from(erpStaff).where(eq(erpStaff.id, job.selectedBy)).for("share");
+    if (
+      !source || source.purged || !owner?.active || owner.archivedAt || !selector?.active ||
+      selector.archivedAt || row.state !== "active" || row.folder !== job.folder ||
+      !canUse(row, selector) || row.staffId !== selector.id && owner.role !== "owner" ||
+      selector.role !== "owner" && selector.id !== source.assigned
+    ) {
+      await tx.update(visitDriveCopies).set({
+        state: "paused",
+        errorClass: "permission",
+        due: new Date(+this.clock() + 3600000).toISOString(),
+      }).where(eq(visitDriveCopies.id, id));
+      return;
+    }
+    return {
+      row,
+      job: { ...job, documentId: job.reportId, hash: job.hash },
+      source: { selector: selector.id, number: "방문보고서", revision: source.revision, kind: "report" },
+    };
+  }
+  async maintainReports(reportId?: string) {
+    if (!this.config()) return;
+    await this.runLocked(this.db, async (db) => {
+      const ids = await db.select({ id: visitDriveCopies.id }).from(visitDriveCopies).where(
+        and(
+          reportId ? eq(visitDriveCopies.reportId, reportId) : undefined,
+          isNotNull(visitDriveCopies.hash),
+          inArray(visitDriveCopies.state, ["pending", "uploading", "paused"]),
+          lte(visitDriveCopies.due, this.now()),
+        ),
+      ).orderBy(asc(visitDriveCopies.due)).limit(8);
+      for (const r of ids) await this.process(db, r.id, true);
+    }, "erp-visit-report-copies");
+  }
+  private async process(db: JobDb, id: string, report=false) {
+    const target=report?visitDriveCopies:copies;
+    const ready=async(tx:Tx)=>report?await this.readyReport(tx,id):await this.ready(tx,id);
+    const work = await db.transaction((tx) => ready(tx));
     if (!work) return;
     const { row, source, job } = work;
     // Recheck the grant and destination before uploading or applying a result from the network.
     const apply = async (fn?: (tx: Tx, live: Connection) => Promise<unknown>) =>
       db.transaction(async (tx) => {
-        const current = await this.ready(tx, id);
+        const current = await ready(tx);
         if (
           !current || !sameGrant(current.row, row) || current.source.selector !== source.selector ||
           current.job.fileId !== job.fileId
@@ -678,12 +750,12 @@ export class DriveService {
       });
     let posted = false;
     try {
-      const [document] = await db.select({ pdf: files.pdf }).from(files).where(eq(files.id, job.documentId));
-      if (!document || digest(Buffer.from(document.pdf)) !== job.hash) throw new DriveFault("verify");
+      const [document] = report ? await db.select({pdf:visitReports.pdf}).from(visitReports).where(eq(visitReports.id,job.documentId)) : await db.select({ pdf: files.pdf }).from(files).where(eq(files.id, job.documentId));
+      if (!document?.pdf || digest(Buffer.from(document.pdf)) !== job.hash) throw new DriveFault("verify");
       const token = await this.access(db, row);
       if (!job.fileId) {
         const fileId = await this.google.generate(token);
-        if (!await apply((tx) => tx.update(copies).set({ fileId }).where(eq(copies.id, id)))) return;
+        if (!await apply((tx) => tx.update(target).set({ fileId }).where(eq(target.id, id)))) return;
         job.fileId = fileId;
       }
       const file = job.fileId;
@@ -705,7 +777,7 @@ export class DriveService {
             job.folder,
             job.documentId,
             job.hash,
-            source.number + "-" + source.revision + "판-" + (source.kind === "original" ? "원본" : "서명완료") +
+            source.number + "-" + source.revision + "판-" + (report ? "점검" : source.kind === "original" ? "원본" : "서명완료") +
               ".pdf",
             Buffer.from(document.pdf),
           );
@@ -718,8 +790,8 @@ export class DriveService {
       }
       await this.google.verify(token, remote, file, job.folder, job.documentId, job.hash);
       await apply((tx) =>
-        tx.update(copies).set({ state: "stored", checked: this.now(), errorClass: null }).where(
-          eq(copies.id, id),
+        tx.update(target).set({ state: "stored", checked: this.now(), errorClass: null }).where(
+          eq(target.id, id),
         )
       );
     } catch (e) {
@@ -742,12 +814,12 @@ export class DriveService {
           if (notAccepted) state = "pending";
           else if (e.kind === "transient" || e.kind === "unknown") state = job.state;
         }
-        await tx.update(copies).set({
+        await tx.update(target).set({
           state,
           attempts,
           errorClass: e.kind,
           due: new Date(+this.clock() + Math.min(60, 2 ** attempts) * 60000).toISOString(),
-        }).where(eq(copies.id, id));
+        }).where(eq(target.id, id));
       });
     }
   }

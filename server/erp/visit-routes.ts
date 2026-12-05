@@ -85,6 +85,10 @@ export function visitRoutes(store: ErpStore) {
     "/visits/:id",
     visitHandler(async(req,res)=>{
       const me=res.locals.erpStaff.id,id=uuid.parse(req.params.id),cmd=editVisit.parse(req.body);
+      if(cmd.action==="complete" && store.reports){
+        try {await store.reports.info(id,me);throw conflict("방문 점검에서 완료해 주세요.");}
+        catch(e){if(intakeError(e).code!=="42P01")throw e;}
+      }
       const row=await v.change(me,id,cmd);
       if(cmd.action!=="complete")return res.json(row);
       try{return res.json({...row,next:await store.visitGeneration.afterComplete(me,id)});}

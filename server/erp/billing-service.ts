@@ -325,7 +325,7 @@ export class BillingService {
             WHEN ${a.slackDmTs} is not null THEN '승인 DM 송달'
             WHEN NOT EXISTS (SELECT 1 FROM erp_staff owner_staff WHERE owner_staff.id = ${a.assignedTo} AND owner_staff.slack_user_id IS NOT NULL)
               THEN '슬랙 직원 연결 필요' WHEN ${a.state} = 'pending' THEN '승인 DM 송달 대기' ELSE '승인 DM 미송달' END`,
-          title: sql<string>`case when ${a.kind}='payple_withdrawal' then '페이플 예치금 꺼내기' else ${a.snapshot}->>'title' end`,
+          title: sql<string>`case when ${a.kind}='visit_report_send' then '현장 방문 보고서 발송' when ${a.kind}='payple_withdrawal' then '페이플 예치금 꺼내기' else ${a.snapshot}->>'title' end`,
           clientName: sql<string>`${a.snapshot}->>'clientName'`,
           writtenOn: sql<string>`${a.snapshot}->'invoice'->>'date'`,
         })
@@ -392,6 +392,7 @@ export class BillingService {
       await actor(tx,staffId,true,click.slackUserId);
       const [initial] = await tx.select().from(a).where(eq(a.id,id));
       if (!initial) throw missing();
+      if (initial.kind === "visit_report_send") throw denied();
       if (initial.assignedTo !== staffId) throw denied();
       if(!initial.billId) throw missing();
       const {bill} = await lockBill(tx,initial.billId);
@@ -406,6 +407,7 @@ export class BillingService {
     const [initial] = await this.db.select().from(a).where(eq(a.id, id));
     if (!initial) throw missing();
     if (initial.assignedTo !== staffId) throw denied();
+    if(initial.kind==="visit_report_send") throw denied();
     if(initial.kind==="quote_send"){
       await new SigningService(this.db).decision(id,staffId,decision,input,click);
       return {id,decision,issueNotice:undefined};

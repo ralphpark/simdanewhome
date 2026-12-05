@@ -1,3 +1,4 @@
+import {ReportApproval} from "./VisitReports";
 import {VisitCalendar,VisitRecord} from "./Visits";
 import {DriveSettings} from "./Drive";
 import {ContractList,ContractRecord} from "./Contracts";
@@ -106,6 +107,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/bills/new"><NewBill/></Route>
       <Route path="/erp/bills/:id">{p=><BillPage key={p.id} id={p.id} me={me}/>}</Route>
       <Route path="/erp/approvals">{me.role==="owner"?<ApprovalInbox/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
+      <Route path="/erp/report-approvals/:id">{p=>me.role==="owner"?<ReportApproval key={p.id} id={p.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/quote-approvals/:id">{p=>me.role==="owner"?<QuoteApproval key={p.id} id={p.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/approvals/:id">{p=>me.role==="owner"?<ApprovalPage key={p.id} id={p.id} me={me}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>

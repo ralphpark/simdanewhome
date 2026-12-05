@@ -21,7 +21,7 @@ try {
     return read.call(this, path, ...args);
   };
   syncBuiltinESMExports();
-  const { renderQuotePdf, completedPdf } = await import(pathToFileURL(join(dir, "quote-smoke.mjs")).href);
+  const { renderQuotePdf, completedPdf, renderReportPdf } = await import(pathToFileURL(join(dir, "quote-smoke.mjs")).href);
   const terms = {
     title: "똠방각하 뷁 햏",
     writtenOn: "2026-12-03",
@@ -36,6 +36,10 @@ try {
     supply: 100, tax: 10, total: 110,
   };
   const { pdf, signatureBox } = await renderQuotePdf("Q-2026-000001", 1, terms);
+  const report=await renderReportPdf({client:"심다",site:"실내 정원",actualOn:"2026-12-03",completedAt:"2026-12-03T03:00:00Z",staff:"박근수",next:null,items:[],customerNote:"잎 상태 양호",nextAdvice:"물주기",photos:[]},1,[]);
+  assert.equal((await PDFDocument.load(report)).getPageCount(),1);
+  assert.ok(report.length<4194304);
+  console.log("번들 현장 방문 보고서 한글 PDF 1쪽 검사 통과");
   const second = await renderQuotePdf("Q-2026-000001", 1, terms);
   assert.deepEqual(second.pdf, pdf);
   assert.deepEqual(fontReads.sort(), ["Pretendard-Bold.ttf", "Pretendard-Regular.ttf"]);

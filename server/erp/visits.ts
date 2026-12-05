@@ -117,7 +117,7 @@ function checkVersion(actual: number, expected: number) {
 function scope(me: Me) {
   return me.role === "owner" ? undefined : eq(visits.assignedTo, me.id);
 }
-async function audit(
+export async function auditVisit(
   tx: BillingTx,
   entity: "site_asset" | "visit",
   id: string,
@@ -229,7 +229,7 @@ async function siteAccess(tx: BillingTx, me: Me, siteId: string, allowUnassigned
   }
   return site;
 }
-async function lockAssetScope(tx: BillingTx, me: Me, siteId: string) {
+export async function lockAssetScope(tx: BillingTx, me: Me, siteId: string) {
   const assigned = await tx.select({ id: visits.assignedTo }).from(visits)
     .where(and(eq(visits.siteId, siteId), openVisit, isNull(visits.archivedAt)));
   const signed = await tx.select({ id: contracts.assignedTo }).from(contracts)
@@ -241,7 +241,7 @@ async function lockAssetScope(tx: BillingTx, me: Me, siteId: string) {
   return user;
 }
 export class VisitService {
-  constructor(private db: BillingDb, private clock = () => new Date()) {}
+  constructor(private db: Pick<BillingDb,"select"|"transaction"|"execute"|"insert">, private clock = () => new Date()) {}
   today() {
     return seoulDay(this.clock());
   }
@@ -503,7 +503,7 @@ export class VisitService {
       if (accepted) {
         await tx.insert(erpVisitReasonHistory).values({ visitId: row.id, version: 1, kind: "overlap", staffId, reason: accepted });
       }
-      await audit(
+      await auditVisit(
         tx,
         "visit",
         row.id,
@@ -622,7 +622,7 @@ export class VisitService {
           });
         }
       }
-      await audit(tx, "visit", id, staffId, "update", note, changes);
+      await auditVisit(tx, "visit", id, staffId, "update", note, changes);
       return { id };
     });
   }
@@ -676,7 +676,7 @@ export class VisitService {
         createdBy: me.id,
       }).onConflictDoNothing({target: assets.creationKey}).returning({id:assets.id});
       if (!row) throw conflict("이미 사용한 생성 키입니다.");
-      await audit(tx, "site_asset", row.id, me.id, "create", "관리 대상 등록");
+      await auditVisit(tx, "site_asset", row.id, me.id, "create", "관리 대상 등록");
       return row;
     });
   }
@@ -703,7 +703,7 @@ export class VisitService {
         version: expectedVersion + 1,
         updatedAt: this.clock().toISOString(),
       }).where(eq(assets.id, id));
-      await audit(tx, "site_asset", id, me.id, "update", "name" in rest ? "관리 대상 수정" : "사용 종료");
+      await auditVisit(tx, "site_asset", id, me.id, "update", "name" in rest ? "관리 대상 수정" : "사용 종료");
       return { id };
     });
   }
@@ -766,8 +766,8 @@ export class VisitService {
         inputHash: hash,
         creationKey: input.requestKey,
       });
-      await audit(tx, "site_asset", fresh.id, me.id, "create", "교체 대상 등록");
-      await audit(tx, "site_asset", id, me.id, "update", "관리 대상 교체", {
+      await auditVisit(tx, "site_asset", fresh.id, me.id, "create", "교체 대상 등록");
+      await auditVisit(tx, "site_asset", id, me.id, "update", "관리 대상 교체", {
         quantity: [old.quantity, left],
       });
       return fresh;

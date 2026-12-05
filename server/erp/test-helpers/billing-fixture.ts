@@ -15,14 +15,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -131,7 +131,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
           return query;
         },
         orderBy(...columns: unknown[]) {
-          if (table===paypleChecks) paypleOrder=columns.map(col=>{
+          if (table===paypleChecks||table===visitReports) paypleOrder=columns.map(col=>{
             if (!(col instanceof SQL)) throw Error("테스트 정렬 칸을 확인해 주세요.");
             const expr=dialect.sqlToQuery(col).sql;
             const key=expr.replace(qualified,(_,t,c)=>names.get(t+"."+c)!).split(" ")[0];
@@ -185,6 +185,9 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                   }
                   r.sha256Sum = createHash("sha256").update(r.pdf).digest();
                 }
+                if(table===visitChecks){r.version??=1;r.frozen??=false;}
+                if(table===visitDriveCopies){r.attempts??=0;r.due??="2026-11-30T00:00:00Z";}
+                if(table===erpTasks && ignoreConflicts && r.eventKey && stored.some(s=>s.eventKey===r.eventKey))continue;
                 if(table===erpVisits){r.state??="scheduled";r.version??=1;r.assignmentReview??=false;r.manualOverride??=false;if(ignoreConflicts&&r.occurrenceKey&&stored.some(s=>s.contractId===r.contractId&&s.occurrenceKey===r.occurrenceKey))continue;}
                 if(table===erpSiteAssets){
                   if(ignoreConflicts && stored.some(s=>s.creationKey===r.creationKey))continue;

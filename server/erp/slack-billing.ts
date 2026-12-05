@@ -105,7 +105,7 @@ export class ApprovalDelivery {
         (${a.slackDmTs} is null and ${a.state} = 'pending' and (${eligible})) or
         (${a.slackDmTs} is not null and (${a.slackRenderedState} is distinct from ${versionKey}
            or ${a.slackRecipientId} is distinct from ${s.slackUserId} or not (${eligible}))) or
-        (${a.decidedAt} is not null and ${a.state} <> 'rejected' and ${a.slackReceiptTs} is null and (${available}) and (${a.kind}='tax_invoice_issue' or (${eligible}))))`,
+        (${a.decidedAt} is not null and ${a.kind}<>'visit_report_send' and ${a.state} <> 'rejected' and ${a.slackReceiptTs} is null and (${available}) and (${a.kind}='tax_invoice_issue' or (${eligible}))))`,
       ))
       .orderBy(asc(a.id)).limit(51);
     return { ids: rows.slice(0, 50).map((r) => r.id), after: rows.length > 50 ? rows[49].id : null };
@@ -127,7 +127,8 @@ export class ApprovalDelivery {
     const r = row.approval;
     const withdrawal=r.kind==="payple_withdrawal" ? r.snapshot as WithdrawalSnapshot : null;
     const quote=r.kind==="quote_send"?quoteApprovalSummary(r.snapshot as SendSnapshot):undefined;
-    const pending = quote ? r.state==="pending" : withdrawal ? r.state==="pending" && row.withdrawalVersion===r.targetVersion : r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
+    const report=r.kind==="visit_report_send";
+    const pending = report || quote ? r.state==="pending" : withdrawal ? r.state==="pending" && row.withdrawalVersion===r.targetVersion : r.state === "pending" && row.billStatus === "requested" && row.version === r.targetVersion;
     const state = withdrawal ? (row.recorded && r.state==="consumed" ? "완료 증빙 기록" : stateText[r.state]) : r.state === "rejected"
       ? "반려"
       : r.state === "closed"
@@ -142,8 +143,9 @@ export class ApprovalDelivery {
       state,
       billNo: row.billNo,
       self: r.requestedBy === r.assignedTo,
+      ...(report && {report:true}),
       ...(quote && {quote}),
-      summary: withdrawal || quote ? null : snapshotSummary(r.snapshot as Snapshot),
+      summary: report || withdrawal || quote ? null : snapshotSummary(r.snapshot as Snapshot),
       ...(withdrawal && {withdrawal}),
       requester: row.requester,
       owner: row.owner,
@@ -154,10 +156,10 @@ export class ApprovalDelivery {
         : null,
       key: row.key,
       rendered: r.slackRenderedState,
-      receiptNeeded: !!r.decidedAt && r.state !== "rejected" && !r.slackReceiptTs,
+      receiptNeeded: !report && !!r.decidedAt && r.state !== "rejected" && !r.slackReceiptTs,
       decidedAt: r.decidedAt,
       via: r.decisionVia === "slack" ? "슬랙" : "웹",
-      issueStatus: withdrawal || quote ? state : row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus!],
+      issueStatus: report || withdrawal || quote ? state : row.billStatus === "approved" ? "발행 대기" : billStatusLabels[row.billStatus!],
     };
   }
   async record(id: string, input: z.infer<typeof deliveryInput>) {

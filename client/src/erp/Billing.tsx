@@ -712,10 +712,10 @@ export function ApprovalInbox() {
           <ul className="bill-list">
             {q.data.items.map((r) => (
               <li key={r.id}>
-                <ErpLink className="bill-list-row" href={(r.kind==="quote_send"?"/erp/quote-approvals/":r.kind==="payple_withdrawal"?"/erp/payple/":"/erp/approvals/") + r.id}>
+                <ErpLink className="bill-list-row" href={(r.kind==="visit_report_send"?"/erp/report-approvals/":r.kind==="quote_send"?"/erp/quote-approvals/":r.kind==="payple_withdrawal"?"/erp/payple/":"/erp/approvals/") + r.id}>
                   <span>
                     <small>
-                      {r.clientName} · {r.requester}
+                      {r.clientName && r.clientName + " · "}{r.requester}
                     </small>
                     <strong>{r.title}</strong>
                   </span>
@@ -726,8 +726,8 @@ export function ApprovalInbox() {
                     </small>
                   </span>
                   <span>
-                    {money(r.total)}
-                    <small>{r.kind==="payple_withdrawal" && r.state==="consumed"?"실행에 사용":approvalStateLabels[r.state]} · {r.delivery}</small>
+                    {r.kind!=="visit_report_send" && money(r.total)}
+                    <small>{r.state==="consumed" && r.kind==="visit_report_send" ? "발송 승인 사용" : r.state==="consumed" && r.kind==="payple_withdrawal" ? "실행에 사용" : approvalStateLabels[r.state]} · {r.delivery}</small>
                   </span>
                 </ErpLink>
               </li>

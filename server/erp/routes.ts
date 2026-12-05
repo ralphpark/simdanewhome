@@ -21,6 +21,7 @@ export function registerTaxInvoiceRoutes(
   syncSubscriptions?: () => Promise<{locked:boolean;processed:number;drafts:number;failed:number}>,
   maintainDrive?: () => Promise<void>,
   generateVisits?: (deadline:number) => Promise<{locked:boolean;processed:number;created:number;failed:number;remaining:number}>,
+  maintainReports?:()=>Promise<void>,
 ) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
@@ -62,7 +63,8 @@ export function registerTaxInvoiceRoutes(
   if (maintainSignatures) {
     app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
       try {
-        const [sign, drive] = await Promise.allSettled([maintainSignatures(), maintainDrive?.()]);
+        const [sign, drive, reports] = await Promise.allSettled([maintainSignatures(), maintainDrive?.(),maintainReports?.()]);
+        if(reports.status==="rejected" && intakeError(reports.reason).code!=="42P01")console.warn("[ERP 보고서 보관 확인]",intakeError(reports.reason).name);
         if (drive.status === "rejected") console.warn("[드라이브 유지 작업]", intakeError(drive.reason).name);
         if (sign.status === "rejected") throw sign.reason;
         res.json({ ok: true, ...(drive.status === "rejected" && {drivePending:true}) });

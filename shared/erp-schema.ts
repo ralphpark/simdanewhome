@@ -6,7 +6,7 @@ export * from "./erp-payple-schema";
 import type { BankInput, BankReviewSnapshot } from "./erp-bank";
 import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type AnyPgColumn, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
 import { opportunityStages, opportunitySources, billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
@@ -151,8 +151,9 @@ export const erpBills = pgTable("erp_bills", {
 ]).enableRLS();
 
 export const erpApprovals = pgTable("erp_approvals", {
-  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal","quote_send"] }).notNull(),
+  id: uuid("id").defaultRandom().primaryKey(), kind: text("kind", { enum: ["tax_invoice_issue","payple_withdrawal","quote_send","visit_report_send"] }).notNull(),
   billId: uuid("bill_id").references(() => erpBills.id), withdrawalId: uuid("withdrawal_id").references(() => paypleWithdrawals.id),
+  visitReportId:uuid("visit_report_id").references((): AnyPgColumn => visitReports.id),visitRecipientId:uuid("visit_recipient_id"),
   quoteRevisionId: uuid("quote_revision_id").references(() => erpQuoteRevisions.id),
   requestedBy: uuid("requested_by").notNull().references(() => erpStaff.id), assignedTo: uuid("assigned_to").notNull().references(() => erpStaff.id),
   requestedAt: time("requested_at").notNull().defaultNow(), requestKey: uuid("request_key").notNull(),
@@ -163,17 +164,20 @@ export const erpApprovals = pgTable("erp_approvals", {
   slackRecipientId: text("slack_recipient_id"), slackDeliveryError: text("slack_delivery_error"),
   slackTeamId: text("slack_team_id"), slackDmChannel: text("slack_dm_channel"), slackDmTs: text("slack_dm_ts"),
   slackRenderedState: text("slack_rendered_state"), slackReceiptTs: text("slack_receipt_ts"),
-}, t => [
+}, (t): PgTableExtraConfigValue[] => [
   unique("erp_approval_request_unique").on(t.requestedBy, t.requestKey), unique("erp_approval_target_unique").on(t.billId, t.id),
   unique("erp_approval_dm_unique").on(t.slackTeamId, t.slackDmChannel, t.slackDmTs),
   uniqueIndex("erp_approvals_one_active").on(t.kind, t.billId).where(sql`state IN ('pending','approved')`),
+  unique("erp_approval_report_pair").on(t.visitReportId,t.id),
+  uniqueIndex("erp_report_pending").on(t.visitReportId).where(sql`kind='visit_report_send' AND state IN ('pending','approved')`),
+  foreignKey({ name:"erp_report_recipient_fk",columns:[t.visitRecipientId,t.visitReportId],foreignColumns:[visitRecipients.id,visitRecipients.reportId] }),
   unique("erp_approval_quote_pair").on(t.quoteRevisionId, t.id),
   uniqueIndex("erp_quote_pending_approval").on(t.quoteRevisionId).where(sql`kind='quote_send' AND state IN ('pending','approved')`),
   uniqueIndex("erp_withdrawal_active").on(t.withdrawalId).where(sql`state IN ('pending','approved','consumed')`),
   index("erp_approval_inbox_idx").on(t.assignedTo, t.state, t.requestedAt, t.id),
   check("erp_approval_decision_via", sql`decision_via IN ('web','slack')`),
   check("erp_approval_dm", sql`num_nonnulls(slack_team_id,slack_dm_channel,slack_dm_ts) IN (0,3)`),
-  check("erp_approval_request_v3", sql`num_nonnulls(bill_id, withdrawal_id, quote_revision_id)=1 AND ((kind = 'tax_invoice_issue' AND bill_id IS NOT NULL AND withdrawal_id IS NULL) OR (kind = 'payple_withdrawal' AND withdrawal_id IS NOT NULL AND bill_id IS NULL) OR (kind='quote_send' AND quote_revision_id IS NOT NULL)) AND target_version > 0 AND jsonb_typeof(snapshot) = 'object' AND snapshot_total BETWEEN 1 AND 9007199254740991`),
+  check("erp_approval_request_2b",sql`num_nonnulls(bill_id,withdrawal_id,quote_revision_id,visit_report_id)=1 AND target_version>0 AND jsonb_typeof(snapshot)='object' AND ((kind='visit_report_send' AND visit_report_id IS NOT NULL AND snapshot_total=0) OR (snapshot_total BETWEEN 1 AND 9007199254740991 AND ((kind='tax_invoice_issue' AND bill_id IS NOT NULL) OR (kind='payple_withdrawal' AND withdrawal_id IS NOT NULL) OR (kind='quote_send' AND quote_revision_id IS NOT NULL))))`),
   check("erp_approval_state", sql`state IN ('pending','approved','rejected','closed','consumed')`),
   check("erp_approval_decision", sql`(decided_by IS NULL) = (decided_at IS NULL) AND (decided_by IS NULL OR decided_by = assigned_to)
     AND (state NOT IN ('approved','rejected','consumed') OR decided_by IS NOT NULL) AND (state <> 'pending' OR decided_by IS NULL)`),
@@ -719,3 +723,109 @@ export const erpVisitReminders=pgTable("erp_visit_reminders",{
 },t=>[
   check("erp_visit_reminders_state_check",sql`state IN ('pending','claimed','sending','sent','off','review','missed')`),
   unique().on(t.staffId,t.visitOn),index("erp_reminder_due").on(t.visitOn,t.state)]).enableRLS();
+
+export const visitChecks = pgTable("erp_visit_checks", {
+  visitId: uuid("visit_id").primaryKey().references(() => erpVisits.id),
+  items: jsonb("items").$type<import("./erp-visit-report").CheckItem[]>().notNull(),
+  internalNote: text("internal_note").notNull(),
+  customerNote: text("customer_note").notNull(),
+  nextAdvice: text("next_advice").notNull(),
+  generalReason: text("general_reason").notNull(),
+  noPhotoReason: text("no_photo_reason").notNull(),
+  included: jsonb("included").$type<string[]>().notNull(),
+  excluded: jsonb("excluded").$type<{ key: string; reason: string }[]>().notNull(),
+  version: integer("version").notNull().default(1),
+  saveKey: uuid("save_key"),
+  saveHash: text("save_hash"),
+  savedBy: uuid("saved_by").notNull().references(() => erpStaff.id),
+  savedAt: time("saved_at").defaultNow().notNull(),
+  frozen: boolean("frozen").notNull().default(false),
+  purgedAt: time("purged_at"),
+}).enableRLS();
+export const fieldPhotos = pgTable("erp_field_photos", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  siteId: uuid("site_id").notNull().references(() => erpSites.id),
+  visitId: uuid("visit_id"),
+  assetId: uuid("asset_id"),
+  itemId: uuid("item_id"),
+  objectKey: text("object_key").unique().notNull(),
+  reportKey: text("report_object_key").unique().notNull(),
+  state: text("state").notNull(),
+  hash: text("sha256").notNull(),
+  bytes: integer("bytes").notNull(),
+  reportHash: text("report_sha256").notNull(),
+  reportBytes: integer("report_bytes").notNull(),
+  stage: text("stage", { enum: ["before", "after"] }).notNull(),
+  caption: text("caption").notNull(),
+  include: boolean("include_in_report").notNull().default(false),
+  key: uuid("request_key").notNull().unique(),
+  inputHash: text("input_hash").notNull(),
+  createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+  createdAt: time("created_at").notNull().defaultNow(),
+  retainUntil: date("retain_until"),
+  purgedAt: time("purged_at"),
+  archivedAt: time("archived_at"),
+}, t => [
+  foreignKey({ columns: [t.visitId, t.siteId], foreignColumns: [erpVisits.id, erpVisits.siteId] }),
+  foreignKey({ columns: [t.assetId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  foreignKey({ columns: [t.itemId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
+  uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state IN ('ready','reserved')`),
+]).enableRLS();
+export const visitReports = pgTable("erp_visit_reports", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
+  rev: integer("rev").notNull(),
+  privateSnapshot: jsonb("private_snapshot"),
+  content: jsonb("content").$type<import("./erp-visit-report").PublicReport>(),
+  pdf: pdfBytes("pdf"),
+  hash: text("sha256"),
+  key: uuid("request_key").notNull().unique(),
+  inputHash: text("input_hash").notNull(),
+  reason: text("reason"),
+  retainUntil: date("retain_until"),
+  holdUntil: date("hold_until"),
+  holdReason: text("hold_reason"),
+  purgedAt: time("purged_at"),
+  createdBy: uuid("created_by").notNull().references(() => erpStaff.id),
+  createdAt: time("created_at").defaultNow().notNull(),
+}, t => [unique().on(t.visitId,t.rev),unique().on(t.id,t.visitId)]).enableRLS();
+export const visitRecipients = pgTable("erp_visit_recipients", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  reportId: uuid("report_id").notNull().references(() => visitReports.id),
+  recipient: text("recipient"),
+  replyTo: text("reply_to"),
+  subject: text("subject"),
+  source: text("source"),
+  includeSurvey: boolean("include_survey").notNull().default(false),
+  fingerprint: text("fingerprint").notNull(),
+  verifiedBy: uuid("verified_by").notNull().references(() => erpStaff.id),
+  verifiedAt: time("verified_at").notNull().defaultNow(),
+  purgedAt: time("purged_at"),
+}, t => [unique().on(t.id,t.reportId)]).enableRLS();
+export const visitDeliveries = pgTable("erp_visit_deliveries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  reportId: uuid("report_id").notNull().references(() => visitReports.id),
+  approvalId: uuid("approval_id").unique().notNull(),
+  mode: text("mode").notNull(),
+  state: text("state").notNull(),
+  messageId: text("message_id"),
+  claimedAt: time("claimed_at"),
+  resultAt: time("result_at"),
+  deliveredBy: uuid("delivered_by").references(() => erpStaff.id),
+  attempts: integer("attempts").notNull().default(0),
+  errorClass: text("error_class"),
+}, t => [foreignKey({ columns:[t.reportId,t.approvalId],foreignColumns:[erpApprovals.visitReportId,erpApprovals.id] })]).enableRLS();
+export const visitDriveCopies = pgTable("erp_visit_drive_copies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  reportId: uuid("report_id").notNull().references(() => visitReports.id),
+  selectedBy: uuid("selected_by").notNull().references(() => erpStaff.id),
+  connectionId: uuid("connection_id").notNull().references(() => driveConnections.id),
+  folder: text("folder_id").notNull(),
+  fileId: text("file_id"),
+  hash: text("sha256"),
+  state: text("state", { enum: ["pending", "uploading", "stored", "review", "paused"] }).notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  due: time("next_at").notNull().defaultNow(),
+  checked: time("checked_at"),
+  errorClass: text("error_class"),
+}, t => [unique().on(t.reportId,t.connectionId,t.folder),unique().on(t.connectionId,t.fileId)]).enableRLS();

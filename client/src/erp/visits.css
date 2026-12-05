@@ -117,3 +117,13 @@
     display: none;
   }
 }
+
+.field-report { max-width:100%; min-width:0; overflow-wrap:anywhere; margin-block:1rem; }
+.field-report fieldset { min-width:0; margin-block:.6rem; padding:.75rem; }
+.field-report :is(label,summary,button,a) { min-height:44px; align-content:center; }
+.field-report :is(input:not([type=checkbox]),textarea,select,img) { max-width:100%; }
+.field-report img { height:auto; object-fit:contain; }
+.field-cameras { display:flex; flex-wrap:wrap; gap:.75rem; }
+.field-cameras label { position:relative; border:1px solid currentColor; border-radius:6px; padding:.5rem; cursor:pointer; }
+.field-cameras input { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
+.field-cameras label:focus-within { outline:2px solid currentColor; }

@@ -110,7 +110,7 @@ export function createApprovalBot(
   }
   const linkBlock = (n: DeliveryNotice) => ({
     type: "section" as const,
-    text: { type: "mrkdwn" as const, text: "<" + erpUrl((n.quote ? "/erp/quote-approvals/" : n.withdrawal ? "/erp/payple/" : "/erp/approvals/") + n.id).href + "|ERP 결재 상세 열기>" },
+    text: { type: "mrkdwn" as const, text: "<" + erpUrl((n.report ? "/erp/report-approvals/" : n.quote ? "/erp/quote-approvals/" : n.withdrawal ? "/erp/payple/" : "/erp/approvals/") + n.id).href + "|ERP 결재 상세 열기>" },
   });
   async function updateOriginal(n: DeliveryNotice, force: boolean) {
     const id = n.id;
@@ -131,7 +131,7 @@ export function createApprovalBot(
       const channel = await openDm(n.user);
       const { ts } = await web.chat.postMessage({
         channel,
-        text: n.quote ? "견적 발송 승인 요청" : n.withdrawal ? "꺼내기 승인 요청을 확인하고 있습니다." : "청구 승인 요청을 확인하고 있습니다.",
+        text: n.report ? "방문 보고서 발송 결재" : n.quote ? "견적 발송 승인 요청" : n.withdrawal ? "꺼내기 승인 요청을 확인하고 있습니다." : "청구 승인 요청을 확인하고 있습니다.",
         blocks: [],
       });
       if (!ts) throw Error("메시지 위치가 없습니다.");
@@ -141,6 +141,10 @@ export function createApprovalBot(
       if (!dm || dm.team !== team || dm.user !== n.user || dm.ts !== ts || dm.channel !== channel) return;
     }
     if (!dm || (!force && n.rendered === n.key)) return;
+    if(n.report){
+      await web.chat.update({channel:dm.channel,ts:dm.ts,text:"방문 보고서 발송 · "+n.state,blocks:[linkBlock(n)]});
+      await api.record(id,{action:"render",key:n.key,...location(dm)});return;
+    }
     const content = [
       n.state + " · " + (n.quote ? "견적 발송" : n.withdrawal ? "페이플 꺼내기" : n.billNo ?? "청구번호 미상"),
       "요청자 · " + n.requester,

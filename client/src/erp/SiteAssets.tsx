@@ -1,3 +1,4 @@
+import {AssetPhoto} from "./VisitReports";
 import { type FormEvent, useState } from "react";
 import { assetKinds, assetStates } from "@shared/erp-visits";
 import type { VisitService } from "../../../server/erp/visits";
@@ -7,6 +8,7 @@ import "./visits.css";
 type Data = Awaited<ReturnType<VisitService["assets"]>>;
 type Asset = Data["items"][number];
 export function SiteAssets({ siteId }: { siteId: string }) {
+  const [photo,setPhoto]=useState<string>();
   const [state, setState] = useState(""),
     [editor, setEditor] = useState<
       { mode: "new" | "edit" | "replace" | "retire"; asset?: Asset; key: string }
@@ -95,11 +97,13 @@ export function SiteAssets({ siteId }: { siteId: string }) {
             </p>
             {v.state !== "retired" && (
               <div className="visit-controls">
+                <button onClick={()=>setPhoto(photo===v.id?undefined:v.id)}>대표 사진</button>
                 <button onClick={() => open("edit", v)}>수정</button>
                 <button onClick={() => open("replace", v)}>교체</button>
                 <button onClick={() => open("retire", v)}>사용 종료</button>
               </div>
             )}
+            {photo===v.id&&<AssetPhoto id={v.id}/>}
           </article>
         ))
         : <p>등록된 관리 대상이 없습니다.</p>}

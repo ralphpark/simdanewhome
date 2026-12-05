@@ -284,6 +284,8 @@ CREATE INDEX erp_visit_generation_queue ON public.erp_visit_generation(attempted
 
 ### ③ 점검·사진·보고서·발송 결재 — PHASE2B-03.sql
 
+운영자는 ①·② 적용을 확인하고 아래 SQL 전체를 한 거래로 리허설한 뒤 반영한다. 기존 결재 행 대조와 권한 검사가 모두 통과한 후 배포한다. 서명 유지 크론에서 사진·보고서 보관 기간과 드라이브 사본을 점검한다. [③ 운영 SQL](PHASE2B-03.sql)
+
 ```sql
 CREATE TABLE public.erp_visit_checks (
   visit_id uuid PRIMARY KEY REFERENCES public.erp_visits(id), items jsonb NOT NULL CHECK(jsonb_typeof(items)='array'),

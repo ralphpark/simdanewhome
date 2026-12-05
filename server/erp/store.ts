@@ -1,3 +1,5 @@
+import { VisitReports } from "./visit-reports";
+import { ReportSending } from "./visit-report-send";
 import {VisitGeneration} from "./visit-generation";
 import {VisitService} from "./visits";
 import {VisitReminders} from "./visit-reminders";
@@ -61,6 +63,8 @@ type ErpRecord = ErpClient | ErpChannel | ErpSite;
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  reports: VisitReports;
+  reportSending:ReportSending;
   drive: DriveService;
   subscriptions: SubscriptionService;
   signing: SigningService;
@@ -214,6 +218,8 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly reports:VisitReports;
+  readonly reportSending:ReportSending;
   readonly drive: DriveService;
   readonly subscriptions: SubscriptionService;
   readonly signing: SigningService;
@@ -229,6 +235,8 @@ export class DrizzleErpStore implements ErpStore {
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
     this.drive = new DriveService(db);
+    this.reports=new VisitReports(db,undefined,this.drive);
+    this.reportSending=new ReportSending(db);
     this.subscriptions = new SubscriptionService(db);
     this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);

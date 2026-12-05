@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Route, Router, Switch } from "wouter";
-import { newErpCache, RequestContext } from "../../../client/src/erp/api";
+import { ErpError, newErpCache, RequestContext } from "../../../client/src/erp/api";
 import { TodayVisits, VisitCalendar, VisitRecord } from "../../../client/src/erp/Visits";
 import type { ErpRequest } from "../../../client/src/erp/session";
 const day = "2027-01-04",
@@ -22,6 +22,7 @@ const row = {
   history: [],
 };
 const send: ErpRequest = async <T,>(path: string, method = "GET", body?: unknown) => {
+  if (path.endsWith("/check"))throw new ErpError(503,"준비 중",{visits:"pending"});
   if (path === "visits/options") {
     return {
       today: day,
