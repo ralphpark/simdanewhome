@@ -74,7 +74,7 @@ export function subscriptionRoutes(store: ErpStore) {
     "/contracts/:id/end",
     handle(async (req,res)=>{
       const cmd=contractStop.parse(req.body),contract=id(req),result=await store.subscriptions.stop(contract,staff(res),cmd);
-      try{await store.visitGeneration.afterStop(contract,cmd.replacementId);}catch(e){console.warn("[ERP 계약 방문 대조 대기]",intakeError(e));res.set("X-ERP-Visit-Sync","pending");}
+      try{await store.visitGeneration.afterStop(contract,cmd.replacementId);}catch(e){if(intakeError(e).code!=="42P01")console.warn("[ERP 계약 방문 대조 대기]",intakeError(e));res.set("X-ERP-Visit-Sync","pending");}
       return res.json(result);
     }),
   );

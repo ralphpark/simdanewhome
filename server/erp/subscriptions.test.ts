@@ -883,6 +883,8 @@ test("방문 생성은 서명·활성 현장·담당의 미리보기 확정 후 
   assert.equal(created.next.day, "2027-01-04");
   assert.equal(s.rows(erpVisits).length, 6);
   assert.equal(s.rows(erpVisits).at(-1)?.nominalOn, "2027-02-08");
+  assert.equal(created.holidaySource, "@hyunbinseo/holidays-kr 5.2027.2");
+  assert.ok(s.rows(erpActivity).some((a) => a.note?.includes("확정 · " + created.holidaySource)));
   s.day("2027-01-04");
   const first = s.rows(erpVisits)[0];
   await v.change(s.member, first.id, {
@@ -895,13 +897,33 @@ test("방문 생성은 서명·활성 현장·담당의 미리보기 확정 후 
   assert.equal(new Set(s.rows(erpVisits).map((v) => v.occurrenceKey)).size, s.rows(erpVisits).length);
   s.rows(erpStaff).find((p) => p.id === s.member)!.active = false;
   s.day("2027-02-05");
+  const covered = s.rows(erpVisitProgress)[0].coveredUntil;
+  await assert.rejects(g.preview(id, s.owner, weekly(s)), {
+    status: 409,
+    message: "계약 담당을 바꿔 주세요.",
+  });
   const missing = await g.generate(id);
+  assert.equal(s.rows(erpVisitProgress)[0].coveredUntil, covered);
   assert.equal(missing.created, 0);
   assert.equal(
     s.rows(erpTasks).filter((t) => t.assignedTo === s.owner && t.body.includes("활성 담당")).length,
     1,
   );
+  const assignment = s.rows(erpTasks).find((task) => task.eventKey?.endsWith("/assignment"))!;
+  assignment.completedAt = s.clock().toISOString();
+  assignment.completedBy = s.owner;
+  s.day("2027-02-26");
+  await g.generate(id);
+  assert.equal(s.rows(erpTasks).find((task) => task.id === assignment.id)!.completedAt, null);
+  assert.equal(s.rows(erpVisitProgress)[0].coveredUntil, covered);
+  const gaps = () => s.rows(erpTasks).filter((task) => task.eventKey?.includes("/gap/"));
+  assert.equal(gaps().length, 1);
+  assert.ok(gaps()[0].eventKey.endsWith("/2027-02-15"));
   s.rows(erpStaff).find((p) => p.id === s.member)!.active = true;
+  await g.generate(id);
+  assert.equal(gaps().length, 1);
+  assert.ok(s.rows(erpVisits).some((v) => v.nominalOn === "2027-03-01"));
+  assert.ok(!s.rows(erpVisits).some((v) => v.nominalOn === "2027-02-15"));
   s.rows(erpSites)[0].archivedAt = s.clock().toISOString();
   await assert.rejects(g.preview(id, s.owner, weekly(s)), { status: 409 });
   s.rows(erpSites)[0].archivedAt = null;
@@ -924,7 +946,12 @@ test("수동 이동·취소·재배정은 새 판·재보충에서 유지하며 
   await v.change(s.owner, c.id, { action: "assign", assignedTo: s.owner, expectedVersion: c.version });
   await g.generate(id);
   const newer = weekly(s, { weekday: 2 });
-  await confirmRule(g, id, s.member, newer);
+  const moved = await g.preview(id, s.member, newer);
+  assert.equal(moved.ownerRequired, true);
+  assert.equal(moved.otherCount, 1);
+  assert.ok(!JSON.stringify(moved).includes(c.id) && !JSON.stringify(moved).includes(s.owner));
+  await assert.rejects(g.confirm(id, s.member, newer, moved.preview), { status: 403 });
+  await confirmRule(g, id, s.owner, newer);
   const assignments = weekly(s, { weekday: 2, assignedTo: s.owner });
   assert.equal((await g.preview(id, s.owner, assignments)).ownerRequired, true);
   await confirmRule(g, id, s.owner, assignments);
@@ -1001,7 +1028,21 @@ test("같은 날 중복 배정은 직원별 경고·할 일 한번, 교체는 �
   assert.equal((await g.preview(id, s.member, weekly(s))).first[0].overlap, true);
   await confirmRule(g, id, s.member, weekly(s));
   await g.generate(id);
-  assert.equal(s.rows(erpTasks).filter((t) => t.body === "방문 배정 확인 필요").length, 2);
+  const checkTasks = () => s.rows(erpTasks).filter((t) => t.body === "방문 배정 확인 필요");
+  assert.equal(checkTasks().length, 1);
+  const auto = s.rows(erpVisits).find((v) => v.nominalOn === "2027-01-04")!;
+  const neighbor = s.rows(erpVisits).find((v) => !v.contractId)!;
+  assert.equal(neighbor.assignmentReview, true);
+  await new VisitService(s.db, s.clock).change(s.member, auto.id, {
+    action: "postpone",
+    dueOn: auto.dueOn,
+    startsAt: "12:00",
+    endsAt: "13:00",
+    expectedVersion: auto.version,
+  });
+  assert.equal(s.rows(erpVisits).find((v) => v.id === neighbor.id)?.assignmentReview, false);
+  assert.ok(checkTasks()[0].completedAt);
+  assert.equal(checkTasks().length, 1);
   await s.service.sync();
   const old = s.rows(erpVisits).find((r) => r.dueOn === "2027-01-18" && r.contractId === id)!;
   old.manualOverride = true;
@@ -1012,6 +1053,8 @@ test("같은 날 중복 배정은 직원별 경고·할 일 한번, 교체는 �
   const owner = { id: s.owner, role: "owner" as const }, details = await g.info(next, owner);
   const slot = details.links.find((l) => l.id === old.id)!;
   assert.ok(slot);
+  // 선행 계약에서 열린 같은 종류의 대조는 후행 계약의 연결과 별개다.
+  s.rows(erpVisits).find((v) => v.id === old.id)!.reviewReason = "기존 방문과 새 회차 대조";
   await assert.rejects(g.linkExisting(next, s.member, old.id, slot.version, slot.key, "기존 방문"), {
     status: 403,
   });
@@ -1019,7 +1062,9 @@ test("같은 날 중복 배정은 직원별 경고·할 일 한번, 교체는 �
   await g.linkExisting(next, s.owner, old.id, slot.version, slot.key, "현장 확인");
   await g.generate(next);
   assert.equal(s.rows(erpVisitOccurrenceLinks).length, 1);
-  assert.equal(s.rows(erpVisits).find((v) => v.id === old.id)?.contractId, id);
+  const predecessor = s.rows(erpVisits).find((v) => v.id === old.id)!;
+  assert.equal(predecessor.contractId, id);
+  assert.equal(predecessor.reviewReason, "기존 방문과 새 회차 대조");
   assert.equal(
     s.rows(erpVisits).filter((v) => v.contractId === next && v.occurrenceKey === slot.key).length,
     0,
@@ -1077,6 +1122,14 @@ test("방문 크론은 독립 임대·시간 예산과 계약별 커밋을 지�
   assert.equal(run.failed, 1);
   assert.equal(s.rows(erpTasks).filter((x) => x.body.includes("보충 실패")).length, 1);
   assert.equal(s.rows(erpVisits).length, initial + 1);
+  const failureTask = s.rows(erpTasks).find((x) => x.body.includes("보충 실패"))!;
+  failureTask.completedAt = s.clock().toISOString();
+  failureTask.completedBy = s.owner;
+  f.failCommitWhen((data) =>
+    data.erp_visits.some((v) => v.contractId === second.id && v.dueOn === "2027-02-15")
+  );
+  assert.equal((await g.sync()).failed, 1);
+  assert.equal(s.rows(erpTasks).find((x) => x.id === failureTask.id)?.completedAt, null);
   failRelease = true;
   assert.equal((await g.sync()).created, 1);
   assert.equal((await g.sync()).locked, false);
@@ -1092,7 +1145,7 @@ test("구독 크론의 방문 단계 예외 뒤에도 2A 월 청구 초안과 HT
     { registerTaxInvoiceRoutes } = await import("./routes");
   const s = setup(), app = express(), id = await s.signed();
   let calls = 0;
-  t.mock.method(console, "warn", () => {});
+  const warn = t.mock.method(console, "warn", () => {});
   registerTaxInvoiceRoutes(
     app,
     undefined,
@@ -1104,6 +1157,7 @@ test("구독 크론의 방문 단계 예외 뒤에도 2A 월 청구 초안과 HT
     undefined,
     async () => {
       calls++;
+      if (calls === 1) throw Object.assign(Error("표 준비 중"), { cause: { code: "42P01" } });
       throw Error("방문 보충 오류");
     },
   );
@@ -1119,9 +1173,104 @@ test("구독 크론의 방문 단계 예외 뒤에도 2A 월 청구 초안과 HT
     assert.deepEqual(await res.json(), { locked: true, processed: 1, drafts: 1, failed: 0 });
     assert.equal(res.headers.get("x-erp-visit-sync"), "pending");
     assert.equal(calls, 1);
+    assert.equal(warn.mock.callCount(), 0);
+    const retry = await fetch("http://127.0.0.1:" + a.port + "/api/erp/subscriptions/sync", {
+      headers: { Authorization: "Bearer fixture" },
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.headers.get("x-erp-visit-sync"), "pending");
+    assert.equal(warn.mock.callCount(), 1);
     assert.equal(s.rows(contractBills)[0].contractId, id);
     assert.equal(s.rows(erpBills).length, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("격주 기준 주를 바꿔 열린 회차가 취소되면 대표가 확정한다", async () => {
+  const s = setup(), { g, id } = await startVisits(s);
+  const w = weekly(s, { cadence: "biweekly", anchorWeek: "2027-01-04" });
+  await confirmRule(g, id, s.member, w);
+  const shifted = { ...w, anchorWeek: "2027-01-11" };
+  const p = await g.preview(id, s.member, shifted);
+  assert.ok(p.affected.some((d) => d.action === "cancel"));
+  assert.equal(p.ownerRequired, true);
+  await assert.rejects(g.confirm(id, s.member, shifted, p.preview), { status: 403 });
+  await confirmRule(g, id, s.owner, shifted);
+  assert.equal(s.rows(erpVisits).find((v) => v.nominalOn === "2027-01-04")!.state, "cancelled");
+});
+
+test("요일을 새 판으로 바꾼 자동 방문은 해지 경계 밖에서 계약 사유로 취소한다", async () => {
+  const s = setup(), { g, id } = await startVisits(s);
+  await confirmRule(g, id, s.member, weekly(s));
+  await confirmRule(g, id, s.member, weekly(s, { weekday: 3 }));
+  await s.service.stop(id, s.owner, { stopOn: "2027-01-19", reason: "해지" });
+  await g.afterStop(id);
+  const generated = s.rows(erpVisits).filter((v) => v.dueOn >= "2027-01-19");
+  assert.ok(generated.length > 1);
+  assert.ok(generated.every((v) => v.state === "cancelled" && v.reason.includes("계약 해지")));
+  assert.ok(s.rows(erpVisits).some((v) => v.dueOn === "2027-01-13" && v.state === "scheduled"));
+});
+
+test("날짜 미정 연기 방문은 해지 효력일이 42일 창에 들어온 때 대조한다", async () => {
+  const s = setup(), { g, id, v } = await startVisits(s);
+  await confirmRule(g, id, s.member, weekly(s));
+  const original = s.rows(erpVisits)[0];
+  await v.change(s.member, original.id, {
+    action: "postpone",
+    dueOn: null,
+    startsAt: null,
+    endsAt: null,
+    reason: "날짜 재협의",
+    expectedVersion: original.version,
+  });
+  await s.service.stop(id, s.owner, { stopOn: "2027-04-01", reason: "해지" });
+  const review = () => s.rows(erpVisits).find((v) => v.id === original.id)!.reviewReason;
+  await g.afterStop(id);
+  assert.equal(review(), null);
+  s.day("2027-02-18");
+  await g.generate(id);
+  assert.equal(review(), null);
+  s.day("2027-02-19");
+  await g.generate(id);
+  assert.match(review(), /계약 해지/);
+});
+
+test("연기한 방문과 다음 회차가 겹치면 대표는 기존 방문을 보존하고 새 회차를 한 번 생성한다", async () => {
+  const s = setup(), { g, id, v } = await startVisits(s), owner = { id: s.owner, role: "owner" as const };
+  await confirmRule(g, id, s.member, weekly(s));
+  const moved = s.rows(erpVisits).at(-1)!;
+  await v.change(s.member, moved.id, {
+    action: "postpone",
+    dueOn: "2027-02-15",
+    startsAt: "10:00",
+    endsAt: "11:00",
+    reason: "현장 요청",
+    expectedVersion: moved.version,
+  });
+  s.day("2027-01-08");
+  await g.generate(id);
+  const [option] = (await g.info(id, owner)).links;
+  assert.ok(option.separate);
+  const create = (by: string, proof = option.separate!) =>
+    g.linkExisting(id, by, option.id, option.version, option.key, "별도 점검", proof);
+  await assert.rejects(create(s.member), { status: 403 });
+  await assert.rejects(create(s.owner, "0".repeat(64)), { status: 409 });
+  const newVisit = await create(s.owner);
+  assert.notEqual(newVisit.id, moved.id);
+  await g.generate(id);
+  assert.equal(s.rows(erpVisits).filter((v) => v.dueOn === "2027-02-15").length, 2);
+  assert.equal(s.rows(erpVisits).find((v) => v.id === moved.id)!.state, "postponed");
+  assert.equal((await g.info(id, owner)).links.length, 0);
+  assert.ok(s.rows(erpTasks).filter((t) => t.eventKey?.includes("/review/")).every((t) => t.completedAt));
+});
+
+test("현장 없는 기존 서명 계약에 활성 대표가 없으면 2A 계약 담당에게 확인 할 일을 남긴다", async () => {
+  const s = setup(), id = await s.signed();
+  const c = s.rows(signContracts).find((c) => c.id === id)!;
+  c.siteId = null;
+  s.rows(erpQuoteRevisions).find((r) => r.id === c.revisionId)!.siteId = null;
+  s.rows(erpStaff).find((r) => r.id === s.owner)!.active = false;
+  assert.equal((await s.service.activate(id, s.member)).active, false);
+  assert.ok(s.rows(erpTasks).some((t) => t.assignedTo === s.member && t.body.includes("현장·기간·금액")));
 });

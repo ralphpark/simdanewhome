@@ -49,6 +49,68 @@ export function overlaps(a: Slot, b: Slot) {
   if (!a.startsAt || !a.endsAt || !b.startsAt || !b.endsAt) return true;
   return a.startsAt.slice(0, 5) < b.endsAt.slice(0, 5) && b.startsAt.slice(0, 5) < a.endsAt.slice(0, 5);
 }
+// 호출자는 담당 직원 행을 잠근 상태다. 직원이 이미 확인한 겹침은 새 자동 회차가 닿을 때만 다시 연다.
+export async function refreshOverlapDay(
+  tx: BillingTx,
+  assignedTo: string,
+  day: string,
+  generated: ReadonlySet<string>,
+  by: string,
+  stamp: string,
+) {
+  const rows = await tx.select().from(visits).where(and(
+    eq(visits.assignedTo, assignedTo),
+    eq(visits.dueOn, day),
+    openVisit,
+    isNull(visits.archivedAt),
+  )).orderBy(asc(visits.id));
+  const pending = rows.filter((a) =>
+    rows.some((b) =>
+      a.id !== b.id &&
+      (generated.has(a.id) || generated.has(b.id) || a.assignmentReview && b.assignmentReview) &&
+      overlaps(a, b)
+    )
+  );
+  const ids = new Set(pending.map((v) => v.id));
+  for (const v of rows) {
+    const flagged = ids.has(v.id);
+    if (flagged !== v.assignmentReview) {
+      await tx.update(visits).set({ assignmentReview: flagged, version: sql`version+1`, updatedAt: stamp })
+        .where(eq(visits.id, v.id));
+    }
+  }
+  const eventKey = "visit-overlap/" + assignedTo + "/" + day;
+  const [task] = await tx.select().from(erpTasks).where(eq(erpTasks.eventKey, eventKey)).for("update");
+  if (!pending.length) {
+    if (task && !task.completedAt) {
+      await tx.update(erpTasks).set({
+        completedBy: by,
+        completedAt: stamp,
+        version: sql`version+1`,
+      }).where(eq(erpTasks.id, task.id));
+    }
+  } else if (!task) {
+    await tx.insert(erpTasks).values({
+      entity: "site",
+      entityId: pending[0].siteId,
+      assignedTo,
+      dueOn: day,
+      body: "방문 배정 확인 필요",
+      eventKey,
+      createdBy: assignedTo,
+      creationKey: randomUUID(),
+      inputHash: digest(eventKey),
+    }).onConflictDoNothing();
+  } else if (task.completedAt || task.dueOn !== day || task.assignedTo !== assignedTo) {
+    await tx.update(erpTasks).set({
+      completedBy: null,
+      completedAt: null,
+      assignedTo,
+      dueOn: day,
+      version: sql`version+1`,
+    }).where(eq(erpTasks.id, task.id));
+  }
+}
 function checkVersion(actual: number, expected: number) {
   if (actual !== expected) throw conflict("다른 직원이 변경했습니다. 다시 열어 주세요.");
 }
@@ -525,10 +587,11 @@ export class VisitService {
           visitId: id, version: v.version + 1, kind: patch.state, staffId, reason: patch.reason,
         });
       }
-      if(v.assignmentReview)await tx.update(erpTasks).set({completedAt:this.clock().toISOString(),completedBy:me.id,version:sql`version+1`})
-        .where(and(eq(erpTasks.eventKey,"visit-overlap/"+id),isNull(erpTasks.completedAt)));
-      patch.assignmentReview=false;
+      patch.assignmentReview = false;
       await tx.update(visits).set(patch).where(eq(visits.id, id));
+      if (v.assignmentReview && v.dueOn) {
+        await refreshOverlapDay(tx, v.assignedTo, v.dueOn, new Set(), me.id, this.clock().toISOString());
+      }
       const changes: Record<string, [unknown, unknown]> = {};
       for (const k of ["assignedTo", "state", "dueOn", "startsAt", "endsAt"] as const) {
         if (patch[k] !== undefined && patch[k] !== v[k]) changes[k] = [v[k], patch[k]];

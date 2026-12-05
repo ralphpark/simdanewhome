@@ -30,7 +30,7 @@ export function NextAppointment({ next }: { next: NextVisit }) {
 }
 export function ContractVisitRules({ id, owner }: { id: string; owner: boolean }) {
   const base = "contracts/" + id + "/visit-rule", q = useErpQuery<Info>(base);
-  if (visitsPreparing(q.error)) return null;
+  if (visitsPreparing(q.error)) return <p>정기 방문 규칙 준비 중입니다.</p>;
   return (
     <section>
       <h2>정기 방문 규칙</h2>
@@ -50,6 +50,7 @@ function RuleForm({ base, d, owner }: { base: string; d: Info; owner: boolean })
     [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>();
   const [keep, setKeep] = useState(""), [reason, setReason] = useState("");
+  const firstDate = [d.today, d.startOn, d.signedOn, prior?.validFrom ?? ""].sort().at(-1);
   const named = (id: string) => d.people.find((x) => x.id === id)?.name ?? "비활성 직원";
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -190,8 +191,8 @@ function RuleForm({ base, d, owner }: { base: string; d: Info; owner: boolean })
               적용 시작일<input
                 name="validFrom"
                 type="date"
-                min={[d.today, d.startOn, prior?.validFrom ?? ""].sort().at(-1)}
-                defaultValue={[d.today, d.startOn, prior?.validFrom ?? ""].sort().at(-1)}
+                min={firstDate}
+                defaultValue={firstDate}
                 required
               />
             </label>
@@ -230,7 +231,8 @@ function RuleForm({ base, d, owner }: { base: string; d: Info; owner: boolean })
                     </li>
                   ))}
                 </ul>
-                {review.preview.ownerRequired && <p>담당·기존 회차 교체는 대표가 확인합니다.</p>}
+                {review.preview.ownerRequired && <p>{!owner && review.preview.otherCount > 0 &&
+                  "다른 담당 방문 " + review.preview.otherCount + "건 영향 · "}대표 확인 필요</p>}
               </div>
             )}
             <button disabled={busy || !!review?.preview.ownerRequired && !owner}>
@@ -247,9 +249,11 @@ function RuleForm({ base, d, owner }: { base: string; d: Info; owner: boolean })
             e.preventDefault();
             if (busy) return;
             const reason = new FormData(e.currentTarget).get("reason");
+            const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            const separate = button?.value === "separate" ? l.separate : undefined;
             setBusy(true);
             try {
-              await send(base + "/link", "POST", { visitId: l.id, key: l.key, version: l.version, reason });
+              await send(base + "/link", "POST", { visitId: l.id, key: l.key, version: l.version, reason, separate });
               await refresh();
             } catch (err) {
               setError(err);
@@ -263,9 +267,10 @@ function RuleForm({ base, d, owner }: { base: string; d: Info; owner: boolean })
             {visitLabels[l.state]}
           </p>
           <label>
-            연결 근거<input name="reason" required maxLength={500} />
+            대조 근거<input name="reason" required maxLength={500} />
           </label>
           <button disabled={busy}>기존 방문에 연결</button>
+          {l.separate && <button disabled={busy} value="separate">새 회차도 생성</button>}
         </form>
       ))}
       {!!d.reviews.length && (
@@ -350,7 +355,7 @@ export function ClosedDays() {
   return (
     <details>
       <summary>회사 휴무·임시공휴일</summary>
-      {q.error ? <Failure error={q.error} retry={q.refetch} /> : q.isPending ? <Busy /> : (
+      {q.error ? <Failure error={q.error} retry={q.refetch} /> : q.isPending ? <Busy /> : !q.data.length ? <p>등록된 회사 휴무 없음</p> : (
         <ul>
           {q.data.map((d) => (
             <li key={d.day}>

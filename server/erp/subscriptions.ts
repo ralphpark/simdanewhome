@@ -1,3 +1,4 @@
+import { BillingRuleError } from "./error";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { type JobDb, withErpJobLock } from "./job-lock";
@@ -226,6 +227,13 @@ async function activate(tx: Tx, ctx: Context, today: string, staffId: string | n
     !ctx.contract.siteId || !st.startOn || !st.endOn || !st.visitCycle || !q.total || st.endOn < st.startOn ||
     (st.autoRenew && !alignedTerm(st.startOn, st.endOn))
   ) {
+    let assignedTo = ctx.managerId;
+    if (!ctx.contract.siteId) {
+      try { assignedTo = (await approvalOwner(tx)).id; }
+      catch (error) {
+        if (!(error instanceof BillingRuleError && error.reason === "owner_missing")) throw error;
+      }
+    }
     await task(
       tx,
       ctx,
@@ -233,7 +241,7 @@ async function activate(tx: Tx, ctx: Context, today: string, staffId: string | n
       ctx.signedOn,
       "서명한 계약의 현장·기간·금액 확인",
       today,
-      ctx.contract.siteId ? ctx.managerId : (await approvalOwner(tx)).id,
+      assignedTo,
     );
     return null;
   }

@@ -10,7 +10,7 @@ import {
   ruleSuggestion,
 } from "../../shared/erp-visit-rules";
 import { VisitGeneration } from "./visit-generation";
-import { holidayNotice } from "./visit-calendar";
+import { holidayNotice, holidays } from "./visit-calendar";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import { erpStaff } from "../../shared/erp-schema";
 const rule: RuleInput = {
@@ -111,8 +111,25 @@ test("법정·대체 공휴일과 회사 휴무는 약속 날짜를 유지하고
     unknown: true,
     closed: true,
     names: ["공휴일 미확인", "임시 휴무"],
-    previous: null,
+    previous: "2028-02-28",
   });
+  assert.equal(holidayNotice("2028-02-29", days, "2028-02-29").previous, null);
+  await srv.changeClosed(owner, "2028-02-28", "연휴");
+  const later = new VisitGeneration(f.db, () => new Date("2028-02-24T15:00:00Z"));
+  const next = await later.calendar("2028-02-29", "2028-03-01");
+  assert.equal(holidayNotice("2028-02-29", next, "2028-02-25").previous, "2028-02-25");
+});
+
+test("회사 휴무 표가 준비되지 않으면 패키지 공휴일을 반환하고 열 또는 다른 오류는 전달한다", async () => {
+  const missing = (code: string) => ({
+    transaction: async () => {
+      throw Object.assign(Error("준비 중"), { cause: { code } });
+    },
+  });
+  const days = await holidays("2026-05-01", "2026-05-02", missing("42P01") as any, "2026-04-30");
+  assert.deepEqual(days["2026-05-01"], ["노동절"]);
+  assert.equal(holidayNotice("2026-05-01", days, "2026-05-01").previous, null);
+  await assert.rejects(holidays("2026-05-01", "2026-05-02", missing("42703") as any));
 });
 test("운영 SQL은 방문·활동 원본을 양방향 비교하고 회차·연결·규칙·소유자 및 접근 권한을 검사한다", () => {
   const sql = readFileSync("docs/erp/PHASE2B-02.sql", "utf8");

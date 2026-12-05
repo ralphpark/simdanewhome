@@ -52,7 +52,7 @@ export function registerTaxInvoiceRoutes(
           res.set("X-ERP-Visit-Sync",JSON.stringify(visits));
         }catch(error){
           res.set("X-ERP-Visit-Sync","pending");
-          console.warn("[ERP 방문 동기화 대기]",intakeError(error));
+          if (intakeError(error).code !== "42P01") console.warn("[ERP 방문 동기화 대기]", intakeError(error));
         }
       }else if(generateVisits)res.set("X-ERP-Visit-Sync","pending");
       res.json(result);

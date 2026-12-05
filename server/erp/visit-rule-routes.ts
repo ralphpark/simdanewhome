@@ -1,7 +1,7 @@
 import { visitHandler as call } from "./visit-routes";
 import { type Request, Router } from "express";
 import { z } from "zod";
-import { closedDayInput, ruleConfirmation, ruleInput } from "../../shared/erp-visit-rules";
+import { closedDayInput, reviewToken, ruleConfirmation, ruleInput } from "../../shared/erp-visit-rules";
 import { activityNoteInput } from "../../shared/erp-validation";
 import type { ErpStore } from "./store";
 import { denied } from "./billing-domain";
@@ -36,10 +36,19 @@ export function visitRuleRoutes(store: ErpStore) {
         visitId: id,
         version: z.number().int().positive(),
         key: z.string().max(32),
+        separate: reviewToken.optional(),
         reason: activityNoteInput.pipe(z.string().max(500)),
       }).strict().parse(req.body);
       return res.json(
-        await srv.linkExisting(contract(req), res.locals.erpStaff.id, b.visitId, b.version, b.key, b.reason),
+        await srv.linkExisting(
+          contract(req),
+          res.locals.erpStaff.id,
+          b.visitId,
+          b.version,
+          b.key,
+          b.reason,
+          b.separate,
+        ),
       );
     }),
   );

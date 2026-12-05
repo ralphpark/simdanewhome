@@ -63,17 +63,17 @@ export function visitRoutes(store: ErpStore) {
           ),
         ]);
       }
-      const from=plusDays(filter.from,-42),days=filter.bucket==="range"?await store.visitGeneration.calendar(from,filter.to):{};
-      return res.json({items:rows.map(row=>({...row,...(row.nominalOn&&row.dueOn&&filter.bucket==="range"&&{holiday:holidayNotice(row.dueOn,days,from)})})),
-        holidays:Object.fromEntries(Object.entries(days).filter(([day])=>day>=filter.from)),today:v.today()});
+      const today = v.today(), days = filter.bucket === "range" ? await store.visitGeneration.calendar(filter.from,filter.to) : {};
+      return res.json({items:rows.map(row=>({...row,...(row.nominalOn&&row.dueOn&&filter.bucket==="range"&&{holiday:holidayNotice(row.dueOn,days,today)})})),
+        holidays:Object.fromEntries(Object.entries(days).filter(([day])=>day>=filter.from)),today});
     }),
   );
   r.get(
     "/visits/:id",
     visitHandler(async(req,res)=>{
       const row=await v.detail(res.locals.erpStaff,uuid.parse(req.params.id));
-      const from=row.dueOn&&plusDays(row.dueOn,-42);
-      const holiday=row.nominalOn && row.dueOn && from ? holidayNotice(row.dueOn,await store.visitGeneration.calendar(from,plusDays(row.dueOn,1)),from):null;
+      const holiday = row.nominalOn && row.dueOn
+        ? holidayNotice(row.dueOn, await store.visitGeneration.calendar(row.dueOn, plusDays(row.dueOn, 1)), v.today()) : null;
       return res.json({...row,holiday});
     }),
   );
@@ -88,7 +88,7 @@ export function visitRoutes(store: ErpStore) {
       const row=await v.change(me,id,cmd);
       if(cmd.action!=="complete")return res.json(row);
       try{return res.json({...row,next:await store.visitGeneration.afterComplete(me,id)});}
-      catch(e){console.warn("[ERP 완료 후 방문 보충 대기]",intakeError(e));return res.json({...row,next:{id:null,day:null,message:"다음 방문 계산 대기"}});}
+      catch(e){if(intakeError(e).code!=="42P01")console.warn("[ERP 완료 후 방문 보충 대기]",intakeError(e));return res.json({...row,next:{id:null,day:null,message:"다음 방문 계산 대기"}});}
     }),
   );
   const base = "/sites/:siteId/assets",

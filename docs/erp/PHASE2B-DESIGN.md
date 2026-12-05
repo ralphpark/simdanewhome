@@ -28,7 +28,7 @@
 | 취소 | 사유 필수. 남은 회차는 유지한다. 연결된 열린 요청은 다시 ‘접수’로 돌리고 담당자에게 재배정 할 일을 준다. |
 | 완료 | 실제 방문일은 서울 날짜 기준 생성일부터 오늘까지 양 끝을 포함한다. 체크 결과와 실제 완료 시각을 보존한다. ③ 이후에는 3장의 완료 조건을 쓴다. 정정은 대표가 사유를 남기고 보고서 새 판으로 한다. 완료·취소·미방문 이력은 생성기가 덮어쓰지 않는다. |
 
-같은 직원·같은 날·열린 상태(예정/날짜 있는 연기)에서 시간대가 `시작A < 종료B AND 시작B < 종료A`이면 양쪽 시간을 보여 준다. 10~11시와 11~12시는 겹치지 않는다. 시간이 미정인 날은 ‘시간 확인 필요’다. 두 대의 폰이 동시에 배정할 때도 서버가 대상 직원 행을 고정 순서로 잠근 뒤 재검사한다. 새 경고가 생기면 확정 화면으로 돌려보내고 명시적으로 겹침을 수락한 직원·사유를 남긴다. 방문 화면(달력·오늘·목록·CSV·봇/MCP 방문 조회)에서 member에게는 자기 배정 방문만 보인다. 1A 현장·거래처 단건 조회와 `find_sites`는 두 직원 모두 사용할 수 있다. 담당 없는 현장에 직원이 본인 수동 방문을 만들면 그 현장의 관리 대상도 관리할 수 있다. 날짜·담당이 바뀌면 이전 확인은 만료된다. 자동 생성 때 겹치는 두 회차는 달력에 ‘배정 확인 필요’로 남기고 담당 할 일을 한 번만 만든다. 직원이 시간을 바꾸거나 경고를 확인하기 전에는 겹침 해소로 표시하지 않는다.
+같은 직원·같은 날·열린 상태(예정/날짜 있는 연기)에서 시간대가 `시작A < 종료B AND 시작B < 종료A`이면 양쪽 시간을 보여 준다. 10~11시와 11~12시는 겹치지 않는다. 시간이 미정인 날은 ‘시간 확인 필요’다. 두 대의 폰이 동시에 배정할 때도 서버가 대상 직원 행을 고정 순서로 잠근 뒤 재검사한다. 새 경고가 생기면 확정 화면으로 돌려보내고 명시적으로 겹침을 수락한 직원·사유를 남긴다. 방문 화면(달력·오늘·목록·CSV·봇/MCP 방문 조회)에서 member에게는 자기 배정 방문만 보인다. 1A 현장·거래처 단건 조회와 `find_sites`는 두 직원 모두 사용할 수 있다. 담당 없는 현장에 직원이 본인 수동 방문을 만들면 그 현장의 관리 대상도 관리할 수 있다. 날짜·담당이 바뀌면 이전 확인은 만료된다. 자동 생성 때 겹치는 회차에는 ‘배정 확인 필요’를 표시하고 같은 담당·날짜에 할 일 한 건을 만든다. 마지막 겹침이 해소되면 상대 방문의 표시와 할 일을 함께 닫는다. 직원이 시간을 바꾸거나 경고를 확인하기 전에는 겹침 해소로 표시하지 않는다.
 
 **화면.** ‘현장 일정’ 런처에서 PC는 의존성 없는 CSS grid 월·주 달력과 목록, 폰은 오늘부터 날짜별 목록을 기본으로 한다. 월·주 이동, 오늘로 돌아가기, 담당·현장·상태 필터는 같은 조회 조건을 쓴다. 날짜는 ‘날짜 바꾸기’의 input type=date와 사유로 옮긴다. 끌기 동작은 제공하지 않는다. 주의 첫날은 월요일, 날짜 범위는 서울 날짜의 시작 포함·끝 제외다. ‘오늘’은 할 일과 분리해 오늘 날짜의 열린 방문을 시간순(시간 미정은 뒤)으로 보여 주고 완료는 접어 둔다. 지난 미완료·날짜 미정은 따로 보인다. 할 일 한 건을 방문 한 건으로 더해 세지 않는다. 카드에는 시각·현장·상태·지도·‘점검 열기’가 있다. 빈 목록, 로딩, 실패 후 다시 시도, 키보드 날짜 이동·목록 보기와 44px 터치 버튼을 제공한다. [공통 셸](../../client/src/erp/WorkspaceShell.tsx) · [상세 틀](../../client/src/erp/RecordPage.tsx) · [CRM 오늘·할 일](../../client/src/erp/Crm.tsx)
 
@@ -42,15 +42,15 @@
 | 격주(biweekly) | 기준 주 월요일과 ISO 요일을 확정하고 격주마다 그 요일을 생성한다. 키는 `B/기준에서 짝수 주인 월요일`이다. |
 | 월 1회·월 2회(monthly-nth) | 월 안의 (주차, 요일) 목록을 정한다. 주차는 첫째~넷째 또는 마지막이다. 월 2회는 서로 다른 두 차례(기본 제안 같은 요일의 첫째·셋째, 순서 고정)이며 첫째 화요일·셋째 목요일처럼 다른 요일도 고를 수 있다. 예를 들어 첫째·셋째 수요일은 그 달의 첫 번째·세 번째 수요일이다. 달에 따라 넷째와 마지막이 같아지는 조합은 미리보기에서 거절한다. 키는 공급과 무관한 방문 월과 슬롯 1·2다. |
 | 시간과 기간 | 시작·종료 시각 둘 다 입력하거나 시간 미정. 기본은 서울 오늘부터 42일(오늘 포함, 오늘+42일 제외), 확정한 규칙·도입일·서명 계약 기간의 교집합. 해지 효력일은 포함하지 않고 약정 종료일은 포함한다. 비활성 담당·현장 미지정은 대표 할 일로 둔다. |
-| 주말·공휴일 | 기본은 약속한 원래 날짜를 보존하고 ‘휴무 확인’으로 표시, 일괄 자동 이월을 하지 않는다. 승인된 현장 약정이면 그대로 방문, 그 외에는 담당자가 고객과 조정해 같은 방문을 연기한다. 대체·임시공휴일을 포함한 확인된 한국 달력의 적용 연도·출처·갱신일을 기록한다. 미확인 연도는 ‘공휴일 미확인’, 토·일 표시는 계속된다. `date-fns@3.6.0`으로 세 구조를 계산한다. 휴일은 `@hyunbinseo/holidays-kr@5.2027.2`의 비동기 `await isHoliday(date)`, `await getHolidayNames(date)`와 회사/임시 휴무 표를 합친다. 2018~2027 밖의 RangeError는 미확인으로 두고 앞 영업일만 제안한다. rrule·천문연 API는 사용하지 않는다. |
+| 주말·공휴일 | 기본은 약속한 원래 날짜를 보존하고 ‘휴무 확인’으로 표시, 일괄 자동 이월을 하지 않는다. 승인된 현장 약정이면 그대로 방문, 그 외에는 담당자가 고객과 조정해 같은 방문을 연기한다. 미확인 연도에는 ‘공휴일 미확인’을 표시하고 토·일과 회사 휴무를 건너뛰어 앞 평일을 제안한다. 앞 영업일 제안의 하한은 서울 오늘이다. 확정 및 생성 결과에 자료 출처 `@hyunbinseo/holidays-kr 5.2027.2`를 남긴다. `date-fns@3.6.0`으로 세 구조를 계산한다. 휴일은 `@hyunbinseo/holidays-kr@5.2027.2`의 비동기 `await isHoliday(date)`, `await getHolidayNames(date)`와 회사/임시 휴무 표를 합친다. 2018~2027 밖의 RangeError는 미확인으로 두고 앞 영업일만 제안한다. rrule·천문연 API는 사용하지 않는다. |
 
-**멱등성과 수정.** 계약과 효력 기간을 잠근 뒤 `(contract_id, occurrence_key)` 고유 키로 채운다. 예를 들어 `W/2027-01-04`, `M/2027-01/2`다. 규칙 판·실제 방문일·담당은 키에 넣지 않는다. 원예정일과 규칙 판을 남기고 수동 이동·취소·재배정을 표시한다. 같은 회차를 옮겨도 원래 날짜가 되살아나지 않는다. 규칙 변경은 효력일 이후의 자동 생성·미착수 회차만 변경 전후로 제시한다. 주→월 등 키 체계가 달라지면 기존 미래 회차와 신규 후보를 함께 대조해 대표가 교체를 확정한다. 수동 변경·보고서 작성 중·고객 요청 연결·종료 이력이 겹치면 자동 대체를 멈추고 기존 방문 유지 또는 담당자가 후속으로 연결한다. 폐기된 키의 재개도 대표가 같은 행을 명시적으로 복구한다.
+**멱등성과 수정.** 계약과 효력 기간을 잠근 뒤 `(contract_id, occurrence_key)` 고유 키로 채운다. 예를 들어 `W/2027-01-04`, `M/2027-01/2`다. 규칙 판·실제 방문일·담당은 키에 넣지 않는다. 원예정일과 규칙 판을 남기고 수동 이동·취소·재배정을 표시한다. 같은 회차를 옮겨도 원래 날짜가 되살아나지 않는다. 대표는 다음 회차 날짜로 연기한 기존 방문을 그대로 두고 ‘새 회차도 생성’을 선택할 수 있다. 미리보기는 직원에게 다른 담당 방문의 영향 건수만 표시한다. 열린 회차 취소 또는 다른 담당 회차 변경은 대표가 확정한다. 규칙 변경은 효력일 이후의 자동 생성·미착수 회차만 변경 전후로 제시한다. 주→월 등 키 체계가 달라지면 기존 미래 회차와 신규 후보를 함께 대조해 대표가 교체를 확정한다. 수동 변경·보고서 작성 중·고객 요청 연결·종료 이력이 겹치면 자동 대체를 멈추고 기존 방문 유지 또는 담당자가 후속으로 연결한다. 폐기된 키의 재개도 대표가 같은 행을 명시적으로 복구한다.
 
-**생성 시점과 중단.** 규칙 확정·방문 완료 직후에는 해당 계약만 채우고 가장 빠른 다음 방문을 돌려준다. 기존 회차가 있으면 그 ID를 반환한다. 창 안에 다음 방문이 없으면 다음 계산일을 안내하고, 계약 종료·비정기이면 그 이유를 표시한다. 매일 기존 `/api/erp/subscriptions/sync`(00:45 UTC, 서울 09시대)의 별도 단계에서 누락분을 보충한다. 기존 00:00 세금계산서·00:15 CRM·00:30 서명/드라이브와 합쳐 등록 항목은 네 개다. 구독 갱신 결과를 다시 읽으며, 방문 단계의 실패·시간 예산·누락 표가 기존 월 청구에 영향을 주지 않게 작업 결과와 재시도를 분리한다. 작업별 키 `erp-visits/generate`에 기존 `withErpJobLock`의 DB 시각 15분 임대와 실행 UUID를 사용한다. 실행은 임대와 함수 제한 안에서 건별 커밋, 다음 계약부터 재개한다. 크론 인증·동시 실행 건너뛰기·소유자 일치 해제를 재사용한다. 규칙 확정/완료 버튼과 크론이 경합해도 최종 방어선은 같은 계약 잠금·회차 고유 키다. 크론 중단 기간의 과거 회차는 소급 완료 처리하지 않고 누락 기간을 담당 할 일 한 건으로 남긴다. [크론 등록](../../vercel.json) · [크론 경로](../../server/erp/routes.ts) · [잠금 행](../../server/erp/job-lock.ts) · [구독 처리](../../server/erp/subscriptions.ts)
+**생성 시점과 중단.** 규칙 확정·방문 완료 직후에는 해당 계약만 채우고 가장 빠른 다음 방문을 돌려준다. 기존 회차가 있으면 그 ID를 반환한다. 창 안에 다음 방문이 없으면 다음 계산일을 안내하고, 계약 종료·비정기이면 그 이유를 표시한다. 매일 기존 `/api/erp/subscriptions/sync`(00:45 UTC, 서울 09시대)의 별도 단계에서 누락분을 보충한다. 기존 00:00 세금계산서·00:15 CRM·00:30 서명/드라이브와 합쳐 등록 항목은 네 개다. 구독 갱신 결과를 다시 읽으며, 방문 단계의 실패·시간 예산·누락 표가 기존 월 청구에 영향을 주지 않게 작업 결과와 재시도를 분리한다. 작업별 키 `erp-visits/generate`에 기존 `withErpJobLock`의 DB 시각 15분 임대와 실행 UUID를 사용한다. 실행은 임대와 함수 제한 안에서 건별 커밋, 다음 계약부터 재개한다. 크론 인증·동시 실행 건너뛰기·소유자 일치 해제를 재사용한다. 규칙 확정/완료 버튼과 크론이 경합해도 최종 방어선은 같은 계약 잠금·회차 고유 키다. 비활성 담당·현장 때문에 회차를 건너뛰면 보충한 구간의 끝을 늘리지 않는다. 담당·현장 복구 뒤에는 창 안을 채우고 이미 지난 누락일은 첫 누락일 기준 할 일 한 건으로 대조한다. 크론 중단 기간의 과거 회차는 소급 완료 처리하지 않고 누락 기간을 담당 할 일 한 건으로 남긴다. [크론 등록](../../vercel.json) · [크론 경로](../../server/erp/routes.ts) · [잠금 행](../../server/erp/job-lock.ts) · [구독 처리](../../server/erp/subscriptions.ts)
 
 | 계약 사건 | 미래 방문 처리 |
 |---|---|
-| 정상 만료·해지 | 종료일 다음 날 또는 해지 효력일부터 자동 후보를 닫는다. 약정 밖 미착수 자동 방문은 ‘취소’와 계약 사유를 남긴다. 이동 전후 날짜 중 하나가 경계를 넘거나 수동/작성 중이면 ‘대조 필요’로 보여 주고 새 자동 방문은 만들지 않는다. 수동 방문 유지 근거는 대표가 기록한다. |
+| 정상 만료·해지 | 종료일 다음 날 또는 해지 효력일부터 자동 후보를 닫는다. 약정 밖 미착수 자동 방문은 ‘취소’와 계약 사유를 남긴다. 확정 규칙으로 요일을 옮긴 자동 회차는 현재 예정일로 경계를 판단한다. 날짜 미정 연기는 해지 효력일이 42일 창에 들어올 때 대조한다. 수동 이동 전후 날짜 중 하나가 경계를 넘거나 작성 중이면 ‘대조 필요’로 보여 주고 새 자동 방문은 만들지 않는다. 수동 방문 유지 근거는 대표가 기록한다. |
 | 동일 조건 자동 갱신 | 2A가 원장에 확정한 `current_end_on`까지 같은 키로 이어간다. 미래 갱신을 가정하지 않는다. 갱신 지연이면 확정 후 채운다. |
 | 대체 계약 | 2A `previous_id`와 효력일을 검사하고 선행·후행 계약을 고정 순서로 잠근다. 선행 미래분 정리 → 후행 담당의 규칙 재확정 → 새 계약의 회차 생성. 같은 서비스·현장·날짜의 기존 방문은 대조한 후 연결한다. 완료·보고서·청구의 과거 계약 FK는 유지한다. |
 | 담당 변경 | 규칙 기본 담당과 이미 배정된 미래 방문을 구분한다. 대표가 대상 날짜와 변경될 방문을 보고 일괄 확정한다. 수동 배정 예외 및 완료 방문은 제외한다. |
@@ -235,34 +235,49 @@ CREATE TABLE public.erp_visit_reminders (
 ### ② 반복 규칙·회차 — PHASE2B-02.sql
 
 ```sql
-CREATE TABLE public.erp_closed_days (closed_on date PRIMARY KEY, name text NOT NULL, recorded_by uuid NOT NULL REFERENCES public.erp_staff(id));
+CREATE TABLE public.erp_closed_days (closed_on date PRIMARY KEY, name text NOT NULL, recorded_by uuid NOT NULL REFERENCES public.erp_staff(id), archived_at timestamptz);
 CREATE TABLE public.erp_visit_rules (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), contract_id uuid NOT NULL REFERENCES public.erp_subscription_terms(contract_id),
-  rev integer NOT NULL CHECK(rev>0), cadence text NOT NULL CHECK(cadence IN ('weekly','biweekly','monthly-nth','manual')),
-  anchor_week date, weekday smallint CHECK(weekday BETWEEN 1 AND 7), first_n smallint, second_n smallint,
-  second_weekday smallint CHECK(second_weekday BETWEEN 1 AND 7),
+  rev integer NOT NULL CONSTRAINT erp_rule_rev CHECK(rev>0), cadence text NOT NULL CONSTRAINT erp_rule_cadence CHECK(cadence IN ('weekly','biweekly','monthly-nth','manual')),
+  anchor_week date, weekday integer CONSTRAINT erp_rule_weekday CHECK(weekday BETWEEN 1 AND 7), first_n integer, second_n integer,
+  second_weekday integer CONSTRAINT erp_rule_second_weekday CHECK(second_weekday BETWEEN 1 AND 7),
   starts_at time, ends_at time, assigned_to uuid NOT NULL REFERENCES public.erp_staff(id),
   valid_from date NOT NULL, valid_until date, confirmed_at timestamptz NOT NULL DEFAULT now(),
-  confirmed_by uuid NOT NULL REFERENCES public.erp_staff(id), source_text text NOT NULL,
-  CHECK(valid_until IS NULL OR valid_from<=valid_until),
-  CHECK(num_nonnulls(starts_at,ends_at)=0 OR (num_nonnulls(starts_at,ends_at)=2 AND starts_at<ends_at)),
-  CHECK((cadence='manual')=(weekday IS NULL)),
-  CHECK((cadence IN ('weekly','biweekly','manual') AND num_nonnulls(first_n,second_n)=0)
+  confirmed_by uuid NOT NULL REFERENCES public.erp_staff(id), source_text text NOT NULL, previous_contract_id uuid REFERENCES public.erp_contracts(id),
+  CONSTRAINT erp_rule_period CHECK(valid_until IS NULL OR valid_from<=valid_until),
+  CONSTRAINT erp_rule_time CHECK(num_nonnulls(starts_at,ends_at)=0 OR (num_nonnulls(starts_at,ends_at)=2 AND starts_at<ends_at)),
+  CONSTRAINT erp_rule_day CHECK((cadence='manual')=(weekday IS NULL)),
+  CONSTRAINT erp_rule_cadence_slots CHECK((cadence IN ('weekly','biweekly','manual') AND num_nonnulls(first_n,second_n)=0)
      OR (cadence='monthly-nth' AND first_n IS NOT NULL AND second_n IS NULL)
      OR (cadence='monthly-nth' AND num_nonnulls(first_n,second_n)=2)),
-  CHECK((second_n IS NULL)=(second_weekday IS NULL)),
-  CHECK(first_n IN (-1,1,2,3,4) AND second_n IN (-1,1,2,3,4)),
-  CHECK(second_n IS NULL OR weekday<>second_weekday OR
+  CONSTRAINT erp_rule_second_slot CHECK((second_n IS NULL)=(second_weekday IS NULL)),
+  CONSTRAINT erp_rule_ordinals CHECK(first_n IN (-1,1,2,3,4) AND second_n IN (-1,1,2,3,4)),
+  CONSTRAINT erp_rule_distinct_slots CHECK(second_n IS NULL OR weekday<>second_weekday OR
     (first_n<>second_n AND NOT (4 IN (first_n,second_n) AND -1 IN (first_n,second_n)))),
-  CHECK((cadence='biweekly')=(anchor_week IS NOT NULL)),
-  CHECK(anchor_week IS NULL OR extract(isodow FROM anchor_week)=1),
+  CONSTRAINT erp_rule_anchor CHECK((cadence='biweekly')=(anchor_week IS NOT NULL)),
+  CONSTRAINT erp_rule_anchor_day CHECK(anchor_week IS NULL OR extract(isodow FROM anchor_week)=1),
   UNIQUE(contract_id,rev), UNIQUE(id,contract_id)
 );
+CREATE UNIQUE INDEX erp_visit_one_open_rule ON public.erp_visit_rules(contract_id) WHERE valid_until IS NULL;
 ALTER TABLE public.erp_visits ADD COLUMN rule_id uuid, ADD COLUMN occurrence_key text, ADD COLUMN nominal_on date,
+  ADD COLUMN review_reason text, ADD COLUMN assignment_review boolean NOT NULL DEFAULT false,
   ADD CONSTRAINT erp_visit_rule_contract FOREIGN KEY(rule_id,contract_id) REFERENCES public.erp_visit_rules(id,contract_id),
   ADD CONSTRAINT erp_visit_origin CHECK(num_nonnulls(rule_id,occurrence_key,nominal_on)=0 OR
       (contract_id IS NOT NULL AND num_nonnulls(rule_id,occurrence_key,nominal_on)=3)),
   ADD CONSTRAINT erp_visit_once_per_slot UNIQUE(contract_id,occurrence_key);
+CREATE TABLE public.erp_visit_occurrence_links (
+  contract_id uuid NOT NULL, occurrence_key text NOT NULL, rule_id uuid NOT NULL, nominal_on date NOT NULL,
+  visit_id uuid NOT NULL UNIQUE, site_id uuid NOT NULL, recorded_by uuid NOT NULL REFERENCES public.erp_staff(id),
+  reason text NOT NULL, recorded_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(contract_id,occurrence_key),
+  FOREIGN KEY(rule_id,contract_id) REFERENCES public.erp_visit_rules(id,contract_id),
+  FOREIGN KEY(visit_id,site_id) REFERENCES public.erp_visits(id,site_id)
+);
+CREATE TRIGGER visit_link_fixed BEFORE UPDATE ON public.erp_visit_occurrence_links FOR EACH ROW EXECUTE FUNCTION public.erp_field_record_immutable();
+CREATE TABLE public.erp_visit_generation (
+  contract_id uuid PRIMARY KEY REFERENCES public.erp_subscription_terms(contract_id), introduced_on date NOT NULL,
+  covered_until date, attempted_at timestamptz
+);
+CREATE INDEX erp_visit_generation_queue ON public.erp_visit_generation(attempted_at,contract_id);
 ```
 
 `-1`은 마지막 요일이다. 동일 계약 규칙 유효 구간의 중첩과 달력상 같은 날짜 두 번은 계약 잠금 안에서 검증한다. 기간 종료 외에 이미 확정된 규칙 판을 수정하지 않는다. [운영 SQL](PHASE2B-02.sql)은 도입일·보충한 구간의 끝·마지막 시도 시각을 계약별 `erp_visit_generation`에 기록한다. 대표가 선행 방문을 새 회차에 연결하면 `erp_visit_occurrence_links`에 회차·원예정일·기존 방문·확인자·근거를 남긴다. ① 수동 방문에는 새 세 칸 모두 NULL이며 임의 회차를 채우지 않는다.
@@ -510,6 +525,8 @@ END $$;
 조사 결과와 실험 조건은 [2B 조사서](PHASE2B-RESEARCH.md)에 있다. 사진 저장은 접두사를 붙인 전용 토큰, 휴일은 설치한 패키지, 지도는 양쪽 웹 링크를 적용한다.
 
 ### 운영 확인
+
+운영자는 `PHASE2B-01.sql`과 `PHASE2B-02.sql`을 순서대로 먼저 반영하고 검사 결과를 확인한 뒤 앱을 배포한다(SQL 먼저, 배포 나중). 회사 휴무 표를 준비하는 동안 달력은 공휴일 패키지를 사용하고 계약 규칙과 크론 방문 단계는 준비 중으로 둔다.
 
 | 시점·담당 | 확인할 것 | 통과 기준 / 실패하면 보이는 상태 |
 |---|---|---|

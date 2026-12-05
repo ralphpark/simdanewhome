@@ -18,8 +18,8 @@ import { plusDays } from "../../shared/erp-subscriptions";
 import { loadSignedContract } from "./subscriptions";
 import { actor, approvalOwner, type BillingDb, type BillingTx as Tx, lockParties } from "./billing-records";
 import { conflict, denied, missing, seoulDay } from "./billing-domain";
-import { holidayNotice, holidays } from "./visit-calendar";
-import { lockEmployees, overlaps, queueReminder } from "./visits";
+import { holidayNotice, holidays, holidaySource } from "./visit-calendar";
+import { lockEmployees, overlaps, queueReminder, refreshOverlapDay } from "./visits";
 import { withErpJobLock } from "./job-lock";
 import { intakeError } from "./intake-log";
 type Rule = typeof rules.$inferSelect;
@@ -126,7 +126,17 @@ async function task(
   today: string,
 ) {
   const eventKey = "visit-rule/" + ctx.contract.id + "/" + key;
-  const [exists] = await tx.select({ id: erpTasks.id }).from(erpTasks).where(eq(erpTasks.eventKey, eventKey));
+  const [exists] = await tx.select().from(erpTasks).where(eq(erpTasks.eventKey, eventKey)).for("update");
+  if (exists && (exists.completedAt || exists.assignedTo !== assignee || exists.body !== body)) {
+    await tx.update(erpTasks).set({
+      completedAt: null,
+      completedBy: null,
+      assignedTo: assignee,
+      body,
+      dueOn: today,
+      version: sql`version+1`,
+    }).where(eq(erpTasks.id, exists.id));
+  }
   if (!exists) {
     await tx.insert(erpTasks).values({
       entity: ctx.site ? "site" : "client",
@@ -150,6 +160,11 @@ function active(person: typeof staff.$inferSelect | undefined, now: Date) {
     (!person.lockedUntil || Date.parse(person.lockedUntil) <= now.getTime());
 }
 type Candidate = ReturnType<typeof candidates>[number];
+function movedOntoSlot(visit: Visit, candidate: Candidate) {
+  return !!visit.ruleId && visit.manualOverride && visit.state === "postponed" &&
+    visit.dueOn === candidate.day &&
+    visit.nominalOn !== visit.dueOn && visit.occurrenceKey !== candidate.key;
+}
 type Decision = {
   action: "cancel" | "review" | "move" | "create" | "restore";
   reason: string;
@@ -171,7 +186,7 @@ function changes(
   // 교체 직후 보충 단계가 중단됐어도 선행 계약의 미착수 회차부터 닫는다.
   const obsolete = new Set(
     previous.filter((v) =>
-      open(v) && v.ruleId && !v.manualOverride && v.dueOn === v.nominalOn && v.dueOn &&
+      open(v) && v.ruleId && !v.manualOverride && v.dueOn &&
       v.dueOn >= ctx.p.startOn
     ).map((v) => v.id),
   );
@@ -182,11 +197,11 @@ function changes(
   }
   for (const v of rows) {
     if (!open(v)) continue;
-    const day = v.dueOn ?? v.nominalOn;
-    const boundary = (!day && (!!ctx.p.stopOn || from >= ctx.end)) || (day && day >= ctx.end) ||
-      (v.nominalOn && v.nominalOn >= ctx.end);
+    const manual = !v.ruleId || v.manualOverride;
+    const boundary = v.dueOn === null
+      ? (ctx.p.stopOn ? ctx.end < to : from >= ctx.end)
+      : v.dueOn >= ctx.end || (manual && !!v.nominalOn && v.nominalOn >= ctx.end);
     if (boundary) {
-      const manual = !v.ruleId || v.manualOverride || !v.dueOn || v.dueOn !== v.nominalOn;
       result.push({
         action: manual ? "review" : "cancel",
         row: v,
@@ -194,7 +209,8 @@ function changes(
       });
       continue;
     }
-    if (!v.ruleId || !v.nominalOn || v.nominalOn < from || v.nominalOn >= to) continue;
+    const ruleDay = manual ? v.nominalOn : v.dueOn;
+    if (!v.ruleId || !ruleDay || ruleDay < from || ruleDay >= to) continue;
     const stale = !!ctx.p.previousId && !rs.length;
     const c = byKey.get(v.occurrenceKey!);
     if ((ruleChange && !c) || stale) {
@@ -247,6 +263,11 @@ function changes(
   }
   return result;
 }
+function separateToken(c: Candidate, decisions: Decision[]) {
+  const blockers = decisions.filter((d) => d.action === "review" && d.candidate?.key === c.key)
+    .map((d) => [d.row!.id, d.row!.version]);
+  return digest([c.rule.id, c.day, c.key, blockers]);
+}
 function currentNext(rows: Visit[], today: string, end: string, rs: Rule[], viewer?: Member) {
   const v = rows.filter((v) =>
     open(v) && v.dueOn && v.dueOn >= today && v.dueOn < end &&
@@ -265,7 +286,7 @@ function currentNext(rows: Visit[], today: string, end: string, rs: Rule[], view
 export class VisitGeneration {
   constructor(private db: BillingDb, private clock = () => new Date()) {}
   calendar(from: string, to: string) {
-    return holidays(from, to, this.db);
+    return holidays(from, to, this.db, seoulDay(this.clock()));
   }
   closedDays() {
     return this.db.select({ day: closed.closedOn, name: closed.name }).from(closed).where(
@@ -305,22 +326,24 @@ export class VisitGeneration {
       const previous = me.role === "owner" && ctx.p.previousId
         ? await appointments(tx, ctx.p.previousId)
         : [];
-      const links = me.role !== "owner"
-        ? []
-        : changes(ctx, rs, rows, previous, today, plusDays(today, 42), false)
-          .filter((d) => d.action === "review" && d.candidate && d.row)
-          .map((d) => ({
-            key: d.candidate!.key,
-            day: d.candidate!.day,
-            id: d.row!.id,
-            state: d.row!.state,
-            version: d.row!.version,
-          }));
+      const decisions = me.role === "owner"
+        ? changes(ctx, rs, rows, previous, today, plusDays(today, 42), false)
+        : [];
+      const links = decisions.filter((d) => d.action === "review" && d.candidate && d.row)
+        .map((d) => ({
+          key: d.candidate!.key,
+          day: d.candidate!.day,
+          id: d.row!.id,
+          state: d.row!.state,
+          separate: movedOntoSlot(d.row!, d.candidate!) ? separateToken(d.candidate!, decisions) : null,
+          version: d.row!.version,
+        }));
       return {
         source: ctx.p.visitCycle,
         site: ctx.site?.name ?? null,
         siteCycle: ctx.site?.cycle ?? null,
         startOn: ctx.p.startOn,
+        signedOn: ctx.signedOn,
         endOn: ctx.p.currentEndOn,
         stopOn: ctx.p.stopOn,
         manager: ctx.contract.assignedTo,
@@ -357,6 +380,8 @@ export class VisitGeneration {
     if (!await activeSite(tx, ctx)) throw conflict("사용 중인 현장을 먼저 확인해 주세요.");
     const me = await actor(tx, staffId);
     checkAccess(ctx, me);
+    const [manager] = await tx.select().from(staff).where(eq(staff.id, ctx.contract.assignedTo));
+    if (me.role === "owner" && !active(manager, this.clock())) throw conflict("계약 담당을 바꿔 주세요.");
     await actor(tx, input.assignedTo);
     await actor(tx, ctx.contract.assignedTo);
     const prior = validRules(ctx).at(-1);
@@ -381,9 +406,8 @@ export class VisitGeneration {
     ];
     const to = plusDays(today, 42), decisions = changes(ctx, rs, rows, prev, input.validFrom, to, true);
     const first = candidates(ctx, [proposed], input.validFrom, plusDays(input.validFrom, 125)).slice(0, 3);
-    const end = plusDays(first.at(-1)?.day ?? input.validFrom, 1),
-      lookback = latest(ctx.p.startOn, plusDays(input.validFrom, -42));
-    const calendar = await holidays(lookback, end, tx);
+    const end = plusDays(first.at(-1)?.day ?? input.validFrom, 1);
+    const calendar = await holidays(input.validFrom, end, tx, today);
     const existing = await tx.select().from(visits).where(
       and(
         eq(visits.assignedTo, input.assignedTo),
@@ -395,7 +419,7 @@ export class VisitGeneration {
     const preview = first.map((c) => ({
       day: c.day,
       key: c.key,
-      ...holidayNotice(c.day, calendar, lookback),
+      ...holidayNotice(c.day, calendar, today),
       overlap: existing.some((v) =>
         open(v) && !(v.contractId === ctx.contract.id && v.occurrenceKey === c.key) &&
         overlaps(v, { ...input, dueOn: c.day })
@@ -412,8 +436,13 @@ export class VisitGeneration {
       key: d.candidate?.key ?? d.row?.occurrenceKey ?? null,
       reason: d.reason,
     }));
-    const ownerRequired = (!!prior && prior.cadence !== input.cadence &&
-      rows.some((v) => open(v) && v.ruleId && v.nominalOn && v.nominalOn >= input.validFrom)) ||
+    const otherEmployee = (a: typeof affected[number]) =>
+      [a.oldAssignee, a.assignee].some((person) => person !== null && person !== me.id);
+    const other = affected.filter(otherEmployee);
+    const otherCount = new Set(other.map((a) => a.id ?? a.key)).size;
+    const ownerRequired = otherCount > 0 || decisions.some((d) => d.action === "cancel") ||
+      (!!prior && prior.cadence !== input.cadence &&
+        rows.some((v) => open(v) && v.ruleId && v.nominalOn && v.nominalOn >= input.validFrom)) ||
       decisions.some((d) => d.action === "restore") || (!!prior && prior.assignedTo !== input.assignedTo);
     const token = digest([
       ctx.site?.cycle,
@@ -426,7 +455,8 @@ export class VisitGeneration {
       preview,
       affected,
     ]);
-    return { proposed, rs, decisions, old, me, ownerRequired, preview, affected, token };
+    const visible = me.role === "owner" ? affected : affected.filter((a) => !otherEmployee(a));
+    return { proposed, decisions, old, me, ownerRequired, otherCount, preview, visible, token };
   }
   preview(id: string, staffId: string, rule: RuleInput) {
     return this.db.transaction(async (tx) => {
@@ -435,10 +465,9 @@ export class VisitGeneration {
       const p = await this.plan(tx, ctx, rule, staffId);
       return {
         preview: p.token,
-        first: p.preview,
-        affected: p.affected.filter((_, i) =>
-          p.me.role === "owner" || !p.decisions[i].row || p.decisions[i].row!.assignedTo === p.me.id
-        ),
+        first: p.me.role === "owner" || rule.assignedTo === p.me.id ? p.preview : [],
+        affected: p.visible,
+        otherCount: p.otherCount,
         ownerRequired: p.ownerRequired,
       };
     });
@@ -463,7 +492,7 @@ export class VisitGeneration {
       const { id: temporary, ...values } = p.proposed;
       const [saved] = await tx.insert(rules).values(values).returning();
       for (const d of p.decisions) if (d.candidate?.rule.id === temporary) d.candidate.rule = saved;
-      await activity(tx, id, staffId, "방문 규칙 " + saved.rev + "판 확정");
+      await activity(tx, id, staffId, "방문 규칙 " + saved.rev + "판 확정 · " + holidaySource);
       const created = await this.apply(tx, ctx, p.decisions, staffId);
       const fill = await this.fill(tx, await context(tx, id, false), p.me);
       return { ...fill, created: created + fill.created };
@@ -471,7 +500,14 @@ export class VisitGeneration {
   }
   private async apply(tx: Tx, ctx: Context, decisions: Decision[], by: string | null, deadline = Infinity) {
     const now = this.clock(), today = seoulDay(now), stamp = now.toISOString();
-    const changed: Visit[] = [];
+    const days = new Map<string, { assignedTo: string; day: string; changed: Set<string> }>();
+    function touch(v: Visit, generated = false) {
+      if (!v.dueOn) return;
+      const key = v.assignedTo + "/" + v.dueOn;
+      const group = days.get(key) ?? { assignedTo: v.assignedTo, day: v.dueOn, changed: new Set<string>() };
+      if (generated) group.changed.add(v.id);
+      days.set(key, group);
+    }
     let created = 0;
     for (const d of decisions) {
       checkBudget(deadline);
@@ -502,6 +538,7 @@ export class VisitGeneration {
         );
         await activity(tx, v.id, by, "대조 필요 · " + d.reason);
       } else if (d.action === "cancel" && v) {
+        if (v.assignmentReview) touch(v);
         await tx.update(visits).set({
           state: "cancelled",
           reason: d.reason,
@@ -552,7 +589,8 @@ export class VisitGeneration {
         }
         if (updated) {
           if (d.action === "create") created++;
-          changed.push(updated);
+          if (v?.assignmentReview) touch(v);
+          touch(updated, true);
           await queueReminder(tx, slot.assignedTo, c.day, now);
           const edits: Record<string, [unknown, unknown]> = {};
           if (v) {
@@ -560,50 +598,13 @@ export class VisitGeneration {
               if (v[key] !== updated[key]) edits[key] = [v[key], updated[key]];
             }
           }
-          await activity(tx, updated.id, by, d.reason, v ? edits : undefined);
+          await activity(tx, updated.id, by, d.reason + " · " + holidaySource, v ? edits : undefined);
         }
       }
     }
-    for (const v of changed) {
+    for (const day of Array.from(days.values())) {
       checkBudget(deadline);
-      const neighbors = await tx.select().from(visits).where(
-        and(eq(visits.assignedTo, v.assignedTo), eq(visits.dueOn, v.dueOn!), isNull(visits.archivedAt)),
-      );
-      const collisions = neighbors.filter((n) => n.id !== v.id && open(n) && overlaps(v, n));
-      if (!collisions.length) continue;
-      for (const n of [v, ...collisions]) {
-        await tx.update(visits).set({ assignmentReview: true, updatedAt: stamp, version: sql`version+1` })
-          .where(and(eq(visits.id, n.id), eq(visits.assignmentReview, false)));
-        const eventKey = "visit-overlap/" + n.id;
-        const [existing] = await tx.select({
-          id: erpTasks.id,
-          done: erpTasks.completedAt,
-          assigned: erpTasks.assignedTo,
-          day: erpTasks.dueOn,
-        }).from(erpTasks).where(eq(erpTasks.eventKey, eventKey));
-        if (existing && (existing.done || existing.assigned !== n.assignedTo || existing.day !== n.dueOn)) {
-          await tx.update(erpTasks).set({
-            completedAt: null,
-            completedBy: null,
-            assignedTo: n.assignedTo,
-            dueOn: n.dueOn!,
-            version: sql`version+1`,
-          }).where(eq(erpTasks.id, existing.id));
-        }
-        if (!existing) {
-          await tx.insert(erpTasks).values({
-            entity: "site",
-            entityId: n.siteId,
-            assignedTo: n.assignedTo,
-            dueOn: n.dueOn!,
-            body: "방문 배정 확인 필요",
-            eventKey,
-            createdBy: n.assignedTo,
-            creationKey: randomUUID(),
-            inputHash: digest(eventKey),
-          }).onConflictDoNothing();
-        }
-      }
+      await refreshOverlapDay(tx, day.assignedTo, day.day, day.changed, by ?? day.assignedTo, stamp);
     }
     return created;
   }
@@ -623,19 +624,23 @@ export class VisitGeneration {
     const usable = (id: string) => active(people.find((p) => p.id === id), now);
     const siteOK = await activeSite(tx, ctx);
     let decisions = changes(ctx, rs, rows, prev, today, to, false);
-    if (
-      !siteOK || !usable(ctx.contract.assignedTo) ||
-      rs.some((r) => (!r.validUntil || r.validUntil > today) && !usable(r.assignedTo))
-    ) {
+    let firstSkipped: string | undefined;
+    const blocked = !siteOK || !usable(ctx.contract.assignedTo) ||
+      rs.some((r) => r.validFrom < to && (!r.validUntil || r.validUntil > today) && !usable(r.assignedTo));
+    if (blocked) {
       if (today < ctx.end) {
         const owner = await approvalOwner(tx);
         await task(tx, ctx, "assignment", "정기 방문 현장·활성 담당 확인", owner.id, today);
       }
-      decisions = decisions.filter((d) =>
-        !d.candidate || siteOK && usable(ctx.contract.assignedTo) && usable(d.candidate.rule.assignedTo)
-      );
+      decisions = decisions.filter((d) => {
+        if (
+          !d.candidate || (siteOK && usable(ctx.contract.assignedTo) && usable(d.candidate.rule.assignedTo))
+        ) return true;
+        firstSkipped = earliest(firstSkipped ?? d.candidate.day, d.candidate.day);
+        return false;
+      });
     }
-    const covered = ctx.run?.coveredUntil;
+    const covered = ctx.run?.coveredUntil ?? ctx.run?.introducedOn ?? today;
     if (covered && covered < today && rs.length) {
       const keys = new Set([...rows.map((v) => v.occurrenceKey), ...ctx.linked.map((l) => l.occurrenceKey)]);
       let missingDay: string | undefined;
@@ -653,8 +658,8 @@ export class VisitGeneration {
         await task(
           tx,
           ctx,
-          "gap/" + covered,
-          "방문 생성 누락 대조 · " + covered + " ~ " + plusDays(today, -1),
+          "gap/" + missingDay,
+          "방문 생성 누락 대조 · " + missingDay + " ~ " + plusDays(today, -1),
           usable(ctx.contract.assignedTo) ? ctx.contract.assignedTo : (await approvalOwner(tx)).id,
           today,
         );
@@ -663,10 +668,11 @@ export class VisitGeneration {
     const created = await this.apply(tx, ctx, decisions, null, deadline);
     checkBudget(deadline);
     await track(tx, ctx, today, {
-      coveredUntil: latest(covered ?? today, to),
+      coveredUntil: blocked ? earliest(covered, firstSkipped ?? covered) : latest(covered, to),
       ...(cron && { attemptedAt: now.toISOString() }),
     });
     return {
+      holidaySource,
       next: currentNext(
         (await appointments(tx, ctx.contract.id)).concat(await linkedVisits(tx, ctx)),
         today,
@@ -717,29 +723,75 @@ export class VisitGeneration {
     if (!me || me.role !== "owner" && v.assigned !== me.id) throw denied();
     return (await this.generate(contract, me)).next;
   }
-  linkExisting(id: string, staffId: string, visitId: string, version: number, key: string, reason: string) {
+  linkExisting(
+    id: string,
+    staffId: string,
+    visitId: string,
+    version: number,
+    key: string,
+    reason: string,
+    separate?: string,
+  ) {
     return this.db.transaction(async (tx) => {
       const ctx = await context(tx, id, true);
+      if ((await this.member(tx, staffId)).role !== "owner") throw denied();
+      const today = seoulDay(this.clock()), rs = validRules(ctx);
+      await lockEmployees(tx, [staffId, ctx.contract.assignedTo, ...rs.map((r) => r.assignedTo)]);
       await actor(tx, staffId, true);
       const prior = ctx.linked.find((l) => l.occurrenceKey === key);
       if (prior) {
-        if (prior.visitId === visitId && prior.recordedBy === staffId && prior.reason === reason) {
+        if (
+          !separate && prior.visitId === visitId && prior.recordedBy === staffId && prior.reason === reason
+        ) {
           return { id: visitId };
         }
         throw conflict("이미 다른 방문에 연결한 회차입니다.");
       }
       const [v] = await tx.select().from(visits).where(eq(visits.id, visitId)).for("update");
-      if (
-        !v || v.version !== version || v.siteId !== ctx.site?.id
-      ) throw conflict("연결할 방문을 다시 확인해 주세요.");
-      const today = seoulDay(this.clock()),
-        rs = validRules(ctx),
-        rows = await appointments(tx, id),
+      if (!v || v.version !== version || v.siteId !== ctx.site?.id) {
+        throw conflict("연결할 방문을 다시 확인해 주세요.");
+      }
+      const rows = await appointments(tx, id),
         old = ctx.p.previousId ? await appointments(tx, ctx.p.previousId) : [];
-      const c = changes(ctx, rs, rows, old, today, plusDays(today, 42), false).find((d) =>
+      const decisions = changes(ctx, rs, rows, old, today, plusDays(today, 42), false);
+      const c = decisions.find((d) =>
         d.action === "review" && d.row?.id === visitId && d.candidate?.key === key
       )?.candidate;
       if (!c) throw conflict("대조할 회차가 변경되었습니다.");
+      if (separate) {
+        if (!movedOntoSlot(v, c) || separate !== separateToken(c, decisions)) {
+          throw conflict("대조할 방문이 변경되었습니다.");
+        }
+        if (!await activeSite(tx, ctx)) throw conflict("사용 중인 현장을 먼저 확인해 주세요.");
+        await actor(tx, ctx.contract.assignedTo);
+        await actor(tx, c.rule.assignedTo);
+        await this.apply(
+          tx,
+          ctx,
+          [{ action: "create", candidate: c, reason: "대조 후 새 회차 생성" }],
+          staffId,
+        );
+        for (const d of decisions.filter((d) => d.action === "review" && d.candidate?.key === key)) {
+          const row = d.row!;
+          const otherReview = decisions.some((o) =>
+            o.action === "review" && o.row?.id === row.id &&
+            o.reason === duplicateReason && o.candidate?.key !== key
+          );
+          if (otherReview) continue;
+          if (row.contractId === id && row.reviewReason === duplicateReason) {
+            await tx.update(visits).set({
+              reviewReason: null,
+              version: sql`version+1`,
+              updatedAt: this.clock().toISOString(),
+            }).where(eq(visits.id, row.id));
+          }
+          await this.closeReview(tx, id, row.id, duplicateReason, staffId);
+        }
+        const [created] = await tx.select({ id: visits.id }).from(visits)
+          .where(and(eq(visits.contractId, id), eq(visits.occurrenceKey, key)));
+        await activity(tx, id, staffId, "새 회차 별도 생성 · " + key + " · " + reason);
+        return { id: created.id };
+      }
       const [taken] = await tx.select({ id: link.visitId }).from(link).where(eq(link.visitId, visitId));
       if (taken) throw conflict("이미 다른 회차에 연결한 방문입니다.");
       await tx.insert(link).values({
@@ -752,7 +804,7 @@ export class VisitGeneration {
         recordedBy: staffId,
         reason,
       });
-      if (v.reviewReason === duplicateReason) {
+      if (v.contractId === id && v.reviewReason === duplicateReason) {
         await tx.update(visits).set({
           reviewReason: null,
           version: version + 1,
@@ -815,6 +867,7 @@ export class VisitGeneration {
           result.processed++;
         } catch (e) {
           if (e === budgetReached) break;
+          if (intakeError(e).code === "42P01") throw e;
           result.failed++;
           console.warn("[ERP 방문 회차 보충]", intakeError(e));
           try {

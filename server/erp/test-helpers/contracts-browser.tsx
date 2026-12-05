@@ -30,7 +30,7 @@ const send: ErpRequest = async <T,>(path: string, method = "GET", input?: unknow
   }
   if (path === "drive/files/contract/contract") return [] as T;
   const base="contracts/contract/visit-rule";
-  if(path===base)return {source:"주 1회",site:"본관",siteCycle:"주 1회",startOn:date,endOn:"2027-12-31",today:date,manager:staffId,people:[{id:staffId,name:"담당자"}],history:[],links:[],reviews:[],suggestion:{cadence:"weekly"},next:{id:ruleConfirmed?"visit":null,day:ruleConfirmed?date:null,message:ruleConfirmed?"다음 방문":"방문 규칙 미확정"}} as T;
+  if(path===base)return {source:"주 1회",site:"본관",siteCycle:"주 1회",signedOn:date,startOn:date,endOn:"2027-12-31",today:date,manager:staffId,people:[{id:staffId,name:"담당자"}],history:[],links:[],reviews:[],suggestion:{cadence:"weekly"},next:{id:ruleConfirmed?"visit":null,day:ruleConfirmed?date:null,message:ruleConfirmed?"다음 방문":"방문 규칙 미확정"}} as T;
   if(path===base+"/preview" && method==="POST" && (input as {weekday:number}).weekday===1)return {preview:"test-preview",first:[{day:date,key:"W/"+date}],affected:[],ownerRequired:false} as T;
   if(path===base+"/confirm" && method==="POST" && (input as {preview:string}).preview==="test-preview"){ruleConfirmed=true;return {} as T;}
   if (path === "contracts") {
