@@ -423,7 +423,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
             {!!v.reasons?.length && <details>
               <summary>변경 사유 이력 {v.reasons.length}건</summary>
               {v.reasons.map(r => <p key={r.version + "/" + r.kind}>
-                {new Date(r.at).toLocaleDateString("ko-KR", {timeZone:"Asia/Seoul"})} · {r.author} · {r.kind === "overlap" ? "겹침 수락" : visitLabels[r.kind]} · {r.reason}
+                {new Date(r.at).toLocaleDateString("ko-KR", {timeZone:"Asia/Seoul"})} · {r.author} · {r.kind === "overlap" ? "겹침 수락" : r.kind === "keep" ? "기존 방문 유지" : r.kind === "separate" ? "새 회차 별도 생성" : visitLabels[r.kind]} · {r.reason}
               </p>)}
             </details>}
             {v.completedAt && (

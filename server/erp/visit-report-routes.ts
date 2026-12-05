@@ -7,14 +7,6 @@ import { visitHandler as handle } from "./visit-routes";
 import { checkInput, finishInput, photoMeta } from "../../shared/erp-visit-report";
 import { decision, sendInput } from "./visit-report-send";
 import { photoLimit } from "./field-jpeg";
-import { intakeError } from "./intake-log";
-async function copyReport(store: ErpStore, id: string) {
-  try {
-    await store.drive.maintainReports(id);
-  } catch (e) {
-    if (intakeError(e).code !== "42P01") console.warn("[ERP 보고서 사본 확인]", intakeError(e).name);
-  }
-}
 const uuid = z.string().uuid(),
   jpeg = z.string().min(4).max(4 * Math.ceil(photoLimit / 3)).regex(/^[A-Za-z0-9+/]+={0,2}$/).transform((s) =>
     Buffer.from(s, "base64")
@@ -53,30 +45,13 @@ export function reportRoutes(store: ErpStore) {
         day: null,
         message: "다음 방문 계산 대기",
       }));
-      let pdfMessage = "";
-      try {
-        await svc.pdf(row, staff, true);
-        await copyReport(store, row);
-      } catch (e) {
-        pdfMessage = (e as { status?: number }).status === 413
-          ? "포함 사진을 다시 고르세요."
-          : "PDF 다시 만들기";
-      }
-      res.json({ id: row, next, pdfMessage });
-    }),
-  );
-  router.post(
-    report + "/pdf",
-    handle(async (req, res) => {
-      const id = uuid.parse(req.params.id), { hash } = await svc.pdf(id, res.locals.erpStaff.id, true);
-      await copyReport(store, id);
-      res.json({ hash });
+      res.json({ id: row, next, pdfMessage:"" });
     }),
   );
   router.get(
     report + "/pdf",
     handle(async (req, res) => {
-      const { pdf, rev } = await svc.pdf(uuid.parse(req.params.id), res.locals.erpStaff.id);
+      const { pdf, rev } = await svc.pdf(uuid.parse(req.params.id), res.locals.erpStaff.id,true);
       res.set({
         "Cache-Control": "private, no-store",
         "Content-Disposition": (req.query.download === "1" ? "attachment" : "inline") +
@@ -150,7 +125,7 @@ export function reportRoutes(store: ErpStore) {
           { kind, id: uuid.parse(req.params.id) },
           res.locals.erpStaff.id,
           uuid.parse(req.params.photo),
-          req.query.small === "1",
+          req.query.small === "1",true,
         );
         res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" }).type(
           "image/jpeg",

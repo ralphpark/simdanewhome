@@ -697,14 +697,14 @@ export const erpVisitOccurrenceLinks=pgTable("erp_visit_occurrence_links",{
 export const erpVisitReasonHistory = pgTable("erp_visit_reason_history", {
   visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
   version: integer("version").notNull(),
-  kind: text("kind", {enum:["overlap","postponed","cancelled","missed"]}).notNull(),
+  kind: text("kind", {enum:["overlap","postponed","cancelled","missed","keep","separate"]}).notNull(),
   staffId: uuid("staff_id").notNull().references(() => erpStaff.id),
   reason: text("reason").notNull(),
   createdAt: time("created_at").notNull().defaultNow(),
 }, t => [
   primaryKey({columns:[t.visitId,t.version,t.kind]}),
   check("erp_visit_reason_history_version_check", sql`version>0`),
-  check("erp_visit_reason_history_kind_check", sql`kind IN ('overlap','postponed','cancelled','missed')`),
+  check("erp_visit_reason_history_kind_check", sql`kind IN ('overlap','postponed','cancelled','missed','keep','separate')`),
 ]).enableRLS();
 export const erpAssetReplacements=pgTable("erp_asset_replacements",{
   id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),createdAt:time("created_at").notNull().defaultNow(),oldLocation:text("old_location"),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
@@ -769,7 +769,9 @@ export const fieldPhotos = pgTable("erp_field_photos", {
   foreignKey({ columns: [t.visitId, t.siteId], foreignColumns: [erpVisits.id, erpVisits.siteId] }),
   foreignKey({ columns: [t.assetId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
   foreignKey({ columns: [t.itemId, t.siteId], foreignColumns: [erpSiteAssets.id, erpSiteAssets.siteId] }),
-  uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state IN ('ready','reserved')`),
+  uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state='ready'`),
+  index('field_photo_visit').on(t.visitId).where(sql`archived_at IS NULL`),
+  index('field_photo_asset').on(t.assetId).where(sql`archived_at IS NULL`),
 ]).enableRLS();
 export const visitReports = pgTable("erp_visit_reports", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -778,7 +780,7 @@ export const visitReports = pgTable("erp_visit_reports", {
   privateSnapshot: jsonb("private_snapshot"),
   content: jsonb("content").$type<import("./erp-visit-report").PublicReport>(),
   pdf: pdfBytes("pdf"),
-  hash: text("sha256"),
+  hash: text("sha256").notNull(),
   key: uuid("request_key").notNull().unique(),
   inputHash: text("input_hash").notNull(),
   reason: text("reason"),

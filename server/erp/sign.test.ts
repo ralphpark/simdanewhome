@@ -237,6 +237,7 @@ test("캔버스 PNG를 디코딩하고 손 서명을 원본 서명란과 증명 
 });
 test("명시된 미접수만 개별 재시도하고 ENOAUTH·접수 후 연결 유실을 구분한다", async () => {
   assert.equal(smtpFailure({ code: "ENOAUTH" }), "failed");
+  assert.equal(smtpFailure({ responseCode: 450, code:"EENVELOPE" }), "review");
   assert.equal(smtpFailure({ responseCode: 550 }), "failed");
   assert.equal(smtpFailure({ code: "ECONNECTION" }), "review");
   assert.equal(smtpFailure({ code: "ETIMEDOUT" }), "review");

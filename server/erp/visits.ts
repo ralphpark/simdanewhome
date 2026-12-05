@@ -32,7 +32,7 @@ import {
 import { actor, type BillingDb, type BillingTx } from "./billing-records";
 import { conflict, missing, seoulDay } from "./billing-domain";
 import { ErpStoreError } from "./error";
-import { intakeError } from "./intake-log";
+import { fieldSchemaPending } from "./intake-log";
 import { reminderWindow } from "./visit-reminders";
 
 type Me = Pick<ErpStaff, "id" | "role">;
@@ -128,10 +128,10 @@ export async function auditVisit(
 ) {
   await tx.insert(act).values({ entity, entityId: id, staffId: me, action, note, changes });
 }
-export async function lockEmployees(tx: BillingTx, ids: string[]) {
+export async function lockEmployees(tx: BillingTx, ids: string[], mode:"share"|"no key update"="no key update") {
   await tx.select({ id: staff.id }).from(staff).where(inArray(staff.id, Array.from(new Set(ids)))).orderBy(
     asc(staff.id),
-  ).for("no key update");
+  ).for(mode);
 }
 async function lockKey(tx: BillingTx, key: string) {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
@@ -229,13 +229,13 @@ async function siteAccess(tx: BillingTx, me: Me, siteId: string, allowUnassigned
   }
   return site;
 }
-export async function lockAssetScope(tx: BillingTx, me: Me, siteId: string) {
+export async function lockAssetScope(tx: BillingTx, me: Me, siteId: string, read=false) {
   const assigned = await tx.select({ id: visits.assignedTo }).from(visits)
     .where(and(eq(visits.siteId, siteId), openVisit, isNull(visits.archivedAt)));
   const signed = await tx.select({ id: contracts.assignedTo }).from(contracts)
     .where(and(eq(contracts.siteId, siteId), isNull(contracts.archivedAt)));
-  await lockEmployees(tx, [me.id, ...assigned.map(row => row.id), ...signed.map(row => row.id)]);
-  await tx.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for("no key update");
+  await lockEmployees(tx, [me.id, ...assigned.map(row => row.id), ...signed.map(row => row.id)],read?"share":"no key update");
+  await tx.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for(read?"share":"no key update");
   const user = await actor(tx, me.id);
   await siteAccess(tx, user, siteId);
   return user;
@@ -250,7 +250,7 @@ export class VisitService {
       await this.db.select({ id: visits.id }).from(visits).limit(0);
       return true;
     } catch (error) {
-      if (intakeError(error).code === "42P01") return false;
+      if (fieldSchemaPending(error)) return false;
       throw error;
     }
   }

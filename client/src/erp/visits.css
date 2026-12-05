@@ -130,3 +130,5 @@
 
 .visit-extras article { padding-block:.65rem; border-bottom:1px solid #d5ded8; }
 .visit-extras :is(button,a), .visit-page.field-report a { display:inline-flex; align-items:center; min-height:44px; }
+
+.field-report a { display:inline-flex; align-items:center; min-height:44px; }

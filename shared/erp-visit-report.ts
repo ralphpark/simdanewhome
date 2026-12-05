@@ -69,6 +69,7 @@ export type PublicReport = {
   next: string | null;
   items: CheckItem[];
   customerNote: string;
+  excludedReasons?: string[];
   nextAdvice: string;
   photos: { id: string; caption: string; stage: "before" | "after"; hash: string; target: string }[];
 };

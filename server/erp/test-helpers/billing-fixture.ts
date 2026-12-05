@@ -269,6 +269,11 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
       execute: async (query: SQL) => {
         const statement = dialect.sqlToQuery(query);
         if(statement.sql.includes("nextval('public.erp_quote_number_seq')")) return {rows:[{serial:String(++quoteSequence)}]};
+        if (statement.sql.startsWith("SELECT public.erp_finish_field_photo_purge(")) {
+          const photo=data()[name(fieldPhotos)].find(r=>r.id===statement.params[0] && r.state==="purging");
+          if(photo)Object.assign(photo,{state:"purged",caption:"",purgedAt:new Date().toISOString()});
+          return {rows:[]};
+        }
         if (!execute) return { rows: [] };
         return { rows: execute(statement.sql, statement.params, data()) };
       },

@@ -1005,9 +1005,9 @@ test("방문 판의 사본은 ERP 바이트를 같은 Google ID로 복구하고 
   s.rows(erpVisits).push({ id: visit, assignedTo: s.member.id });
   for (const id of [report, second]) {
     s.rows(visitReports).push({ id, visitId: visit, rev: 1, pdf: bytes, hash: digest(bytes) });
-    await s.db.transaction((tx) => s.service.reserveReport(tx, id, account, s.member));
+    await s.db.transaction((tx) => s.service.reserveReport(tx, id, account, s.member,digest(bytes)));
     const row = s.rows(visitDriveCopies).find((r) => r.reportId === id)!;
-    row.hash = digest(bytes);
+    assert.equal(row.hash,digest(bytes));
   }
   s.lose();
   await s.service.maintainReports(report);

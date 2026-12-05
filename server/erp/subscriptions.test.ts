@@ -3,7 +3,7 @@ import {visitExtras} from "../../shared/erp-schema";
 import { VisitGeneration } from "./visit-generation";
 import { VisitService } from "./visits";
 import { ruleInput,type RuleInput } from "../../shared/erp-visit-rules";
-import { signEvidence,erpVisitProgress,erpVisitRules,erpVisits,erpVisitOccurrenceLinks } from "../../shared/erp-schema";
+import { erpVisitReasonHistory,signEvidence,erpVisitProgress,erpVisitRules,erpVisits,erpVisitOccurrenceLinks } from "../../shared/erp-schema";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -921,6 +921,9 @@ test("방문 생성은 서명·활성 현장·담당의 미리보기 확정 후 
   const gaps = () => s.rows(erpTasks).filter((task) => task.eventKey?.includes("/gap/"));
   assert.equal(gaps().length, 1);
   assert.ok(gaps()[0].eventKey.endsWith("/2027-02-15"));
+  const gap=gaps()[0];gap.completedAt=s.clock().toISOString();gap.completedBy=s.owner;
+  s.day("2027-02-27");await g.generate(id);
+  assert.equal(gaps()[0].body,"방문 생성 누락 대조 · 2027-02-15부터");assert.equal(gaps()[0].version,gap.version);assert.ok(gaps()[0].completedAt);
   s.rows(erpStaff).find((p) => p.id === s.member)!.active = true;
   await g.generate(id);
   assert.equal(gaps().length, 1);
@@ -1055,6 +1058,11 @@ test("같은 날 중복 배정은 직원별 경고·할 일 한번, 교체는 �
   const owner = { id: s.owner, role: "owner" as const }, details = await g.info(next, owner);
   const slot = details.links.find((l) => l.id === old.id)!;
   assert.ok(slot);
+  const review=s.rows(erpTasks).find(r=>r.eventKey?.startsWith("visit-rule/"+next+"/review/"+old.id))!;
+  review.completedAt=s.clock().toISOString();review.completedBy=s.owner;
+  await g.generate(next);
+  assert.equal(s.rows(erpTasks).find(r=>r.id===review.id)!.version,review.version);
+  assert.ok(s.rows(erpTasks).find(r=>r.id===review.id)!.completedAt);
   // 선행 계약에서 열린 같은 종류의 대조는 후행 계약의 연결과 별개다.
   s.rows(erpVisits).find((v) => v.id === old.id)!.reviewReason = "기존 방문과 새 회차 대조";
   await assert.rejects(g.linkExisting(next, s.member, old.id, slot.version, slot.key, "기존 방문"), {
@@ -1159,7 +1167,7 @@ test("구독 크론의 방문 단계 예외 뒤에도 2A 월 청구 초안과 HT
     undefined,
     async () => {
       calls++;
-      if (calls === 1) throw Object.assign(Error("표 준비 중"), { cause: { code: "42P01" } });
+      if (calls === 1) throw Object.assign(Error("표 준비 중"), { cause: { code: "42P01", message:'relation "erp_visit_rules" does not exist' } });
       throw Error("방문 보충 오류");
     },
   );
@@ -1175,13 +1183,13 @@ test("구독 크론의 방문 단계 예외 뒤에도 2A 월 청구 초안과 HT
     assert.deepEqual(await res.json(), { locked: true, processed: 1, drafts: 1, failed: 0 });
     assert.equal(res.headers.get("x-erp-visit-sync"), "pending");
     assert.equal(calls, 1);
-    assert.equal(warn.mock.callCount(), 0);
+    assert.equal(warn.mock.callCount(), 1);
     const retry = await fetch("http://127.0.0.1:" + a.port + "/api/erp/subscriptions/sync", {
       headers: { Authorization: "Bearer fixture" },
     });
     assert.equal(retry.status, 200);
-    assert.equal(retry.headers.get("x-erp-visit-sync"), "pending");
-    assert.equal(warn.mock.callCount(), 1);
+    assert.equal(retry.headers.get("x-erp-visit-sync"), "failed");
+    assert.equal(warn.mock.callCount(), 2);
     assert.equal(s.rows(contractBills)[0].contractId, id);
     assert.equal(s.rows(erpBills).length, 1);
   } finally {
@@ -1259,6 +1267,8 @@ test("연기한 방문과 다음 회차가 겹치면 대표는 기존 방문을 
   await assert.rejects(create(s.member), { status: 403 });
   await assert.rejects(create(s.owner, "0".repeat(64)), { status: 409 });
   const newVisit = await create(s.owner);
+  assert.ok(s.rows(erpVisitReasonHistory).some(r=>r.kind==="separate" && r.reason==="별도 점검"));
+  assert.ok(!s.rows(erpActivity).some(a=>a.note?.includes("별도 점검")));
   assert.notEqual(newVisit.id, moved.id);
   await g.generate(id);
   assert.equal(s.rows(erpVisits).filter((v) => v.dueOn === "2027-02-15").length, 2);

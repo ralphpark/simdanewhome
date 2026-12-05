@@ -30,7 +30,7 @@ import { conflict, createBillInput, denied, missing, seoulDay } from "./billing-
 import { activeBill } from "./payment-postings";
 import { sha256 } from "./quote-pdf";
 import { visitScope } from "./field-photos";
-import { intakeError } from "./intake-log";
+import { fieldSchemaPending } from "./intake-log";
 type Row = typeof x.$inferSelect;
 type Visit = typeof visits.$inferSelect;
 type Bill = typeof bills.$inferSelect;
@@ -59,7 +59,7 @@ async function history(
 ) {
   await tx.insert(erpActivity).values({ entity: "visit_extra", entityId: visitId, staffId, action, note });
 }
-async function context(tx: Tx, id: string, staffId: string) {
+async function context(tx: Tx, id: string, staffId: string,mode:"share"|"update"="update") {
   const [user] = await tx.select({ role: erpStaff.role }).from(erpStaff).where(eq(erpStaff.id, staffId));
   if (!user) throw denied();
   const [hint] = await tx.select({ contractId: visits.contractId }).from(visits).where(
@@ -67,9 +67,9 @@ async function context(tx: Tx, id: string, staffId: string) {
   );
   if (!hint) throw missing();
   const [contract] = hint.contractId
-    ? await tx.select().from(signContracts).where(eq(signContracts.id, hint.contractId)).for("update")
+    ? await tx.select().from(signContracts).where(eq(signContracts.id, hint.contractId)).for(mode)
     : [];
-  const { v, me } = await visitScope(tx, id, staffId);
+  const { v, me } = await visitScope(tx, id, staffId,mode);
   if (v.contractId !== hint.contractId) throw conflict();
   return { v, me, contract };
 }
@@ -272,7 +272,7 @@ export async function contractExtras(
         ).orderBy(asc(x.visitId))
     );
   } catch (err) {
-    if (intakeError(err).code === "42P01") return;
+    if (fieldSchemaPending(err)) return;
     throw err;
   }
   const seen = new Set<string>();
@@ -290,7 +290,7 @@ export class VisitExtras {
   ) {}
   info(id: string, staff: string) {
     return this.db.transaction(async (tx) => {
-      const { v, me, contract } = await context(tx, id, staff), rows = await rowsFor(tx, id);
+      const { v, me, contract } = await context(tx, id, staff,"share"), rows = await rowsFor(tx, id);
       const assets = await tx.select({ id: erpSiteAssets.id, name: erpSiteAssets.name }).from(erpSiteAssets)
         .where(
           and(
@@ -478,7 +478,7 @@ export class VisitExtras {
   }
   preview(id: string, staff: string, day: string) {
     return this.db.transaction(async (tx) => {
-      const { v, me } = await context(tx, id, staff);
+      const { v, me } = await context(tx, id, staff,"share");
       if (me.role !== "owner") throw denied();
       return candidates(tx, v, monthOf(day));
     });

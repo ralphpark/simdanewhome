@@ -54,8 +54,9 @@ export async function sendSignMail(m: SignMail): Promise<"accepted" | "failed" |
 
 export function smtpFailure(e: unknown): "failed" | "review" {
   const err = e as { code?: string; responseCode?: number };
+  if (err.responseCode && err.responseCode >= 400 && err.responseCode < 500) return "review";
   return ["ENOAUTH", "EAUTH", "EENVELOPE", "EDNS"].includes(err.code ?? "") ||
-      (err.responseCode ?? 0) >= 400
+      (err.responseCode ?? 0) >= 500
     ? "failed"
     : "review";
 }

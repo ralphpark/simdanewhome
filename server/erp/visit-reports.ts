@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -27,7 +28,7 @@ import {
 } from "../../shared/erp-visit-report";
 import { type BillingDb, type BillingTx as Tx } from "./billing-records";
 import { conflict, denied, missing, seoulDay } from "./billing-domain";
-import { FieldPhotos, visitScope } from "./field-photos";
+import { activePhoto, FieldPhotos, visitScope } from "./field-photos";
 import { sha256 } from "./quote-pdf";
 import { renderReportPdf } from "./visit-report-pdf";
 import { auditVisit, VisitService } from "./visits";
@@ -59,10 +60,10 @@ const latest = (tx: Tx, id: string) =>
   ).orderBy(desc(reports.rev)).limit(1);
 const draft = (tx: Tx, id: string) =>
   tx.select().from(drafts).where(eq(drafts.visitId, id)).then((rows) => rows[0]);
-export async function scopedReport(tx: Tx, id: string, staff: string) {
+export async function scopedReport(tx: Tx, id: string, staff: string, mode: "share" | "update" = "update") {
   const [hint] = await tx.select({ visitId: reports.visitId }).from(reports).where(eq(reports.id, id));
   if (!hint) throw missing();
-  const { v, me } = await visitScope(tx, hint.visitId, staff);
+  const { v, me } = await visitScope(tx, hint.visitId, staff, mode);
   const [r] = await tx.select().from(reports).where(eq(reports.id, id));
   if (!r?.content || r.purgedAt) throw missing();
   return { r, v, me };
@@ -76,7 +77,7 @@ export class VisitReports {
   ) {}
   async info(id: string, staff: string) {
     return this.db.transaction(async (tx) => {
-      const { v } = await visitScope(tx, id, staff), check = await draft(tx, id);
+      const { v } = await visitScope(tx, id, staff, "share"), check = await draft(tx, id);
       const history = await tx.select({
         id: reports.id,
         rev: reports.rev,
@@ -112,9 +113,10 @@ export class VisitReports {
           )
         : [];
       const drive = ids.length
-        ? await tx.select({ reportId: copies.reportId, state: copies.state }).from(copies).where(
-          inArray(copies.reportId, ids),
-        )
+        ? await tx.select({ reportId: copies.reportId, state: copies.state, errorClass: copies.errorClass })
+          .from(copies).where(
+            inArray(copies.reportId, ids),
+          )
         : [];
       const [quote] = v.contractId
         ? await tx.select({ terms: erpQuoteRevisions.terms }).from(signContracts).innerJoin(
@@ -227,9 +229,9 @@ export class VisitReports {
   }
   async freeze(id: string, staff: string, input: z.infer<typeof finishInput>) {
     input = finishInput.parse(input);
-    const hash = sha256(JSON.stringify(input));
-    return this.db.transaction(async (tx) => {
-      const { v, me } = await visitScope(tx, id, staff);
+    const hash = sha256(JSON.stringify(input)), at = this.clock();
+    const prepare = async (tx: Tx, mode: "share" | "update") => {
+      const { v, me } = await visitScope(tx, id, staff, mode);
       const [prior] = await tx.select({
         id: reports.id,
         visit: reports.visitId,
@@ -238,7 +240,7 @@ export class VisitReports {
       }).from(reports).where(eq(reports.key, input.key));
       if (prior) {
         if (prior.visit !== id || prior.by !== staff || prior.hash !== hash) throw conflict();
-        return prior.id;
+        return { existing: prior.id } as const;
       }
       const d = await draft(tx, id), [last] = await latest(tx, id);
       if (!d || d.frozen || d.version !== input.version || last?.purged) {
@@ -251,7 +253,7 @@ export class VisitReports {
         and(
           eq(fieldPhotos.visitId, id),
           isNull(fieldPhotos.archivedAt),
-          inArray(fieldPhotos.state, ["ready", "reserved"]),
+          activePhoto(),
         ),
       );
       const excluded = new Set(d.excluded.map((e) => e.key));
@@ -267,16 +269,9 @@ export class VisitReports {
       if (!pictures.some((p) => p.state === "ready") && !d.noPhotoReason) {
         throw conflict("사진이 없는 이유를 입력해 주세요.");
       }
-      const at = this.clock(), actualOn = last ? v.actualOn! : input.actualOn;
+      const actualOn = last ? v.actualOn! : input.actualOn;
       if (!last && actualOn !== seoulDay(at) && !input.reason) {
         throw conflict("실제 방문일과 늦게 입력한 사유를 확인해 주세요.");
-      }
-      if (!last) {
-        await new VisitService(tx, () => at).change(staff, id, {
-          action: "complete",
-          actualOn,
-          expectedVersion: v.version,
-        });
       }
       const [client] = await tx.select({ name: erpClients.name }).from(erpClients).where(
         eq(erpClients.id, v.clientId),
@@ -304,6 +299,7 @@ export class VisitReports {
         next: next?.day ?? null,
         items: d.items,
         customerNote: d.customerNote,
+        excludedReasons: d.excluded.map((e) => e.reason),
         nextAdvice: d.nextAdvice,
         photos: d.included.map((i) => {
           const p = pictures.find((p) => p.id === i && p.state === "ready" && !excluded.has(p.key));
@@ -317,11 +313,35 @@ export class VisitReports {
           };
         }),
       };
+      return { v, me, last, d, actualOn, content, rev: (last?.rev ?? 0) + 1 } as const;
+    };
+    const plan = await this.db.transaction((tx) => prepare(tx, "share"));
+    if (!plan.content) return plan.existing;
+    const images = [];
+    for (const p of plan.content.photos) images.push(await this.photos.reportBytes(id, staff, p.id, p.hash));
+    const pdf = await renderReportPdf(plan.content, plan.rev, images), pdfHash = sha256(pdf);
+    return this.db.transaction(async (tx) => {
+      const live = await prepare(tx, "update");
+      if (!live.content) return live.existing;
+      const { v, me, last, d, actualOn, content, rev } = live;
+      if (
+        v.version !== plan.v.version || rev !== plan.rev ||
+        !isDeepStrictEqual(content, plan.content)
+      ) throw conflict("점검 내용이 바뀌었습니다. 다시 확인해 주세요.");
+      if (!last) {
+        await new VisitService(tx, () => at).change(staff, id, {
+          action: "complete",
+          actualOn,
+          expectedVersion: v.version,
+        });
+      }
       const [row] = await tx.insert(reports).values({
         visitId: id,
         rev: (last?.rev ?? 0) + 1,
         content,
         privateSnapshot: d,
+        pdf,
+        hash: pdfHash,
         createdBy: staff,
         createdAt: at.toISOString(),
         key: input.key,
@@ -354,28 +374,25 @@ export class VisitReports {
         }).onConflictDoNothing();
       }
       await auditVisit(tx, "visit", id, staff, "update", "점검 보고서 " + ((last?.rev ?? 0) + 1) + "판 확정");
-      if (input.connectionId) await this.drive.reserveReport(tx, row.id, input.connectionId, me);
+      if (input.connectionId) await this.drive.reserveReport(tx, row.id, input.connectionId, me, pdfHash);
       return row.id;
     });
   }
-  async pdf(id: string, staff: string, build = false) {
-    const { r } = await this.db.transaction((tx) => scopedReport(tx, id, staff));
-    if (!r.pdf && !build) throw conflict("PDF 다시 만들기를 선택해 주세요.");
-    if (!r.pdf) {
-      const imgs = [];
-      for (const p of r.content!.photos) {
-        imgs.push(await this.photos.reportBytes(r.visitId, staff, p.id, p.hash));
+  async pdf(id: string, staff: string, read = false) {
+    return this.db.transaction(async (tx) => {
+      const { r } = await scopedReport(tx, id, staff, "share");
+      if (!r.pdf || !r.hash) throw missing();
+      if (read) {
+        await auditVisit(
+          tx,
+          "visit",
+          r.visitId,
+          staff,
+          "read",
+          "보고서 PDF 열람 · " + r.id + " · " + r.rev + "판",
+        );
       }
-      const pdf = await renderReportPdf(r.content!, r.rev, imgs);
-      await this.db.transaction(async (tx) => {
-        const { r: live } = await scopedReport(tx, id, staff);
-        if (live.pdf) return;
-        const hash = sha256(pdf);
-        await tx.update(reports).set({ pdf, hash }).where(eq(reports.id, id));
-        await tx.update(copies).set({ hash }).where(eq(copies.reportId, id));
-      });
-    }
-    const { r: stored } = await this.db.transaction((tx) => scopedReport(tx, id, staff));
-    return { pdf: Buffer.from(stored.pdf!), hash: stored.hash!, rev: stored.rev };
+      return { pdf: Buffer.from(r.pdf), hash: r.hash, rev: r.rev };
+    });
   }
 }

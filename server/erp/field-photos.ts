@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { del, get, put } from "@vercel/blob";
 import {
   erpSiteAssets as assets,
@@ -12,11 +12,11 @@ import {
 import { type PhotoMeta, photoMeta } from "../../shared/erp-visit-report";
 import { actor, type BillingDb, type BillingTx as Tx } from "./billing-records";
 import { conflict, denied, missing } from "./billing-domain";
-import { lockAssetScope, lockEmployees } from "./visits";
+import { auditVisit, lockAssetScope, lockEmployees } from "./visits";
 import { cleanFieldJpeg, photoLimit } from "./field-jpeg";
 import { sha256 } from "./quote-pdf";
 import { ErpStoreError } from "./error";
-export async function visitScope(tx: Tx, id: string, staffId: string) {
+export async function visitScope(tx: Tx, id: string, staffId: string, mode: "share" | "update" = "update") {
   const [staff] = await tx.select({ id: erpStaff.id, role: erpStaff.role }).from(erpStaff).where(
     eq(erpStaff.id, staffId),
   );
@@ -28,10 +28,10 @@ export async function visitScope(tx: Tx, id: string, staffId: string) {
     await tx.select({ id: signContracts.id }).from(signContracts).where(eq(signContracts.id, hint.contract))
       .for("share");
   }
-  await lockEmployees(tx, [staffId, hint.assigned]);
+  await lockEmployees(tx, [staffId, hint.assigned], mode === "share" ? "share" : "no key update");
   const me = await actor(tx, staffId);
   const [v] = await tx.select().from(visits).where(and(eq(visits.id, id), isNull(visits.archivedAt))).for(
-    "update",
+    mode,
   );
   if (!v || me.role !== "owner" && v.assignedTo !== me.id) throw missing();
   if (v.assignedTo !== hint.assigned) throw conflict();
@@ -41,7 +41,7 @@ export const photoCaps = { visit: 8, asset: 1, request: 3 } as const;
 export type Parent = { kind: "visit" | "asset"; id: string };
 async function photoScope(tx: Tx, parent: Parent, staffId: string, write: boolean) {
   if (parent.kind === "visit") {
-    const { v, me } = await visitScope(tx, parent.id, staffId);
+    const { v, me } = await visitScope(tx, parent.id, staffId, write ? "update" : "share");
     const [draft] = await tx.select().from(visitChecks).where(eq(visitChecks.visitId, v.id));
     if (
       write &&
@@ -56,11 +56,16 @@ async function photoScope(tx: Tx, parent: Parent, staffId: string, write: boolea
     eq(erpStaff.id, staffId),
   );
   if (!viewer) throw denied();
-  await lockAssetScope(tx, viewer, a.siteId);
-  const [live] = await tx.select().from(assets).where(eq(assets.id, a.id)).for("update");
+  await lockAssetScope(tx, viewer, a.siteId, !write);
+  const [live] = await tx.select().from(assets).where(eq(assets.id, a.id)).for(write ? "update" : "share");
   if (!live || live.archivedAt || live.state === "retired") throw missing();
   return { site: a.siteId, items: [] };
 }
+export const activePhoto = () =>
+  or(
+    eq(photos.state, "ready"),
+    and(eq(photos.state, "reserved"), gt(photos.createdAt, new Date(Date.now() - 86400000).toISOString())),
+  );
 const onParent = (p: Parent) => p.kind === "visit" ? eq(photos.visitId, p.id) : eq(photos.assetId, p.id);
 const fields = {
   id: photos.id,
@@ -104,7 +109,7 @@ export class FieldPhotos {
   }
   async list(tx: Tx, p: Parent) {
     return tx.select(fields).from(photos).where(
-      and(onParent(p), isNull(photos.archivedAt), inArray(photos.state, ["reserved", "ready"])),
+      and(onParent(p), isNull(photos.archivedAt), activePhoto()),
     );
   }
   async inspect(p: Parent, staff: string) {
@@ -162,18 +167,44 @@ export class FieldPhotos {
     if (row.state !== "ready") {
       await this.storage.put(row.objectKey, archive, token);
       await this.storage.put(row.reportKey, report, token);
-      await this.db.transaction(async (tx) => {
-        await photoScope(tx, p, staff, true);
-        const [ready] = await tx.update(photos).set({ state: "ready" }).where(
-          and(eq(photos.id, row.id), isNull(photos.archivedAt), inArray(photos.state, ["ready", "reserved"])),
-        ).returning({ id: photos.id });
-        if (!ready) throw conflict("사진 예약이 만료되었습니다.");
-      });
+      try {
+        await this.db.transaction(async (tx) => {
+          await photoScope(tx, p, staff, true);
+          const [ready] = await tx.update(photos).set({ state: "ready" }).where(
+            and(
+              eq(photos.id, row.id),
+              isNull(photos.archivedAt),
+              or(
+                eq(photos.state, "ready"),
+                and(
+                  eq(photos.state, "reserved"),
+                  gt(photos.createdAt, new Date(Date.now() - 86400000).toISOString()),
+                ),
+              ),
+            ),
+          ).returning({ id: photos.id });
+          if (!ready) throw conflict("사진 예약이 만료되었습니다.");
+        });
+      } catch (error) {
+        // 같은 키의 다른 전송이 먼저 확정했으면 그 바이트를 보존한다.
+        const discard = await this.db.transaction(async (tx) => {
+          const [r] = await tx.select({ state: photos.state }).from(photos).where(eq(photos.id, row.id)).for(
+            "update",
+          );
+          if (r?.state === "ready") return false;
+          if (r?.state === "reserved") {
+            await tx.update(photos).set({ state: "purging" }).where(eq(photos.id, row.id));
+          }
+          return true;
+        });
+        if (discard) await this.storage.del([row.objectKey, row.reportKey], token);
+        throw error;
+      }
     }
     return { id: row.id };
   }
-  async stream(p: Parent, staff: string, id: string, small: boolean) {
-    const authorize = () =>
+  async stream(p: Parent, staff: string, id: string, small: boolean, read = false) {
+    const authorize = (log = false) =>
       this.db.transaction(async (tx) => {
         const { site } = await photoScope(tx, p, staff, false);
         const [r] = await tx.select().from(photos).where(
@@ -186,12 +217,22 @@ export class FieldPhotos {
           ),
         );
         if (!r) throw missing();
+        if (log) {
+          await auditVisit(
+            tx,
+            p.kind === "visit" ? "visit" : "site_asset",
+            p.id,
+            staff,
+            "read",
+            "현장 사진 열람 · " + id,
+          );
+        }
         return r;
       });
     const r = await authorize(),
       stream = await this.storage.get(small ? r.reportKey : r.objectKey, this.token());
     try {
-      await authorize();
+      await authorize(read);
       return stream;
     } catch (e) {
       await stream.cancel();
@@ -213,8 +254,7 @@ export class FieldPhotos {
     );
     if (!stored) return;
     await this.storage.del([stored.objectKey, stored.reportKey], token);
-    await this.db.update(photos).set({ state: "purged", caption: "", purgedAt: new Date().toISOString() })
-      .where(and(eq(photos.id, row.id), eq(photos.state, "purging")));
+    await this.db.execute(sql`SELECT public.erp_finish_field_photo_purge(${row.id}::uuid)`);
   }
   async retireAsset(id: string, staff: string, photoId: string) {
     return this.db.transaction(async (tx) => {

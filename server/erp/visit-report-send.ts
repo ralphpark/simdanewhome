@@ -133,14 +133,14 @@ export class ReportSending {
       return a;
     });
   }
-  private async scoped(tx: BillingTx, id: string, staff: string) {
+  private async scoped(tx: BillingTx, id: string, staff: string, mode:"share"|"update"="update") {
     const [hint] = await tx.select({ report: approvals.visitReportId }).from(approvals).where(
       eq(approvals.id, id),
     );
     if (!hint?.report) throw missing();
-    const { r, me } = await scopedReport(tx, hint.report, staff);
+    const { r, me } = await scopedReport(tx, hint.report, staff,mode);
     if (me.role !== "owner") throw denied();
-    const [a] = await tx.select().from(approvals).where(eq(approvals.id, id)).for("update");
+    const [a] = await tx.select().from(approvals).where(eq(approvals.id, id)).for(mode);
     if (a.assignedTo !== staff || !a.visitRecipientId) throw denied();
     const [rec] = await tx.select().from(recipients).where(eq(recipients.id, a.visitRecipientId));
     const s = a.snapshot as Snapshot;
@@ -153,7 +153,7 @@ export class ReportSending {
   }
   detail(id: string, staff: string) {
     return this.db.transaction(async (tx) => {
-      const { a, r, rec, s, delivery, self } = await this.scoped(tx, id, staff);
+      const { a, r, rec, s, delivery, self } = await this.scoped(tx, id, staff,"share");
       return {
         id,
         state: a.state,

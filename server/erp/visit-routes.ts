@@ -22,14 +22,14 @@ import type { ErpStore } from "./store";
 import { csvLine } from "./crm";
 import { holidayNotice } from "./visit-calendar";
 import {plusDays} from "../../shared/erp-subscriptions";
-import {intakeError} from "./intake-log";
+import { intakeError, fieldSchemaPending } from "./intake-log";
 import { conflict } from "./billing-domain";
 const uuid = z.string().uuid();
 const preparing = { message: "현장 일정 준비 중입니다.", fields: { visits: "pending" } };
 export const visitHandler =
   (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
     void fn(req, res).catch(error => {
-      if (intakeError(error).code === "42P01") {
+      if (fieldSchemaPending(error)) {
         res.status(503).json(preparing);
       } else next(error);
     });
@@ -87,12 +87,12 @@ export function visitRoutes(store: ErpStore) {
       const me=res.locals.erpStaff.id,id=uuid.parse(req.params.id),cmd=editVisit.parse(req.body);
       if(cmd.action==="complete" && store.reports){
         try {await store.reports.info(id,me);throw conflict("방문 점검에서 완료해 주세요.");}
-        catch(e){if(intakeError(e).code!=="42P01")throw e;}
+        catch(e){if(!fieldSchemaPending(e))throw e;}
       }
       const row=await v.change(me,id,cmd);
       if(cmd.action!=="complete")return res.json(row);
       try{return res.json({...row,next:await store.visitGeneration.afterComplete(me,id)});}
-      catch(e){if(intakeError(e).code!=="42P01")console.warn("[ERP 완료 후 방문 보충 대기]",intakeError(e));return res.json({...row,next:{id:null,day:null,message:"다음 방문 계산 대기"}});}
+      catch(e){if(!fieldSchemaPending(e))console.warn("[ERP 완료 후 방문 보충 대기]",intakeError(e));return res.json({...row,next:{id:null,day:null,message:"다음 방문 계산 대기"}});}
     }),
   );
   const base = "/sites/:siteId/assets",
@@ -154,7 +154,7 @@ export function visitBotRoutes(store: ErpStore, linked: (user: unknown) => Promi
     v = store.visits,
     dm = store.visitReminders,
     id = (req: Request) => uuid.parse(req.params.id),
-    attempt = z.number().int().positive();
+    attempt = z.number().int().min(1).max(4);
   r.get(
     "/find_visits",
     visitHandler(async (req, res) => {

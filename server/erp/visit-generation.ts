@@ -7,6 +7,7 @@ import {
   erpStaff as staff,
   erpTasks,
   erpVisitOccurrenceLinks as link,
+  erpVisitReasonHistory,
   erpVisitProgress as progress,
   erpVisitRules as rules,
   erpVisits as visits,
@@ -127,10 +128,14 @@ async function task(
 ) {
   const eventKey = "visit-rule/" + ctx.contract.id + "/" + key;
   const [exists] = await tx.select().from(erpTasks).where(eq(erpTasks.eventKey, eventKey)).for("update");
-  if (exists && (exists.completedAt || exists.assignedTo !== assignee || exists.body !== body)) {
+  const targetId = ctx.site?.id ?? ctx.contract.clientId;
+  if (exists?.completedAt && (key.startsWith("review/") || key.startsWith("gap/")) &&
+      exists.body === body && exists.entityId === targetId) return;
+  if (exists && (exists.completedAt || exists.assignedTo !== assignee || exists.body !== body || exists.entityId !== targetId)) {
     await tx.update(erpTasks).set({
       completedAt: null,
       completedBy: null,
+      entity:ctx.site?"site":"client",entityId:targetId,
       assignedTo: assignee,
       body,
       dueOn: today,
@@ -360,6 +365,10 @@ export class VisitGeneration {
       };
     });
   }
+  private async lockRuleStaff(tx: Tx, ids: string[]) {
+    const owners = await tx.select({id: staff.id}).from(staff).where(eq(staff.role, "owner"));
+    await lockEmployees(tx, [...ids, ...owners.map(row => row.id)]);
+  }
   private async plan(tx: Tx, ctx: Context, input: RuleInput, staffId: string) {
     const today = seoulDay(this.clock());
     const old = ctx.history.at(-1);
@@ -369,7 +378,7 @@ export class VisitGeneration {
     ) throw conflict("현재 계약 기간 안의 적용 시작일을 확인해 주세요.");
     const rows = await appointments(tx, ctx.contract.id),
       prev = ctx.p.previousId ? await appointments(tx, ctx.p.previousId) : [];
-    await lockEmployees(tx, [
+    await this.lockRuleStaff(tx, [
       staffId,
       input.assignedTo,
       ctx.contract.assignedTo,
@@ -619,7 +628,7 @@ export class VisitGeneration {
       ...rows.filter(open).map((r) => r.assignedTo),
       ...prev.filter(open).map((r) => r.assignedTo),
     ];
-    await lockEmployees(tx, ids);
+    await this.lockRuleStaff(tx, ids);
     const people = await tx.select().from(staff).where(inArray(staff.id, Array.from(new Set(ids))));
     const usable = (id: string) => active(people.find((p) => p.id === id), now);
     const siteOK = await activeSite(tx, ctx);
@@ -659,7 +668,7 @@ export class VisitGeneration {
           tx,
           ctx,
           "gap/" + missingDay,
-          "방문 생성 누락 대조 · " + missingDay + " ~ " + plusDays(today, -1),
+          "방문 생성 누락 대조 · " + missingDay + "부터",
           usable(ctx.contract.assignedTo) ? ctx.contract.assignedTo : (await approvalOwner(tx)).id,
           today,
         );
@@ -736,7 +745,7 @@ export class VisitGeneration {
       const ctx = await context(tx, id, true);
       if ((await this.member(tx, staffId)).role !== "owner") throw denied();
       const today = seoulDay(this.clock()), rs = validRules(ctx);
-      await lockEmployees(tx, [staffId, ctx.contract.assignedTo, ...rs.map((r) => r.assignedTo)]);
+      await this.lockRuleStaff(tx, [staffId, ctx.contract.assignedTo, ...rs.map((r) => r.assignedTo)]);
       await actor(tx, staffId, true);
       const prior = ctx.linked.find((l) => l.occurrenceKey === key);
       if (prior) {
@@ -789,7 +798,8 @@ export class VisitGeneration {
         }
         const [created] = await tx.select({ id: visits.id }).from(visits)
           .where(and(eq(visits.contractId, id), eq(visits.occurrenceKey, key)));
-        await activity(tx, id, staffId, "새 회차 별도 생성 · " + key + " · " + reason);
+        await tx.insert(erpVisitReasonHistory).values({visitId:created.id,version:1,kind:"separate",staffId,reason});
+        await activity(tx, id, staffId, "새 회차 별도 생성");
         return { id: created.id };
       }
       const [taken] = await tx.select({ id: link.visitId }).from(link).where(eq(link.visitId, visitId));
@@ -812,8 +822,8 @@ export class VisitGeneration {
         }).where(eq(visits.id, visitId));
       }
       await this.closeReview(tx, id, visitId, duplicateReason, staffId);
-      await activity(tx, visitId, staffId, "기존 방문에 회차 연결 · " + key + " · " + reason);
-      await activity(tx, id, staffId, "기존 방문 연결 · " + key);
+      await activity(tx, visitId, staffId, "기존 방문에 회차 연결");
+      await activity(tx, id, staffId, "기존 방문 연결");
       return { id: visitId };
     });
   }
@@ -846,7 +856,8 @@ export class VisitGeneration {
         updatedAt: this.clock().toISOString(),
       }).where(eq(visits.id, v.id));
       await this.closeReview(tx, id, visitId, v.reviewReason, staffId);
-      await activity(tx, v.id, staffId, "기존 방문 유지 · " + reason);
+      await tx.insert(erpVisitReasonHistory).values({visitId:v.id,version:version+1,kind:"keep",staffId,reason});
+      await activity(tx, v.id, staffId, "기존 방문 유지");
       return { id: v.id };
     });
   }
@@ -867,7 +878,7 @@ export class VisitGeneration {
           result.processed++;
         } catch (e) {
           if (e === budgetReached) break;
-          if (intakeError(e).code === "42P01") throw e;
+          if (intakeError(e).code==="42P01") throw e;
           result.failed++;
           console.warn("[ERP 방문 회차 보충]", intakeError(e));
           try {

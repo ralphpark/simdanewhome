@@ -62,8 +62,7 @@ export function VisitReportPanel(
     refresh = useRefresh(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [next, setNext] = useState<NextVisit>(),
-    [pdfMessage, setPdfMessage] = useState("");
+    [next, setNext] = useState<NextVisit>();
   async function start(amend?: number) {
     setBusy(true);
     setError("");
@@ -95,13 +94,10 @@ export function VisitReportPanel(
           data={data}
           initial={data.check}
           completed={state === "done"}
-          finished={(n, m) => {
-            setNext(n);
-            setPdfMessage(m);
-          }}
+          finished={setNext}
         />
       )}
-      {next && <NextAppointment next={next} />} {pdfMessage && <p role="status">{pdfMessage}</p>}
+      {next && <NextAppointment next={next} />}
       {!data.history.length && state === "done" && <p>점검 도입 전 완료한 방문입니다.</p>}
       {data.history.map((r, n) => (
         <section key={r.id}>
@@ -109,41 +105,26 @@ export function VisitReportPanel(
           {r.purged
             ? (
               <p>
-                보관 기간 만료{data.drive.some((c) => c.reportId === r.id) && " · 드라이브 사본 확인 필요"}
+                보관 기간
+                만료{data.drive.some((c) => c.reportId === r.id && c.errorClass === "retention_stored") &&
+                  " · 보관 만료 — 드라이브에서 직접 삭제"}
               </p>
             )
             : (
               <>
-                {r.hash
-                  ? (
-                    <>
-                      <a href={"/api/erp/visit-reports/" + r.id + "/pdf"} target="_blank" rel="noreferrer">
-                        PDF 미리보기
-                      </a>{" "}
-                      · <a href={"/api/erp/visit-reports/" + r.id + "/pdf?download=1"} download>내려받기</a>
-                    </>
-                  )
-                  : (
-                    <button
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          await send("visit-reports/" + r.id + "/pdf", "POST");
-                          await refresh();
-                        } catch (e) {
-                          setError(err(e));
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      PDF 다시 만들기
-                    </button>
-                  )}
+                {r.hash && (
+                  <>
+                    <a href={"/api/erp/visit-reports/" + r.id + "/pdf"} target="_blank" rel="noreferrer">
+                      PDF 미리보기
+                    </a>{" "}
+                    · <a href={"/api/erp/visit-reports/" + r.id + "/pdf?download=1"} download>내려받기</a>
+                  </>
+                )}
                 <p>
                   {data.drive.some((c) => c.reportId === r.id)
-                    ? data.drive.filter((c) => c.reportId === r.id).map((
+                    ? data.drive.filter((c) =>
+                      c.reportId === r.id
+                    ).map((
                       c,
                     ) => ({
                       stored: "사본 저장됨",
@@ -216,7 +197,7 @@ function Editor(
     data: ReportInfo;
     initial: Draft;
     completed: boolean;
-    finished: (n: NextVisit, message: string) => void;
+    finished: (n: NextVisit) => void;
   },
 ) {
   const send = useWorkspaceRequest(), refresh = useRefresh(), base = "visits/" + id + "/check";
@@ -232,7 +213,15 @@ function Editor(
     [reason, note] = useState(""),
     [connection, select] = useState("");
   const settings = useErpQuery<
-    { accounts: { id: string; label: string; folderName: string; state: string }[] }
+    {
+      accounts: {
+        id: string;
+        label: string;
+        folderName: string;
+        state: string;
+        errorClass?: string | null;
+      }[];
+    }
   >("drive/connections");
   useDirty(dirty || queue.length > 0);
   function edit(patch: Partial<Draft>) {
@@ -267,14 +256,14 @@ function Editor(
       if (complete && queue.length) throw Error("대기 중인 사진을 전송하거나 제외 사유를 남겨 주세요.");
       const saved = dirty ? await save() : d;
       if (complete) {
-        const result = await send<{ next: NextVisit; pdfMessage: string }>(base + "/finish", "POST", {
+        const result = await send<{ next: NextVisit }>(base + "/finish", "POST", {
           version: saved.version,
           key: finishKey,
           actualOn: actual,
           reason,
           connectionId: connection || null,
         });
-        finished(result.next, result.pdfMessage);
+        finished(result.next);
       }
       await refresh();
     } catch (e) {
@@ -348,6 +337,7 @@ function Editor(
                       value={a.reason}
                       onChange={(e) => change({ reason: e.target.value })}
                     />
+                    <small>고객 보고서에 표시됩니다.</small>
                   </label>
                 </div>
               );
@@ -441,6 +431,7 @@ function Editor(
               value={p.exclude}
               onChange={(e) => patch(p.meta.key, { exclude: e.target.value })}
             />
+            <small>고객 보고서에 표시됩니다.</small>
           </label>
           <button
             disabled={!p.exclude.trim()}
@@ -487,6 +478,7 @@ function Editor(
               }
             }}
           />
+          <small>고객 보고서에 표시됩니다.</small>
         </label>
       ))}
       <button disabled={busy || !!conflict} onClick={() => void run(false)}>점검 임시 저장</button>

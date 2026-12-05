@@ -123,7 +123,7 @@ test("법정·대체 공휴일과 회사 휴무는 약속 날짜를 유지하고
 test("회사 휴무 표가 준비되지 않으면 패키지 공휴일을 반환하고 열 또는 다른 오류는 전달한다", async () => {
   const missing = (code: string) => ({
     transaction: async () => {
-      throw Object.assign(Error("준비 중"), { cause: { code } });
+      throw Object.assign(Error("준비 중"), { cause: { code,message:'relation "public.erp_closed_days" does not exist' } });
     },
   });
   const days = await holidays("2026-05-01", "2026-05-02", missing("42P01") as any, "2026-04-30");

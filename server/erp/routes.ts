@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Express, RequestHandler } from "express";
 import type { CrmService } from "./crm";
-import { intakeError } from "./intake-log";
+import { intakeError, fieldSchemaPending } from "./intake-log";
 import { ErpStoreError } from "./error";
 import { SyncConfigurationError, syncTaxInvoices } from "./tax-invoice-sync";
 
@@ -52,8 +52,9 @@ export function registerTaxInvoiceRoutes(
           const visits=await generateVisits(deadline);
           res.set("X-ERP-Visit-Sync",JSON.stringify(visits));
         }catch(error){
-          res.set("X-ERP-Visit-Sync","pending");
-          if (intakeError(error).code !== "42P01") console.warn("[ERP 방문 동기화 대기]", intakeError(error));
+          const pending = fieldSchemaPending(error);
+          res.set("X-ERP-Visit-Sync",pending ? "pending" : "failed");
+          if (!pending) console.warn("[ERP 방문 동기화 대기]", intakeError(error));
         }
       }else if(generateVisits)res.set("X-ERP-Visit-Sync","pending");
       res.json(result);
@@ -64,7 +65,7 @@ export function registerTaxInvoiceRoutes(
     app.get("/api/erp/signature-maintenance", authorized(async (_req, res) => {
       try {
         const [sign, drive, reports] = await Promise.allSettled([maintainSignatures(), maintainDrive?.(),maintainReports?.()]);
-        if(reports.status==="rejected" && intakeError(reports.reason).code!=="42P01")console.warn("[ERP 보고서 보관 확인]",intakeError(reports.reason).name);
+        if(reports.status==="rejected" && !fieldSchemaPending(reports.reason))console.warn("[ERP 보고서 보관 확인]",intakeError(reports.reason).name);
         if (drive.status === "rejected") console.warn("[드라이브 유지 작업]", intakeError(drive.reason).name);
         if (sign.status === "rejected") throw sign.reason;
         res.json({ ok: true, ...(drive.status === "rejected" && {drivePending:true}) });

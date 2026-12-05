@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { PDFDocument } from "pdf-lib";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
 import {
+  erpActivity,
   erpApprovals,
   erpClients,
   erpSiteAssets,
@@ -191,8 +192,11 @@ test("비공개 업로드 중단·재시도, 동시 9번째 제한, 타 현장·
   assert.equal(s.puts(), calls);
   assert.equal(s.blobs.size, 2);
   assert.deepEqual(
-    Buffer.from(await new Response(await s.photos.stream(p, s.member, id, true)).arrayBuffer()),
+    Buffer.from(await new Response(await s.photos.stream(p, s.member, id, true, true)).arrayBuffer()),
     j,
+  );
+  assert.ok(
+    s.rows(erpActivity).some((a) => a.staffId === s.member && a.action === "read" && a.note.includes(id)),
   );
   await assert.rejects(s.photos.upload(p, s.member, { ...m, caption: "다른 입력" }, j, j), { status: 409 });
   const batch = await Promise.allSettled(
@@ -230,10 +234,13 @@ test("사진 토큰 미설정·빈 현장·버전 충돌·텍스트 재시도와
   assert.equal(await s.srv.freeze(s.v, s.member, cmd), id);
   assert.equal(s.rows(erpTasks).filter((r) => r.eventKey.includes("visit-check")).length, 1);
   assert.equal(s.rows(erpVisits)[0].state, "done");
-  assert.equal(s.rows(visitReports)[0].pdf, null);
+  assert.equal(sha256(Buffer.from(s.rows(visitReports)[0].pdf)), s.rows(visitReports)[0].hash);
   const r = await s.srv.pdf(id, s.member, true), read = await s.srv.pdf(id, s.owner);
   assert.equal(sha256(read.pdf), r.hash);
   assert.deepEqual(read.pdf, r.pdf);
+  assert.ok(
+    s.rows(erpActivity).some((a) => a.staffId === s.member && a.action === "read" && a.note.includes(id)),
+  );
   assert.ok(!JSON.stringify(s.rows(visitReports)[0].content).includes("내부 전용"));
   await assert.rejects(s.srv.pdf(id, s.other), { status: 404 });
 });
@@ -435,14 +442,134 @@ test("보관 정리는 임대가 있을 때 송달과 만료 자료를 처리하
   assert.equal(attempts, 2);
   for (
     const fragment of [
-      "'24 hours'",
+      "'25 hours'",
       "'1 year'",
       "'3 years'",
       "r.hold_until",
       "state='review',error_class='receipt'",
       "SET recipient=NULL",
       "SET pdf=NULL",
-      "error_class='retention'",
+      "'retention_stored'",
     ]
-  ) assert.ok(commands.some((q) => q.includes(fragment)), fragment);
+  ) {
+    assert.ok(
+      commands.some((q) => q.includes(fragment)) ||
+        readFileSync("docs/erp/PHASE2B-03.sql", "utf8").includes(fragment),
+      fragment,
+    );
+  }
+  assert.ok(commands.includes("SELECT public.erp_purge_field_reports()"));
+});
+
+test("4MiB 초과는 초안을 유지하고 배정 직원의 사진 재선택 뒤에만 PDF·해시와 완료가 커밋된다", async () => {
+  const s = setup(), p = { kind: "visit" as const, id: s.v };
+  await s.srv.start(s.v, s.member);
+  const j = jpeg(), table = Buffer.concat([Buffer.from([0]), Buffer.alloc(64, 7)]);
+  const tables = mark(0xdb, Buffer.concat(Array(1007).fill(table)));
+  const large = Buffer.concat([j.subarray(0, 2), ...Array(8).fill(tables), j.subarray(2)]);
+  const ids = [];
+  for (let i = 0; i < 8; i++) ids.push((await s.photos.upload(p, s.member, s.meta(), large, large)).id);
+  await s.srv.save(s.v, s.member, { ...s.input(), included: ids });
+  const cmd = s.finish();
+  await assert.rejects(s.srv.freeze(s.v, s.member, cmd), { status: 413 });
+  assert.equal(s.rows(erpVisits)[0].state, "scheduled");
+  assert.equal(s.rows(visitReports).length, 0);
+  assert.equal(s.rows(visitChecks)[0].frozen, false);
+  await s.srv.save(s.v, s.member, { ...s.input(), included: ids.slice(0, 2) });
+  const id = await s.srv.freeze(s.v, s.member, s.finish());
+  const pdf = await s.srv.pdf(id, s.member);
+  assert.equal(sha256(pdf.pdf), pdf.hash);
+  assert.equal(s.rows(erpVisits)[0].state, "done");
+});
+test("24시간 지난 예약은 자리를 돌려주고 ready 저장 실패 시 비공개 두 객체를 삭제한다", async () => {
+  const s = setup(), p = { kind: "visit" as const, id: s.v }, j = jpeg();
+  await s.srv.start(s.v, s.member);
+  for (let i = 0; i < 8; i++) {
+    s.rows(fieldPhotos).push({
+      id: randomUUID(),
+      key: randomUUID(),
+      visitId: s.v,
+      state: "reserved",
+      createdAt: new Date(Date.now() - 86400001).toISOString(),
+    });
+  }
+  assert.equal((await s.photos.inspect(p, s.member)).photos.length, 0);
+  s.failCommitWhen((t) => t.erp_field_photos.some((r) => r.state === "ready"));
+  await assert.rejects(s.photos.upload(p, s.member, s.meta(), j, j), /커밋/);
+  assert.equal(s.blobs.size, 0);
+  assert.equal(s.rows(fieldPhotos).at(-1)?.state, "purging");
+  await s.photos.upload(p, s.member, s.meta(), j, j);
+  assert.equal((await s.photos.inspect(p, s.member)).photos.length, 1);
+});
+test("운영 SQL의 사진 상태 전이와 순차 제약 이름을 대조한다", () => {
+  const parts = ["01", "02", "03", "04"].map((n) => readFileSync("docs/erp/PHASE2B-" + n + ".sql", "utf8"));
+  const s = parts[2],
+    transition = s.slice(
+      s.indexOf("CREATE TRIGGER photo_transition"),
+      s.indexOf("CREATE TRIGGER photo_purge_only"),
+    ),
+    clauses = [...transition.matchAll(/OLD.state='(\w+)' AND NEW.state(?: IN \(([^)]+)\)|='(\w+)')/g)];
+  const transitions = clauses.flatMap((m) =>
+    (m[2] ? m[2].replaceAll("'", "").split(",") : [m[3]]).map((to) => m[1] + "/" + to)
+  );
+  assert.deepEqual(transitions, [
+    "reserved/ready",
+    "reserved/failed",
+    "reserved/purging",
+    "ready/purging",
+    "purging/purged",
+  ]);
+  assert.ok(s.includes("OLD.state<>NEW.state AND NOT"));
+  assert.ok(s.includes("NEW.state<>'reserved'"));
+  const ddl = parts.join("\n"),
+    names = [...ddl.matchAll(/(?:ADD CONSTRAINT|CREATE (?:UNIQUE )?INDEX) (\w+)/gi)].map((m) => m[1]);
+  assert.equal(names.filter((n) => n === "erp_visit_contract_client_pair").length, 1);
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(!s.includes("simda.field_purge"));
+  assert.ok(s.includes("SECURITY DEFINER SET search_path=pg_catalog"));
+});
+
+test("완료 응답은 다음 방문과 보고서 ID를 돌려주고 드라이브 업로드는 기존 보관 작업에 맡긴다", async (t) => {
+  const { default: express } = await import("express"), { once } = await import("node:events");
+  const { reportRoutes } = await import("./visit-report-routes");
+  const s = setup(), id = randomUUID();
+  let uploads = 0;
+  const app = express();
+  app.use(
+    express.json(),
+    (_req, res, next) => {
+      res.locals.erpStaff = { id: s.member };
+      next();
+    },
+    reportRoutes(
+      {
+        reports: { freeze: async () => id },
+        visitGeneration: { afterComplete: async () => ({ id: null, day: null, message: "다음 방문 미정" }) },
+        drive: {
+          maintainReports: async () => {
+            uploads++;
+          },
+        },
+      } as any,
+    ),
+  );
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const r = await fetch("http://127.0.0.1:" + addr.port + "/visits/" + s.v + "/check/finish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      version: 1,
+      key: randomUUID(),
+      actualOn: s.day,
+      reason: "",
+      connectionId: randomUUID(),
+    }),
+  });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).id, id);
+  assert.equal(uploads, 0);
 });

@@ -70,7 +70,7 @@ test("내일 방문 DM은 발송 직전 다시 센 건수와 날짜만 담고 0�
 });
 
 test("방문 DM 전송을 Slack이 거절하면 재시도하고 응답이 유실되면 확인을 기다린다", async () => {
-  for (const outcome of ["rejected", "sdk", "lost", "unlinked"] as const) {
+  for (const outcome of ["rejected", "sdk", "internal_error", "fatal_error", "lost", "unlinked"] as const) {
     let result: string | undefined;
     const web = {
       conversations: { open: async () => ({ channel: { id: "D123" } }) },
@@ -80,11 +80,11 @@ test("방문 DM 전송을 Slack이 거절하면 재시도하고 응답이 유실
           if (outcome === "sdk") {
             throw Object.assign(Error("전송 거절"), {
               code: "slack_webapi_platform_error",
-              data: { ok: false },
+              data: { ok: false, error:"ratelimited" },
             });
           }
           if (outcome === "unlinked") assert.fail("미연결 직원에게 발송");
-          return { ok: false };
+          return { ok: false, error:outcome==="rejected"?"channel_not_found":outcome };
         },
       },
     } as unknown as WebClient;
@@ -102,6 +102,6 @@ test("방문 DM 전송을 Slack이 거절하면 재시도하고 응답이 유실
     );
     if (outcome === "lost") await assert.rejects(run(), /응답 유실/);
     else await run();
-    assert.equal(result, outcome === "lost" ? "review" : outcome === "unlinked" ? "off" : "pending");
+    assert.equal(result, ["lost","internal_error","fatal_error"].includes(outcome) ? "review" : outcome === "unlinked" ? "off" : "pending");
   }
 });

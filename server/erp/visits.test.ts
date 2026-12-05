@@ -529,7 +529,7 @@ test("CSV 셀이 수식 기호·탭·CR로 시작하면 일반 텍스트로 내�
 });
 
 test("SQL 미적용이면 현장 API는 준비 중이고 DM 폴은 비어 있으며 다른 DB 오류는 전달한다", async (t) => {
-  const missing = Object.assign(Error("준비 중"), { cause: { code: "42P01" } });
+  const missing = Object.assign(Error("준비 중"), { cause: { code: "42P01",message:'relation "public.erp_visits" does not exist' } });
   const unavailable = async () => {
     throw missing;
   };
@@ -539,8 +539,11 @@ test("SQL 미적용이면 현장 API는 준비 중이고 DM 폴은 비어 있으
       throw missing;
     },
   } as any);
+  const warn=t.mock.method(console,"warn",()=>{});
   assert.equal(await visits.available(), false);
+  await assert.rejects(new VisitReminders({transaction:async()=>{throw Object.assign(Error('relation "typo_visits" does not exist'),{code:"42P01"});}} as any).claim(),{code:"42P01"});
   assert.equal(await dm.claim(), null);
+  assert.equal(warn.mock.callCount(),1);
   await assert.rejects(
     new VisitReminders({
       transaction: async () => {
@@ -588,4 +591,20 @@ test("서울 21시 이후 첫 방문은 off이고 종료된 하루 알림은 다
     assert.equal(s.rows(erpVisitReminders).length, 1);
     assert.equal(s.rows(erpVisitReminders)[0].state, state);
   }
+});
+
+test("실패한 방문 DM을 다시 집기 전에 미시도 직원을 먼저 보내고 네 번째 실패에서 멈춘다",async()=>{
+ const rows=[{id:"a",attempts:0,state:"pending"},{id:"b",attempts:0,state:"pending"}];
+ const f=fixtureDatabase((q,params)=>{
+  if(q.includes("WITH candidate AS")){
+   const order=q.match(/ORDER BY ([^ ]+) LIMIT 1/)![1].split(",").map(k=>k.trim().replace("r.","")) as ("attempts"|"id")[];
+   const [first]=rows.filter(r=>r.state==="pending").sort((a,b)=>{for(const k of order){if(a[k]<b[k])return -1;if(a[k]>b[k])return 1;}return 0;});
+   if(!first)return [];first.state="claimed";return [{id:first.id,attempt:++first.attempts}];
+  }
+  if(q.includes("WHERE id=")){const r=rows.find(r=>r.id===params[1]);if(r)r.state=String(params[0]);}
+  return [];
+ });
+ const dm=new VisitReminders(f.db,()=>new Date("2026-12-05T09:05:00Z"));const seen=[];
+ for(let i=0;i<5;i++){const n=(await dm.claim())!;seen.push(n.id);await dm.finish(n.id,n.attempt,n.id==="a"?"pending":"sent");}
+ assert.deepEqual(seen,["a","b","a","a","a"]);assert.equal(rows[0].state,"off");assert.equal(await dm.claim(),null);
 });

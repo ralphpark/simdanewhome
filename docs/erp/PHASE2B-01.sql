@@ -41,7 +41,7 @@ CREATE INDEX erp_visits_today ON public.erp_visits(assigned_to,due_on,starts_at,
 CREATE INDEX erp_visits_calendar ON public.erp_visits(due_on,site_id) WHERE archived_at IS NULL;
 CREATE TABLE public.erp_visit_reason_history (
  visit_id uuid NOT NULL REFERENCES public.erp_visits(id), version integer NOT NULL CHECK(version>0),
-  kind text NOT NULL CHECK(kind IN ('overlap','postponed','cancelled','missed')),
+  kind text NOT NULL CHECK(kind IN ('overlap','postponed','cancelled','missed','keep','separate')),
  staff_id uuid NOT NULL REFERENCES public.erp_staff(id), reason text NOT NULL,
  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(visit_id,version,kind)
 );

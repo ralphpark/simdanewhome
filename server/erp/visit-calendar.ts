@@ -3,7 +3,7 @@ import { plusDays } from "../../shared/erp-subscriptions";
 import { and, gte, isNull, lt } from "drizzle-orm";
 import { erpClosedDays } from "../../shared/erp-schema";
 import type { BillingDb } from "./billing-records";
-import { intakeError } from "./intake-log";
+import { fieldSchemaPending } from "./intake-log";
 type CalendarDb = Pick<BillingDb, "transaction">;
 export const holidaySource = "@hyunbinseo/holidays-kr 5.2027.2";
 type Holidays = Record<string, string[] | null>;
@@ -31,7 +31,7 @@ export async function holidays(from: string, to: string, db?: CalendarDb, today?
         ),
       )
     ).catch((error) => {
-      if (intakeError(error).code === "42P01") return [];
+      if (fieldSchemaPending(error)) return [];
       throw error;
     });
     for (const row of company) {

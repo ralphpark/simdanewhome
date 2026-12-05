@@ -72,6 +72,7 @@ export async function renderReportPdf(report: PublicReport, rev: number, picture
     doc.y = y + 186;
     if (m.caption) line(m.caption);
   }
+  for (const reason of report.excludedReasons ?? []) line("사진 제외 사유 · " + reason);
   space(60);
   line("다음 관리 안내", true);
   line(report.nextAdvice || "별도 안내 없음");

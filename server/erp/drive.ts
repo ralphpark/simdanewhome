@@ -662,7 +662,7 @@ export class DriveService {
     }
     return { row, job, source };
   }
-  async reserveReport(tx: Tx, reportId: string, connectionId: string, me: Staff) {
+  async reserveReport(tx: Tx, reportId: string, connectionId: string, me: Staff, hash: string) {
     if (!this.config()) return;
     const [row] = await tx.select().from(c).where(eq(c.id, connectionId)).for("update");
     if (!row) return;
@@ -671,6 +671,7 @@ export class DriveService {
     if (!row.folder || row.state !== "active" || !owner?.active || owner.archivedAt) return;
     await tx.insert(visitDriveCopies).values({
       reportId,
+      hash,
       connectionId,
       selectedBy: me.id,
       folder: row.folder,
