@@ -62,7 +62,7 @@ export const editVisit = z.discriminatedUnion("action", [
     expectedVersion: version,
     ...whenFields,
     dueOn: day.nullable(),
-    reason,
+    reason: reason.optional(),
     ...overlapFields,
   }).strict(),
   z.object({ action: z.enum(["cancel", "miss"]), expectedVersion: version, reason }).strict(),
@@ -135,3 +135,5 @@ export const visitToolProperties = {
   endsAt: { type: "string", description: "종료 HH:MM" },
   purpose: { type: "string", maxLength: 300 },
 };
+
+export const visitHandoff = "일정이 겹치거나 시간이 미정입니다. ERP에서 확정해 주세요. https://simda.kr/erp/visits/new";

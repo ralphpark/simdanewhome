@@ -225,10 +225,12 @@ test("견적 초안은 조회한 기회·직원 DM에서 품목과 세액을 보
 
 test("내 수동 방문은 DM 본인 확인과 유효 시간 안에서만 한 번 등록한다", async () => {
   const team = "T1", posts: any[] = [], writes: any[] = [];
-  let now = 0;
+  let now = 0, conflict = false;
+  const edits: string[] = [];
   const api = createBotWriteApi(async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (init?.method === "GET") return Response.json({ id, name: "직원", role: "member" });
+    if (conflict) return Response.json({message:"추가 현장 정보",fields:{visitHandoff:"true"}},{status:422});
     if (path.endsWith("/visit-preview")) {
       assert.equal(JSON.parse(String(init?.body)).siteName,"정원");
       return Response.json({staffId:id,siteId:id,site:"정원",fingerprint:"a".repeat(64)});
@@ -239,7 +241,7 @@ test("내 수동 방문은 DM 본인 확인과 유효 시간 안에서만 한 �
   }, { team, token: "fixture", baseUrl: "https://erp.invalid" });
   const c = createConfirmations({
     async postMessage(v) { posts.push(v); return { ok: true, ts: "3" }; },
-    async update() { return { ok: true }; },
+    async update(v) { edits.push(JSON.stringify(v)); return { ok: true }; },
     async postEphemeral() { return { ok: true }; },
   }, api, () => now, team);
   const command = { name: "create_visit", input: { siteName: "정원", dueOn: "2027-01-03" } };
@@ -258,4 +260,14 @@ test("내 수동 방문은 DM 본인 확인과 유효 시간 안에서만 한 �
   assert.equal(writes[0].expectedStaffId, id);
   assert.equal(writes[0].siteId,id);
   assert.equal(writes[0].fingerprint, "a".repeat(64));
+  conflict = true;
+  const instruction = await propose();
+  assert.match(instruction, /ERP에서 확정해 주세요.*https:\/\/simda.kr\/erp\/visits\/new/);
+  assert.ok(!instruction.includes("추가 현장 정보"));
+  conflict = false;
+  await propose();
+  conflict = true;
+  await click(user);
+  assert.match(edits.at(-1)!, /ERP에서 확정해 주세요/);
+  assert.equal(writes.length, 1);
 });

@@ -17,6 +17,12 @@
   gap: 4px;
   min-width: 0;
 }
+.visit-form label.visit-undated {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
 .visit-controls a, .visit-card, .visit-today > a, .visit-assets a, .visit-page header > a {
   display: inline-flex;
   align-items: center;

@@ -3,6 +3,9 @@ import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, sql } from "drizzle-o
 import type { z } from "zod";
 import {
   erpActivity as act,
+  erpVisitReasonHistory,
+  erpQuotes,
+  erpQuoteRevisions,
   erpAssetReplacements as replacements,
   erpClients as clients,
   erpSiteAssets as assets,
@@ -24,11 +27,13 @@ import {
   type VisitFilter,
   visitRange,
   visitToolRow,
+  visitHandoff,
 } from "../../shared/erp-visits";
 import { actor, type BillingDb, type BillingTx } from "./billing-records";
 import { conflict, missing, seoulDay } from "./billing-domain";
 import { ErpStoreError } from "./error";
-import { plusDays } from "../../shared/erp-subscriptions";
+import { intakeError } from "./intake-log";
+import { reminderWindow } from "./visit-reminders";
 
 type Me = Pick<ErpStaff, "id" | "role">;
 type NewVisit = z.infer<typeof createVisit>;
@@ -64,7 +69,7 @@ async function audit(
 export async function lockEmployees(tx: BillingTx, ids: string[]) {
   await tx.select({ id: staff.id }).from(staff).where(inArray(staff.id, Array.from(new Set(ids)))).orderBy(
     asc(staff.id),
-  ).for("update");
+  ).for("no key update");
 }
 async function lockKey(tx: BillingTx, key: string) {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
@@ -80,6 +85,7 @@ async function checkOverlap(
   slot: Slot,
   accept: { overlapKey?: string; overlapReason?: string },
   except?: string,
+  external = false,
 ) {
   if (!slot.dueOn) return;
   const rows = await tx.select({
@@ -100,6 +106,7 @@ async function checkOverlap(
     ).orderBy(asc(visits.id));
   const collisions = rows.filter((row) => overlaps(row, slot));
   if (!collisions.length) return;
+  if (external) throw new ErpStoreError(422, visitHandoff, { visitHandoff: "true" });
   const key = digest([
     assignedTo,
     except,
@@ -121,9 +128,11 @@ async function checkOverlap(
   }
   return accept.overlapReason;
 }
-export async function queueReminder(tx: BillingTx, assignedTo: string, day: string | null, today: string) {
-  if (day && day > today) {
-    await tx.insert(reminders).values({ staffId: assignedTo, visitOn: day, state: "pending" })
+export async function queueReminder(tx: BillingTx, assignedTo: string, day: string | null, now: Date) {
+  const window = reminderWindow(now);
+  if (day && day > seoulDay(now)) {
+    const state = day === window.tomorrow && window.closed ? "off" : "pending";
+    await tx.insert(reminders).values({ staffId: assignedTo, visitOn: day, state, resultAt: state === "off" ? now.toISOString() : null })
       .onConflictDoNothing();
   }
 }
@@ -158,10 +167,30 @@ async function siteAccess(tx: BillingTx, me: Me, siteId: string, allowUnassigned
   }
   return site;
 }
+async function lockAssetScope(tx: BillingTx, me: Me, siteId: string) {
+  const assigned = await tx.select({ id: visits.assignedTo }).from(visits)
+    .where(and(eq(visits.siteId, siteId), openVisit, isNull(visits.archivedAt)));
+  const signed = await tx.select({ id: contracts.assignedTo }).from(contracts)
+    .where(and(eq(contracts.siteId, siteId), isNull(contracts.archivedAt)));
+  await lockEmployees(tx, [me.id, ...assigned.map(row => row.id), ...signed.map(row => row.id)]);
+  await tx.select({ id: sites.id }).from(sites).where(eq(sites.id, siteId)).for("no key update");
+  const user = await actor(tx, me.id);
+  await siteAccess(tx, user, siteId);
+  return user;
+}
 export class VisitService {
   constructor(private db: BillingDb, private clock = () => new Date()) {}
   today() {
     return seoulDay(this.clock());
+  }
+  async available() {
+    try {
+      await this.db.select({ id: visits.id }).from(visits).limit(0);
+      return true;
+    } catch (error) {
+      if (intakeError(error).code === "42P01") return false;
+      throw error;
+    }
   }
   async options(me: Me) {
     const places = await this.db.select({
@@ -186,8 +215,11 @@ export class VisitService {
       siteId: contracts.siteId,
       clientId: contracts.clientId,
       kind: contracts.serviceKind,
+      number: erpQuotes.quoteNo,
+      terms: erpQuoteRevisions.terms,
       assignedTo: contracts.assignedTo,
-    }).from(contracts)
+    }).from(contracts).innerJoin(erpQuotes,eq(erpQuotes.id,contracts.quoteId))
+      .innerJoin(erpQuoteRevisions,eq(erpQuoteRevisions.id,contracts.revisionId))
       .where(
         and(isNull(contracts.archivedAt), me.role === "owner" ? undefined : eq(contracts.assignedTo, me.id)),
       );
@@ -207,7 +239,7 @@ export class VisitService {
     return {
       sites: visible.map(({ owner, ...s }) => s),
       staff: people,
-      contracts: agreements,
+      contracts: agreements.map(({ terms, number, ...row }) => ({ ...row, label: terms.title + " · " + number })),
       today: this.today(),
     };
   }
@@ -221,6 +253,7 @@ export class VisitService {
       id: visits.id,
       siteId: sites.id,
       site: sites.name,
+      address: sites.address,
       assignedTo: staff.id,
       staffName: staff.name,
       dueOn: visits.dueOn,
@@ -266,13 +299,15 @@ export class VisitService {
       hasMore: rows.length > limit,
     };
   }
-  async logExport(me: Me, kind: "visits" | "assets", count: number) {
-    await this.db.insert(act).values({
-      entity: "auth",
-      action: "read",
-      staffId: me.id,
-      note: (kind === "visits" ? "방문" : "관리 대상") + " CSV 내보내기 · " + count + "건",
-    });
+  async logRead(me: Me, entity: "visit" | "site_asset", filter: string, count: number) {
+    await this.db.insert(act).values({ entity, action: "read", staffId: me.id, note: filter + " · " + count + "건" });
+  }
+  async todayLists(me: Me) {
+    const today = this.today(), range = visitRange(today, "today");
+    const [items, overdue, undated] = await Promise.all(
+      (["range", "overdue", "undated"] as const).map(bucket => this.list(me, { ...range, bucket }))
+    );
+    return { today, items, overdue, undated };
   }
   async detail(me: Me, id: string) {
     const [row] = await this.db.select({
@@ -292,6 +327,7 @@ export class VisitService {
       version: visits.version,
       actualOn: visits.actualOn,
       completedAt: visits.completedAt,
+      createdAt: visits.createdAt,
       purpose: visits.purpose,
       reason: visits.reason,
     }).from(visits)
@@ -309,7 +345,13 @@ export class VisitService {
       .leftJoin(staff, eq(staff.id, act.staffId)).innerJoin(visits, eq(visits.id, act.entityId)).where(
         and(inArray(act.entity,["visit","visit_rule"]), eq(visits.id, id), scope(me)),
       ).orderBy(desc(act.createdAt));
-    return { ...row, history };
+    const reasons = await this.db.select({
+      version: erpVisitReasonHistory.version, kind: erpVisitReasonHistory.kind, reason: erpVisitReasonHistory.reason,
+      author: staff.name, at: erpVisitReasonHistory.createdAt,
+    }).from(erpVisitReasonHistory).innerJoin(staff, eq(staff.id, erpVisitReasonHistory.staffId))
+      .innerJoin(visits, eq(visits.id, erpVisitReasonHistory.visitId))
+      .where(and(eq(visits.id, id), scope(me))).orderBy(desc(erpVisitReasonHistory.version));
+    return { ...row, createdOn: seoulDay(new Date(row.createdAt)), history, reasons };
   }
   async preview(me: Me, input: NewVisit) {
     return this.db.transaction(async (tx) => {
@@ -322,7 +364,7 @@ export class VisitService {
           "share",
         );
       if (!site) throw missing();
-      await checkOverlap(tx, me.id, input, {});
+      await checkOverlap(tx, me.id, input, {}, undefined, true);
       return { site: site.name, fingerprint: digest([site.name, site.version]) };
     });
   }
@@ -379,7 +421,7 @@ export class VisitService {
         ).for("share");
         if (!priorVisit) throw missing();
       }
-      const accepted = await checkOverlap(tx, assigned, input, input);
+      const accepted = await checkOverlap(tx, assigned, input, input, undefined, !!slack || !!expectedSite);
       const [row] = await tx.insert(visits).values({
         clientId: site.clientId,
         siteId: input.siteId,
@@ -396,22 +438,30 @@ export class VisitService {
         creationKey: input.requestKey,
         inputHash: hash,
       }).returning({ id: visits.id });
+      if (accepted) {
+        await tx.insert(erpVisitReasonHistory).values({ visitId: row.id, version: 1, kind: "overlap", staffId, reason: accepted });
+      }
       await audit(
         tx,
         "visit",
         row.id,
         staffId,
         "create",
-        (slack ? "Slack · " : "") + "수동 방문 생성" + (accepted ? " · 겹침 확인 · " + accepted : ""),
+        (slack ? "Slack · " : "") + "수동 방문 생성" + (accepted ? " · 겹침 수락" : ""),
       );
-      await queueReminder(tx, assigned, input.dueOn, this.today());
+      await queueReminder(tx, assigned, input.dueOn, this.clock());
       return row;
     });
   }
   change(staffId: string, id: string, input: Change) {
     return this.db.transaction(async (tx) => {
-      const [before] = await tx.select({ assigned: visits.assignedTo,contract:visits.contractId }).from(visits).where(eq(visits.id, id));
+      const [viewer] = await tx.select({ id: staff.id, role: staff.role }).from(staff).where(
+        and(eq(staff.id, staffId), eq(staff.active, true), isNull(staff.archivedAt))
+      );
+      if (!viewer) throw denied();
+      const [before] = await tx.select({ assigned: visits.assignedTo,contract:visits.contractId }).from(visits).where(and(eq(visits.id,id),scope(viewer)));
       if (!before) throw missing();
+      if (input.action === "assign" && viewer.role !== "owner") throw denied();
       if(before.contract)await tx.select({id:contracts.id}).from(contracts).where(eq(contracts.id,before.contract)).for("share");
       const assigned = input.action === "assign" ? input.assignedTo : before.assigned;
       await lockEmployees(tx, [staffId, before.assigned, assigned]);
@@ -433,21 +483,27 @@ export class VisitService {
           patch.assignedTo = assigned;
           note = "담당 재배정";
         } else {
+          const moved = v.dueOn !== input.dueOn;
+          if (moved && (!input.reason || (input.dueOn && input.dueOn < this.today()))) {
+            throw conflict("연기 사유와 오늘 이후의 날짜를 확인해 주세요.");
+          }
           Object.assign(patch, {
-            dueOn: input.dueOn,
-            startsAt: input.startsAt,
-            endsAt: input.endsAt,
-            state: "postponed",
-            reason: input.reason,
+            dueOn: input.dueOn, startsAt: input.startsAt, endsAt: input.endsAt,
+            ...(moved && { state: "postponed", reason: input.reason }),
           });
-          note = "연기 · " + input.reason;
+          note = moved ? "방문 연기" : "시간 변경";
         }
         const slot = input.action === "postpone" ? input : v;
         const acceptance = await checkOverlap(tx, assigned, slot, input, id);
-        if (acceptance) note += " · 겹침 확인 · " + acceptance;
-        await queueReminder(tx, assigned, slot.dueOn, this.today());
+        if (acceptance) {
+          note += " · 겹침 수락";
+          await tx.insert(erpVisitReasonHistory).values({ visitId: id, version: v.version + 1, kind: "overlap", staffId, reason: acceptance });
+        }
+        await queueReminder(tx, assigned, slot.dueOn, this.clock());
       } else if (input.action === "complete") {
-        if (input.actualOn > this.today()) throw conflict("미래 날짜로 완료할 수 없습니다.");
+        if (input.actualOn > this.today() || input.actualOn < seoulDay(new Date(v.createdAt))) {
+          throw conflict("방문 생성일부터 오늘까지의 실제 방문일을 선택해 주세요.");
+        }
         Object.assign(patch, {
           state: "done",
           actualOn: input.actualOn,
@@ -462,7 +518,12 @@ export class VisitService {
         }
         patch.state = input.action === "miss" ? "missed" : "cancelled";
         patch.reason = input.reason;
-        note = (input.action === "miss" ? "미방문" : "취소") + " · " + input.reason;
+        note = input.action === "miss" ? "미방문" : "방문 취소";
+      }
+      if (patch.reason && (patch.state === "postponed" || patch.state === "cancelled" || patch.state === "missed")) {
+        await tx.insert(erpVisitReasonHistory).values({
+          visitId: id, version: v.version + 1, kind: patch.state, staffId, reason: patch.reason,
+        });
       }
       if(v.assignmentReview)await tx.update(erpTasks).set({completedAt:this.clock().toISOString(),completedBy:me.id,version:sql`version+1`})
         .where(and(eq(erpTasks.eventKey,"visit-overlap/"+id),isNull(erpTasks.completedAt)));
@@ -473,7 +534,7 @@ export class VisitService {
         if (patch[k] !== undefined && patch[k] !== v[k]) changes[k] = [v[k], patch[k]];
       }
       if (v.dueOn === null || (input.action === "postpone" && !input.dueOn)) {
-        const key = "visit/" + id + "/reschedule",
+        const key = "visit/" + v.id + "/reschedule",
           undated = input.action === "assign" || (input.action === "postpone" && !input.dueOn);
         const [task] = await tx.select({ id: erpTasks.id }).from(erpTasks).where(eq(erpTasks.eventKey, key))
           .for("update");
@@ -488,7 +549,7 @@ export class VisitService {
           await tx.insert(erpTasks).values({
             entity: "site",
             entityId: v.siteId,
-            body: "방문 날짜 재조정",
+            body: "방문 재조정 필요",
             assignedTo: assigned,
             dueOn: this.today(),
             eventKey: key,
@@ -522,18 +583,20 @@ export class VisitService {
         oldId: replacements.oldId,
         newId: replacements.newId,
         oldName: replacements.oldName,
+        oldLocation: replacements.oldLocation,
+        createdAt: replacements.createdAt,
         newName: replacements.newName,
         workedOn: replacements.workedOn,
         quantity: replacements.quantity,
         reason: replacements.reason,
       })
         .from(replacements).where(eq(replacements.siteId, siteId)).orderBy(desc(replacements.workedOn));
-      return { items: rows, history };
+      return { items: rows, history, today: this.today() };
     });
   }
   addAsset(me: Me, siteId: string, input: z.infer<typeof newAsset>) {
     return this.db.transaction(async (tx) => {
-      await siteAccess(tx, await actor(tx, me.id), siteId);
+      const user = await lockAssetScope(tx, me, siteId);
       await lockKey(tx, input.requestKey);
       const { requestKey, ...values } = input, hash = digest([siteId, values]);
       const [prior] = await tx.select().from(assets).where(eq(assets.creationKey, requestKey));
@@ -541,13 +604,15 @@ export class VisitService {
         replay(prior.inputHash, prior.createdBy, hash, me.id);
         return { id: prior.id };
       }
+      await siteAccess(tx, user, siteId);
       const [row] = await tx.insert(assets).values({
         ...values,
         siteId,
         creationKey: requestKey,
         inputHash: hash,
         createdBy: me.id,
-      }).returning({ id: assets.id });
+      }).onConflictDoNothing({target: assets.creationKey}).returning({id:assets.id});
+      if (!row) throw conflict("이미 사용한 생성 키입니다.");
       await audit(tx, "site_asset", row.id, me.id, "create", "관리 대상 등록");
       return row;
     });
@@ -559,7 +624,7 @@ export class VisitService {
     input: z.infer<typeof patchAsset> | { expectedVersion: number },
   ) {
     return this.db.transaction(async (tx) => {
-      await siteAccess(tx, await actor(tx, me.id), siteId);
+      const user = await lockAssetScope(tx, me, siteId);
       const [asset] = await tx.select().from(assets).where(and(eq(assets.id, id), eq(assets.siteId, siteId)))
         .for("update");
       if (!asset) throw missing();
@@ -569,6 +634,7 @@ export class VisitService {
         values = "name" in rest
           ? rest
           : { state: "retired" as const, archivedAt: this.clock().toISOString() };
+      await siteAccess(tx, user, siteId);
       await tx.update(assets).set({
         ...values,
         version: expectedVersion + 1,
@@ -580,8 +646,7 @@ export class VisitService {
   }
   replace(me: Me, siteId: string, id: string, input: z.infer<typeof replaceAsset>) {
     return this.db.transaction(async (tx) => {
-      const user = await actor(tx, me.id);
-      await siteAccess(tx, user, siteId);
+      const user = await lockAssetScope(tx, me, siteId);
       await lockKey(tx, input.requestKey);
       const hash = digest([siteId, id, input]),
         [prior] = await tx.select().from(replacements).where(eq(replacements.creationKey, input.requestKey));
@@ -603,6 +668,7 @@ export class VisitService {
         if (!v) throw missing();
       }
       const left = old.quantity - input.quantity, now = this.clock().toISOString();
+      await siteAccess(tx, user, siteId);
       await tx.update(assets).set({
         quantity: left,
         version: old.version + 1,
@@ -620,12 +686,14 @@ export class VisitService {
         createdBy: me.id,
         inputHash: hash,
         creationKey: input.requestKey,
-      }).returning({ id: assets.id });
+      }).onConflictDoNothing({target: assets.creationKey}).returning({ id: assets.id });
+      if (!fresh) throw conflict("이미 사용한 생성 키입니다.");
       await tx.insert(replacements).values({
         siteId,
         oldId: id,
         newId: fresh.id,
         oldName: old.name,
+        oldLocation: old.location,
         newName: input.name,
         quantity: input.quantity,
         reason: input.reason,
@@ -635,7 +703,8 @@ export class VisitService {
         inputHash: hash,
         creationKey: input.requestKey,
       });
-      await audit(tx, "site_asset", id, me.id, "update", "교체 · " + input.reason, {
+      await audit(tx, "site_asset", fresh.id, me.id, "create", "교체 대상 등록");
+      await audit(tx, "site_asset", id, me.id, "update", "관리 대상 교체", {
         quantity: [old.quantity, left],
       });
       return fresh;

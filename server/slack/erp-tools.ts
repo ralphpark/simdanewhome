@@ -1,3 +1,4 @@
+import { visitHandoff } from "../../shared/erp-visits";
 import {period,slackVisitLookup,visitToolRow,visitToolProperties} from "../../shared/erp-visits";
 import {subscriptionRow} from "../../shared/erp-subscriptions";
 import {quoteCommand,quoteCommandProperties,quoteReadRow,quoteTotalLabels} from "../../shared/erp-quotes";
@@ -405,6 +406,7 @@ export function createBotWriteApi(fetchImpl: typeof fetch = fetch, erp?: ErpConf
       if (!response.ok) {
         const error = z.object({ message: z.string(), fields: z.record(z.string()).optional() })
           .safeParse(await response.json().catch(() => null));
+        if (error.success && error.data.fields?.visitHandoff === "true") throw new ToolError(visitHandoff);
         const detail = error.success ? [error.data.message, ...Object.values(error.data.fields ?? {})].join(" ") : "";
         throw new ToolError(`ERP 저장 오류 (HTTP ${response.status}) ${detail}`.trim().slice(0, 500));
       }

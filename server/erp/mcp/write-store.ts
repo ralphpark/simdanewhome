@@ -21,7 +21,7 @@ const targets = { client: erpClients, site: erpSites, channel: erpChannels, bill
 export function writeUnit(tx: BillingTx, store: ErpStore) {
   return {
     async authorize(user: TicketActor, scope?:string) {
-      if(scope===visitScope)await tx.execute(sql`SELECT id FROM erp_staff WHERE id=${user.staffId} FOR UPDATE`);
+      if(scope===visitScope)await tx.execute(sql`SELECT id FROM erp_staff WHERE id=${user.staffId} FOR NO KEY UPDATE`);
       const staff = await actor(tx, user.staffId);
       if (staff.role !== user.role) throw new ErpStoreError(403, "직원 권한이 변경되었습니다.");
       const grant = await tx.execute(sql`SELECT g.id FROM erp_mcp_connections g

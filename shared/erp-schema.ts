@@ -690,8 +690,20 @@ export const erpVisitOccurrenceLinks=pgTable("erp_visit_occurrence_links",{
 },t=>[primaryKey({columns:[t.contractId,t.occurrenceKey]}),
   foreignKey({columns:[t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
   foreignKey({columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
+export const erpVisitReasonHistory = pgTable("erp_visit_reason_history", {
+  visitId: uuid("visit_id").notNull().references(() => erpVisits.id),
+  version: integer("version").notNull(),
+  kind: text("kind", {enum:["overlap","postponed","cancelled","missed"]}).notNull(),
+  staffId: uuid("staff_id").notNull().references(() => erpStaff.id),
+  reason: text("reason").notNull(),
+  createdAt: time("created_at").notNull().defaultNow(),
+}, t => [
+  primaryKey({columns:[t.visitId,t.version,t.kind]}),
+  check("erp_visit_reason_history_version_check", sql`version>0`),
+  check("erp_visit_reason_history_kind_check", sql`kind IN ('overlap','postponed','cancelled','missed')`),
+]).enableRLS();
 export const erpAssetReplacements=pgTable("erp_asset_replacements",{
-  id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
+  id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),createdAt:time("created_at").notNull().defaultNow(),oldLocation:text("old_location"),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
   visitId:uuid("visit_id"),workedOn:date("worked_on").notNull(),quantity:integer("quantity").notNull(),reason:text("reason").notNull(),
   staffId:uuid("staff_id").notNull().references(()=>erpStaff.id),creationKey:uuid("creation_key").notNull().unique(),inputHash:text("input_hash").notNull(),
 },t=>[

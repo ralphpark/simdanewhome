@@ -1,3 +1,4 @@
+import { intakeError } from "./intake-log";
 import { sql } from "drizzle-orm";
 import type { BillingDb } from "./billing-records";
 import { plusDays } from "../../shared/erp-subscriptions";
@@ -18,10 +19,14 @@ export class VisitReminders {
         sql`UPDATE erp_visit_reminders SET state='pending' WHERE state='claimed' AND claimed_at<now()-interval '5 minutes'`,
       );
       await tx.execute(sql`UPDATE erp_visit_reminders r SET state=CASE WHEN EXISTS(
-          SELECT FROM erp_visits v WHERE v.assigned_to=r.staff_id AND v.due_on=r.visit_on AND v.archived_at IS NULL
+          SELECT FROM erp_visits v JOIN erp_staff s ON s.id=v.assigned_to AND s.active AND s.archived_at IS NULL
+            AND s.slack_user_id IS NOT NULL WHERE v.assigned_to=r.staff_id AND v.due_on=r.visit_on AND v.archived_at IS NULL
             AND v.state IN ('scheduled','postponed')) THEN 'missed' ELSE 'off' END,result_at=now()
         WHERE state='pending' AND (visit_on<${w.tomorrow} OR (visit_on=${w.tomorrow} AND ${w.closed}))`);
       if (!w.open) return null;
+      await tx.execute(sql`UPDATE erp_visit_reminders r SET state='off',result_at=now()
+        WHERE r.visit_on=${w.tomorrow} AND r.state='pending' AND NOT EXISTS(
+          SELECT FROM erp_staff s WHERE s.id=r.staff_id AND s.active AND s.archived_at IS NULL AND s.slack_user_id IS NOT NULL)`);
       const row = await tx.execute<Notice>(sql`WITH candidate AS (
         SELECT r.id,s.slack_user_id FROM erp_visit_reminders r JOIN erp_staff s ON s.id=r.staff_id
         WHERE r.visit_on=${w.tomorrow} AND r.state='pending' AND s.active AND s.archived_at IS NULL AND s.slack_user_id IS NOT NULL
@@ -31,6 +36,9 @@ export class VisitReminders {
         FROM candidate c WHERE r.id=c.id RETURNING r.id,r.staff_id AS "staffId",c.slack_user_id AS "user",
           to_char(r.visit_on,'YYYY-MM-DD') AS "visitOn",r.attempts AS attempt`);
       return row.rows[0] ?? null;
+    }).catch(error => {
+      if (intakeError(error).code === "42P01") return null;
+      throw error;
     });
   }
   async ready(id: string, attempt: number, user: string) {
@@ -47,8 +55,8 @@ export class VisitReminders {
   }
   async finish(id: string, attempt: number, state: "sent" | "review" | "off" | "pending") {
     await this.db.execute(
-      sql`UPDATE erp_visit_reminders SET state=CASE WHEN ${state}='pending' AND attempts>=4 THEN 'off' ELSE ${state} END,result_at=now()
-      WHERE id=${id} AND attempts=${attempt} AND ((state='sending' AND ${state} IN ('sent','review'))
+      sql`UPDATE erp_visit_reminders SET state=${state},result_at=now()
+      WHERE id=${id} AND attempts=${attempt} AND ((state='sending' AND ${state} IN ('sent','review','pending'))
        OR (state='claimed' AND ${state} IN ('off','pending')))`,
     );
   }

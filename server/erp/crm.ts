@@ -120,7 +120,7 @@ async function addTask(tx: BillingTx, staffId: string, input: NewTask) {
 }
 export function csvCell(value: string | number | null) {
   let s = String(value ?? "");
-  if (/^\s*[=+@-]/.test(s)) s = "'" + s;
+  if (/^[\t\r]|^\s*[=+@-]/.test(s)) s = "'" + s;
   return '"' + s.replace(/"/g, '""').replace(/\r\n?|\n/g, "\r\n") + '"';
 }
 export const csvLine = (cells: (string | number | null)[]) => cells.map(csvCell).join(",") + "\r\n";
@@ -299,6 +299,7 @@ export class CrmService {
       completedAt: t.completedAt,
       staffName: staff.name,
       contractId: contractEvents.contractId,
+      eventKey: t.eventKey,
       targetName: sql<string>`coalesce(${o.title},${clients.name},${sites.name})`,
     })
       .from(t).innerJoin(staff, eq(staff.id, t.assignedTo))
@@ -328,7 +329,11 @@ export class CrmService {
         ),
       )
       .orderBy(t.dueOn, t.id).offset(options.offset ?? 0).$dynamic();
-    return options.limit === undefined ? await query : await query.limit(options.limit);
+    const rows = options.limit === undefined ? await query : await query.limit(options.limit);
+    return rows.map(({ eventKey, ...row }) => {
+      const visitId = eventKey?.match(/^visit\/([0-9a-f-]{36})\/reschedule$/i)?.[1];
+      return visitId ? { ...row, visitId, targetName: "방문 재조정 필요", body: "방문 재조정 필요" } : { ...row, visitId: null };
+    });
   }
   async today(assignedTo: string | undefined, now = new Date()) {
     const day = seoulDay(now), items = await this.tasks({ assignedTo, status: "open" }, { today: day });
@@ -359,6 +364,9 @@ export class CrmService {
       const [row] = await tx.select().from(t).where(eq(t.id, id)).for("update");
       if (!row) throw missing();
       if (row.completedAt || row.archivedAt || row.version !== input.expectedVersion) throw conflict();
+      if (row.eventKey?.endsWith("/reschedule") && "assignedTo" in input && input.assignedTo !== row.assignedTo) {
+        throw conflict("방문 상세에서 담당을 변경해 주세요.");
+      }
       const patch = { updatedAt: iso(), version: row.version + 1 };
       if (complete) {
         await tx.update(t).set({ ...patch, completedBy: staffId, completedAt: iso() }).where(eq(t.id, id));
@@ -409,8 +417,8 @@ export class CrmService {
       hasMore: rows.length > limit,
       items: rows.slice(0, limit).map((r) => ({
         id: r.id,
-        entity: r.entity,
-        entityId: r.entityId,
+        entity: r.visitId ? "visit" : r.entity,
+        entityId: r.visitId ?? r.entityId,
         target: publicLabel(r.targetName),
         body: publicText(r.body),
         staff: publicLabel(r.staffName),

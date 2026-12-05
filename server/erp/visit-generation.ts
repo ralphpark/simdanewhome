@@ -553,7 +553,7 @@ export class VisitGeneration {
         if (updated) {
           if (d.action === "create") created++;
           changed.push(updated);
-          await queueReminder(tx, slot.assignedTo, c.day, today);
+          await queueReminder(tx, slot.assignedTo, c.day, now);
           const edits: Record<string, [unknown, unknown]> = {};
           if (v) {
             for (const key of ["assignedTo", "dueOn", "startsAt", "endsAt", "state"] as const) {

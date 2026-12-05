@@ -149,6 +149,9 @@ export function mcpRoutes(
     requireStaff,
     wrap(async (req, res) => {
       const staff = res.locals.erpStaff, { entry, flow } = pending(req, req.query.flow, staff.id);
+      if (scopes(entry.input.scope).includes(visitScope) && !await store.visits.available()) {
+        entry.input.scope = scopes(entry.input.scope).filter(s => s !== visitScope).join(" ");
+      }
       entry.staffId = staff.id;
       await save(req);
       // Chromium sends Origin: null on a navigation POST from a no-referrer document.
@@ -202,7 +205,7 @@ export function mcpRoutes(
             ...(req.body.crm === "yes" && scopes(v.scope).includes(crmScope) ? [crmScope] : []),
             ...(req.body.quotes === "yes" && scopes(v.scope).includes(quoteScope) ? [quoteScope] : []),
             ...(req.body.subscriptions === "yes" && scopes(v.scope).includes(subscriptionScope) ? [subscriptionScope] : []),
-            ...(req.body.visits === "yes" && scopes(v.scope).includes(visitScope) ? [visitScope] : []),
+            ...(req.body.visits === "yes" && scopes(v.scope).includes(visitScope) && await store.visits.available() ? [visitScope] : []),
           ], entry.nonce),
         );
       }

@@ -46,7 +46,15 @@ export function subscriptionNotices(
               unfurl_media: false,
             };
             state = "review";
-            if ((await web.chat.postMessage(message)).ts) state = "sent";
+            try {
+              const reply = await web.chat.postMessage(message);
+              if (kind === "visit" && reply.ok === false) state = "pending";
+              else if (reply.ts) state = "sent";
+            } catch (error) {
+              const rejected = z.object({code:z.literal("slack_webapi_platform_error"), data:z.object({ok:z.literal(false)})}).safeParse(error);
+              if (kind === "visit" && rejected.success) state = "pending";
+              else throw error;
+            }
           }
         } else state = "off";
       } finally {

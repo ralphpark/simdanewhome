@@ -4,7 +4,7 @@ import { Route, Router, Switch } from "wouter";
 import { newErpCache, RequestContext } from "../../../client/src/erp/api";
 import { TodayVisits, VisitCalendar, VisitRecord } from "../../../client/src/erp/Visits";
 import type { ErpRequest } from "../../../client/src/erp/session";
-const day = new Date(Date.now() + 32400000).toISOString().slice(0, 10),
+const day = "2027-01-04",
   me = { id: "staff", role: "member" } as const;
 let selectedDay = day;
 const row = {
@@ -30,6 +30,7 @@ const send: ErpRequest = async <T,>(path: string, method = "GET", body?: unknown
       contracts: [],
     } as T;
   }
+  if (path === "visits/today") return {today:day, items:[{...row,address:"서울 숲길"}], overdue:[], undated:[]} as T;
   if (path.startsWith("visits?")) {
     return { items: path.includes("bucket=") ? [] : [row], holidays: {}, today: day } as T;
   }
@@ -81,6 +82,7 @@ async function run() {
   if (a.offsetHeight < 44 || document.documentElement.scrollWidth > 360) {
     throw Error("360px 방문 카드 너비/터치");
   }
+  if (!document.querySelector('a[href^="https://map.kakao.com/"]') || !document.body.innerText.includes("지난 미완료 0건") || !document.body.innerText.includes("날짜 미정 0건")) throw Error("오늘 방문 묶음과 지도");
   a.click();
   await wait(() => document.body.innerText.includes("주소 미등록"));
   const sel = document.querySelector("form select") as HTMLSelectElement;
@@ -92,6 +94,7 @@ async function run() {
   document.querySelector<HTMLAnchorElement>('a[href="/erp/visits"]')!.click();
   await wait(() => !!document.querySelector(".visit-grid"));
   const today = document.querySelector<HTMLButtonElement>('[data-day="' + day + '"]')!;
+  if (!today.getAttribute("aria-label")?.includes("월요일 · 방문 1건 · 오늘")) throw Error("날짜 버튼 이름");
   today.focus();
   today.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   await wait(() =>

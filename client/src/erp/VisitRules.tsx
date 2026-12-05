@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { Busy, Failure } from "./components";
 import { ErpLink } from "./navigation";
-import { useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
+import { visitsPreparing, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
 import type { VisitGeneration } from "../../../server/erp/visit-generation";
 import { visitLabels } from "@shared/erp-visits";
 import type { RuleInput } from "@shared/erp-visit-rules";
@@ -30,6 +30,7 @@ export function NextAppointment({ next }: { next: NextVisit }) {
 }
 export function ContractVisitRules({ id, owner }: { id: string; owner: boolean }) {
   const base = "contracts/" + id + "/visit-rule", q = useErpQuery<Info>(base);
+  if (visitsPreparing(q.error)) return null;
   return (
     <section>
       <h2>정기 방문 규칙</h2>
@@ -345,6 +346,7 @@ export function ClosedDays() {
       setBusy(false);
     }
   }
+  if (visitsPreparing(q.error)) return null;
   return (
     <details>
       <summary>회사 휴무·임시공휴일</summary>

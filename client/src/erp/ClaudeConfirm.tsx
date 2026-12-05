@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { confirmActions, type ConfirmDetail } from "@shared/erp-mcp-confirm";
 import { errorText, useRefresh, useWorkspaceRequest } from "./api";
+import {visitHandoff} from "@shared/erp-visits";
 import { ErpLink } from "./navigation";
 
 type Review = { detail: ConfirmDetail; csrf: string; expiresAt: string };
@@ -63,7 +64,7 @@ export function ConfirmationPanel({ result, error, busy, commit }: {
         ? <p role="status">{saved.already ? "이미 저장된 요청입니다(최초 결과)" : "ERP에서 확정했습니다."}</p>
         : (
           <>
-            {error ? <p role="alert">{error}</p> : !view ? <p role="status">내용을 확인하는 중입니다.</p> : (
+            {error ? <p role="alert">{error === visitHandoff ? <>일정이 겹치거나 시간이 미정입니다. <ErpLink href="/erp/visits/new">ERP에서 확정해 주세요.</ErpLink></> : error}</p> : !view ? <p role="status">내용을 확인하는 중입니다.</p> : (
               <>
                 <dl>
                   <dt>

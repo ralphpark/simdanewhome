@@ -42,7 +42,7 @@ CREATE TABLE public.erp_visit_occurrence_links (
   FOREIGN KEY(rule_id,contract_id) REFERENCES public.erp_visit_rules(id,contract_id),
   FOREIGN KEY(visit_id,site_id) REFERENCES public.erp_visits(id,site_id)
 );
-CREATE TRIGGER visit_link_fixed BEFORE UPDATE ON public.erp_visit_occurrence_links FOR EACH ROW EXECUTE FUNCTION public.erp_quote_immutable();
+CREATE TRIGGER visit_link_fixed BEFORE UPDATE ON public.erp_visit_occurrence_links FOR EACH ROW EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE TABLE public.erp_visit_generation (
   contract_id uuid PRIMARY KEY REFERENCES public.erp_subscription_terms(contract_id), introduced_on date NOT NULL,
   covered_until date, attempted_at timestamptz
@@ -52,10 +52,10 @@ CREATE TRIGGER visit_rule_fixed BEFORE UPDATE ON public.erp_visit_rules FOR EACH
  (ROW(NEW.id,NEW.contract_id,NEW.rev,NEW.cadence,NEW.anchor_week,NEW.weekday,NEW.first_n,NEW.second_n,NEW.second_weekday,NEW.starts_at,NEW.ends_at,NEW.assigned_to,NEW.valid_from,NEW.confirmed_at,NEW.confirmed_by,NEW.source_text,NEW.previous_contract_id)
   IS DISTINCT FROM ROW(OLD.id,OLD.contract_id,OLD.rev,OLD.cadence,OLD.anchor_week,OLD.weekday,OLD.first_n,OLD.second_n,OLD.second_weekday,OLD.starts_at,OLD.ends_at,OLD.assigned_to,OLD.valid_from,OLD.confirmed_at,OLD.confirmed_by,OLD.source_text,OLD.previous_contract_id) OR
   OLD.valid_until IS NOT NULL AND NEW.valid_until IS DISTINCT FROM OLD.valid_until)
- EXECUTE FUNCTION public.erp_quote_immutable();
+ EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE TRIGGER visit_origin_fixed BEFORE UPDATE ON public.erp_visits FOR EACH ROW WHEN
  (ROW(OLD.rule_id,OLD.nominal_on,OLD.occurrence_key) IS DISTINCT FROM ROW(NEW.rule_id,NEW.nominal_on,NEW.occurrence_key))
- EXECUTE FUNCTION public.erp_quote_immutable();
+ EXECUTE FUNCTION public.erp_field_record_immutable();
 -- 기존 활동 종류와 MCP 원장의 제약을 유지한다. 자동 작업은 주체를 비워 직원 행동과 구분한다.
 ALTER TABLE public.erp_activity ADD CONSTRAINT erp_activity_visit_rules CHECK
  (entity NOT IN ('visit_rule','closed_day') OR
@@ -73,8 +73,8 @@ DO $$ DECLARE t regclass; who text; priv text; n bigint; BEGIN
   IF n<>0 THEN RAISE EXCEPTION '새 표에 기존 행 %',t; END IF;
   EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY',t);
   EXECUTE format('REVOKE ALL ON TABLE %s FROM PUBLIC,anon,authenticated',t);
-  EXECUTE format('CREATE TRIGGER keep_rows BEFORE DELETE ON %s FOR EACH ROW EXECUTE FUNCTION public.erp_quote_immutable()',t);
-  EXECUTE format('CREATE TRIGGER keep_all BEFORE TRUNCATE ON %s FOR EACH STATEMENT EXECUTE FUNCTION public.erp_quote_immutable()',t);
+  EXECUTE format('CREATE TRIGGER keep_rows BEFORE DELETE ON %s FOR EACH ROW EXECUTE FUNCTION public.erp_field_record_immutable()',t);
+  EXECUTE format('CREATE TRIGGER keep_all BEFORE TRUNCATE ON %s FOR EACH STATEMENT EXECUTE FUNCTION public.erp_field_record_immutable()',t);
  END LOOP;
  FOREACH t IN ARRAY ARRAY['public.erp_closed_days'::regclass,'public.erp_visit_rules'::regclass,'public.erp_visit_occurrence_links'::regclass,'public.erp_visit_generation'::regclass,'public.erp_visits'::regclass,'public.erp_activity'::regclass] LOOP
   IF NOT EXISTS(SELECT FROM pg_class WHERE oid=t AND relrowsecurity AND pg_get_userbyid(relowner)='simda_app')

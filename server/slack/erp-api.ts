@@ -1,3 +1,4 @@
+import { visitHandoff } from "../../shared/erp-visits";
 import { z } from "zod";
 
 export class ToolError extends Error {}
@@ -49,6 +50,7 @@ export async function checkedJson(response: Response) {
     const error = z.object({ message: z.string(), fields: z.record(z.string()).optional() }).safeParse(
       await response.json().catch(() => null),
     );
+    if (error.success && error.data.fields?.visitHandoff === "true") throw new ToolError(visitHandoff);
     const detail = error.success ? [error.data.message, ...Object.values(error.data.fields ?? {})].join(" ") : "";
     throw new ErpApiError(
       response.status,

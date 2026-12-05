@@ -1,3 +1,4 @@
+import { visitHandoff } from "../../../shared/erp-visits";
 import { z } from "zod";
 import type { WriteTool } from "../../../shared/erp-mcp-confirm";
 import { writeScope, draftLimitReason, isWriteTool, writeContracts } from "./write-input";
@@ -39,7 +40,7 @@ function permitted(auth: Authority, tool: Tool) {
     : permittedRead(auth, tool);
 }
 const knownMethod = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list", "ping"]);
-const reasons = { ...readReasons, ...billingReasons };
+const reasons = { ...readReasons, ...billingReasons, visit_overlap: visitHandoff };
 type Reason = keyof typeof reasons;
 const failure = (reason: Reason) => ({
   isError: true,
@@ -99,6 +100,7 @@ export function mcpPost(access: Access, store: ErpStore, secret: string) {
           if (err instanceof z.ZodError) return failure("invalid_input");
           if (isWriteTool(name) && err instanceof BillingRuleError) return failure(err.reason);
           if (err instanceof ErpStoreError) {
+            if (name === "create_visit" && err.fields?.visitHandoff) return failure("visit_overlap");
             if (err.status === 403) return failure("denied");
             return failure(isWriteTool(name) && err.status >= 500 ? "unavailable" : "invalid_input");
           }

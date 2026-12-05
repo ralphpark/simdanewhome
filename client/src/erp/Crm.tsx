@@ -260,7 +260,7 @@ function TaskComposer(
 }
 function TaskItem({ row }: { row: TaskRow }) {
   const [edit, setEdit] = useState(false), w = useWrite();
-  const path = row.contractId ? "/erp/contracts/"+row.contractId : row.entity === "opportunity"
+  const path = row.visitId ? "/erp/visits/" + row.visitId : row.contractId ? "/erp/contracts/"+row.contractId : row.entity === "opportunity"
     ? crm + "/" + row.entityId
     : "/erp/" + (row.entity === "client" ? "clients" : "sites") + "/" + row.entityId;
   const staff = useErpQuery<StaffOption[]>("staff/options", edit);

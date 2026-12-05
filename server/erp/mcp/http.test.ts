@@ -15,7 +15,7 @@ import {
 import { apiLogger } from "../../api-logging";
 import { installBodyParsers, isMcpPath } from "../../body-parsers";
 import type { ErpStore } from "../store";
-import { BillingRuleError, billingReasons } from "../error";
+import { BillingRuleError, billingReasons, ErpStoreError } from "../error";
 import type { WriteCommand } from "./write-input";
 import { createErpRouter } from "../workspace-routes";
 import { mcpError, mcpRoutes } from "./routes";
@@ -77,9 +77,10 @@ async function setup(t: TestContext) {
     active: true,
     allow: true,
     failAudit: false,
+    visitsAvailable: true,
     calls: 0,
     confirmedNotes: 0,
-    previewError: undefined as BillingRuleError | undefined,
+    previewError: undefined as ErpStoreError | undefined,
     waitForRead: false,
     largeResponse: false,
     account: id,
@@ -93,6 +94,7 @@ async function setup(t: TestContext) {
     active: state.active,
   });
   const store = {
+    visits: { available: async () => state.visitsAvailable },
     withMcpSnapshot: (read: Function) => read(store),
     withMcpWrite: (work: Function) => work({
       authorize: async () => {},
@@ -833,6 +835,10 @@ test("SDK가 반환하는 쓰기 도구의 힌트·요청 키 설명과 입력·
       assert.equal(reply.result.content[0].text, billingReasons[reason]);
       assert.ok(!JSON.stringify(reply).includes(privateInput));
     }
+    state.previewError = new ErpStoreError(422, "내부 사유", { visitHandoff: "true" });
+    const overlap = await (await rpc("tools/call", {name:"create_visit", arguments:{siteId:id,dueOn:"2027-01-03",requestKey:randomUUID()}},token,modern)).json();
+    assert.equal(overlap.result.structuredContent.reason, "visit_overlap");
+    assert.match(overlap.result.content[0].text, /ERP에서 확정해 주세요.*https:\/\/simda.kr\/erp\/visits\/new/);
     state.previewError = undefined;
     const reply =
       await (await rpc(
@@ -842,5 +848,32 @@ test("SDK가 반환하는 쓰기 도구의 힌트·요청 키 설명과 입력·
         modern,
       )).json();
     assert.deepEqual(reply.result?.structuredContent, { reason: "amount_out_of_range" });
+  }
+});
+
+test("방문 표가 준비되기 전에는 방문 범위를 제안하거나 발급하지 않는다", async (t) => {
+  const { send, state, issued } = await setup(t);
+  const login = await send("/api/erp/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ login: "fixture", password: "test-passphrase" }),
+  });
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  for (const readyAtDisplay of [false, true]) {
+    state.visitsAvailable = readyAtDisplay;
+    const start = await send("/api/oauth/authorize?" + new URLSearchParams(auth), { headers: { cookie } });
+    const flow = start.headers.get("location")!.split("/").pop()!;
+    const html = await (await send("/api/oauth/authorize?flow=" + flow, { headers: { cookie } })).text();
+    assert.equal(html.includes('name="visits"'), readyAtDisplay);
+    assert.ok(html.includes('name="subscriptions"'));
+    state.visitsAvailable = !readyAtDisplay;
+    const nonce = html.match(/name="nonce" value="([^"]+)"/)![1];
+    const reply = await send("/api/oauth/authorize", {
+      method: "POST",
+      headers: { cookie, origin: issuer },
+      body: new URLSearchParams({ flow, nonce, decision: "allow", visits: "yes", subscriptions: "yes" }),
+    });
+    assert.equal(reply.status, 303);
+    assert.deepEqual(issued.at(-1)?.[2], ["erp:read", "erp:subscriptions:read"]);
   }
 });

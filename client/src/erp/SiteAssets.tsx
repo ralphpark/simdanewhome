@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { assetKinds, assetStates } from "@shared/erp-visits";
 import type { VisitService } from "../../../server/erp/visits";
-import { ErpError, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
+import { ErpError, visitsPreparing, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
 import { Busy, Failure } from "./components";
 import "./visits.css";
 type Data = Awaited<ReturnType<VisitService["assets"]>>;
@@ -64,6 +64,7 @@ export function SiteAssets({ siteId }: { siteId: string }) {
       setBusy(false);
     }
   }
+  if (visitsPreparing(q.error)) return null;
   if (q.error instanceof ErpError && [403, 404].includes(q.error.status)) return null;
   const a = editor?.asset;
   return (
@@ -133,7 +134,7 @@ export function SiteAssets({ siteId }: { siteId: string }) {
                         name="workedOn"
                         type="date"
                         required
-                        defaultValue={new Date(Date.now() + 32400000).toISOString().slice(0, 10)}
+                        defaultValue={q.data?.today} max={q.data?.today}
                       />
                     </label>
                     <label>
@@ -174,7 +175,7 @@ export function SiteAssets({ siteId }: { siteId: string }) {
         <details>
           <summary>교체 이력 {q.data.history.length}건</summary>
           {q.data.history.map((h) => (
-            <p key={h.newId}>{h.workedOn} · {h.oldName} → {h.newName} · {h.quantity}개 · {h.reason}</p>
+            <p key={h.newId}>{h.workedOn} · {h.oldName}{h.oldLocation && " (" + h.oldLocation + ")"} → {h.newName} · {h.quantity}개 · {h.reason}</p>
           ))}
         </details>
       )}

@@ -1,8 +1,8 @@
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {ClosedDays,NextAppointment,type NextVisit} from "./VisitRules";
 import type {holidayNotice} from "../../../server/erp/visit-calendar";
 import { Breadcrumbs, Busy, Failure } from "./components";
-import { ErpError, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
+import { ErpError, visitsPreparing, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
 import { ErpLink, go } from "./navigation";
 import { mapLinks, visitLabels, visitStates, weekStart } from "@shared/erp-visits";
 import { monthOf, nextMonth, plusDays } from "@shared/erp-subscriptions";
@@ -14,7 +14,7 @@ type Options = Awaited<ReturnType<VisitService["options"]>>;
 type Item = Awaited<ReturnType<VisitService["list"]>>[number] & {holiday?:ReturnType<typeof holidayNotice>};
 type Detail = Awaited<ReturnType<VisitService["detail"]>> & {holiday?:ReturnType<typeof holidayNotice>};
 type Calendar = { items: Item[]; holidays: Record<string, string[] | null>; today: string };
-const today = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+
 function calendarDay(value: string | null, fallback: string) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "0002-01-01" || value > "9998-12-31") {
     return fallback;
@@ -24,15 +24,20 @@ function calendarDay(value: string | null, fallback: string) {
 }
 const time = (v: Item | Detail) =>
   v.startsAt ? v.startsAt.slice(0, 5) + "~" + v.endsAt?.slice(0, 5) : "시간 미정";
-function items(rows: Item[], back = "") {
+function items(rows: Item[], back = "", maps = false) {
   return rows.length
     ? rows.map((v) => (
-      <ErpLink className="visit-card" href={"/erp/visits/" + v.id + back} key={v.id}>
+      <Fragment key={v.id}>
+      <ErpLink className="visit-card" href={"/erp/visits/" + v.id + back}>
         <strong>{v.site}</strong>
         <span>{v.dueOn ?? "날짜 미정"} · {time(v)}</span>
         {v.assignmentReview&&<small>배정 확인 필요</small>}{v.reviewReason&&<small>{v.reviewReason}</small>}{v.holiday?.closed&&<small>휴무 확인{v.holiday.previous&&" · 앞 영업일 "+v.holiday.previous}</small>}{v.holiday?.unknown&&<small>공휴일 미확인</small>}
         <small>{v.staffName} · {visitLabels[v.state]}</small>
       </ErpLink>
+      {maps && (v.address ? <div className="visit-controls">{mapLinks(v.address).map(([label, url]) =>
+        <a key={label} href={url} target="_blank" rel="noreferrer">{label}</a>)}</div>
+        : <small>주소 미등록</small>)}
+      </Fragment>
     ))
     : <p>방문 일정이 없습니다.</p>;
 }
@@ -42,7 +47,8 @@ function rangeUrl(from: string, to: string, filters: Record<string, string> = {}
   return "visits?" + q.toString();
 }
 export function TodayVisits() {
-  const day = today(), q = useErpQuery<Calendar>(rangeUrl(day, plusDays(day, 1)));
+  const q = useErpQuery<Awaited<ReturnType<VisitService["todayLists"]>>>("visits/today");
+  if (visitsPreparing(q.error)) return null;
   const open = q.data?.items.filter((v) => v.state === "scheduled" || v.state === "postponed") ?? [],
     done = q.data?.items.filter((v) => v.state === "done") ?? [];
   return (
@@ -50,13 +56,15 @@ export function TodayVisits() {
       <h2>오늘 방문 {q.data && open.length + "건"}</h2>
       {q.isLoading ? <Busy /> : q.error ? <Failure error={q.error} retry={q.refetch} /> : (
         <>
-          {items(open)}
+          {items(open, "", true)}
           {done.length > 0 && (
             <details>
               <summary>완료 {done.length}건</summary>
-              {items(done)}
+              {items(done, "", true)}
             </details>
           )}
+          {([["지난 미완료", q.data?.overdue], ["날짜 미정", q.data?.undated]] as const).map(([title, rows]) =>
+            <details key={title}><summary>{title} {rows?.length ?? 0}건</summary>{items(rows ?? [], "", true)}</details>)}
         </>
       )}
       <ErpLink href="/erp/visits">현장 일정 열기</ErpLink>
@@ -78,8 +86,15 @@ function ExtraList({ path, label, back }: { path: string; label: string; back: s
   );
 }
 export function VisitCalendar({ me }: { me: ErpStaff }) {
+  const opts = useErpQuery<Options>("visits/options");
+  if (visitsPreparing(opts.error)) return <p>현장 일정 준비 중입니다.</p>;
+  if (opts.error) return <Failure error={opts.error} retry={opts.refetch}/>;
+  if (!opts.data) return <Busy/>;
+  return <CalendarBody me={me} options={opts.data}/>;
+}
+function CalendarBody({me, options}: {me:ErpStaff; options:Options}) {
   const query = new URLSearchParams(location.search),
-    [day, setDay] = useState(calendarDay(query.get("date"), today()));
+    [day, setDay] = useState(calendarDay(query.get("date"), options.today));
   const [mode, setMode] = useState<"month" | "week">(query.get("mode") === "week" ? "week" : "month"),
     [siteId, setSite] = useState(query.get("siteId") ?? ""),
     [assignedTo, setPerson] = useState(me.role === "owner" ? (query.get("assignedTo") ?? "") : ""),
@@ -98,7 +113,7 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
   useEffect(() => {
     history.replaceState(history.state, "", "/erp/visits?" + savedSelection);
   }, [savedSelection]);
-  const q = useErpQuery<Calendar>(path), opts = useErpQuery<Options>("visits/options");
+  const q = useErpQuery<Calendar>(path);
   const [focusDay, setFocus] = useState(day);
   const keyboardTarget = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -138,8 +153,8 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
         <button onClick={() => step(1)} aria-label="다음 기간">다음</button>
         <button
           onClick={() => {
-            setDay(today());
-            setFocus(today());
+            setDay(options.today);
+            setFocus(options.today);
           }}
         >
           오늘로
@@ -149,14 +164,14 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
         <label>
           현장<select value={siteId} onChange={(e) => setSite(e.target.value)}>
             <option value="">모든 현장</option>
-            {opts.data?.sites.map((s) => <option key={s.id} value={s.id}>{s.client} · {s.name}</option>)}
+            {options.sites.map((s) => <option key={s.id} value={s.id}>{s.client} · {s.name}</option>)}
           </select>
         </label>
         {me.role === "owner" && (
           <label>
             담당<select value={assignedTo} onChange={(e) => setPerson(e.target.value)}>
               <option value="">모든 직원</option>
-              {opts.data?.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {options.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </label>
         )}
@@ -168,7 +183,7 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
         </label>
         <a href={"/api/erp/" + path.replace("visits?", "visits/export.csv?")}>CSV 내려받기</a>
       </div>
-      {opts.error && <Failure error={opts.error} retry={opts.refetch} />}
+
       {q.isLoading ? <Busy /> : q.error ? <Failure error={q.error} retry={q.refetch} /> : (
         <>
           {q.data?.items.length === 0 && <p>이 기간에 방문 일정이 없습니다.</p>}
@@ -186,7 +201,7 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
                   <button
                     data-day={d}
                     tabIndex={d === (days.includes(focusDay) ? focusDay : from) ? 0 : -1}
-                    aria-label={d + " " + ["월", "화", "수", "목", "금", "토", "일"][i % 7] + "요일"}
+                    aria-label={d + " " + ["월", "화", "수", "목", "금", "토", "일"][i % 7] + "요일 · 방문 " + dateRows.length + "건" + (d === options.today ? " · 오늘" : "")}
                     onClick={() => {
                       setDay(d);
                       setFocus(d);
@@ -242,10 +257,12 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
   const [key] = useState(() => crypto.randomUUID()),
     [action, setAction] = useState("postpone"),
     [siteId, setSite] = useState(new URLSearchParams(location.search).get("siteId") ?? ""),
-    [unknown, setUnknown] = useState(false);
+    [unknownChoice, setUnknown] = useState<boolean>(),
+    [chosenDate, setChosenDate] = useState<string>();
   const [overlap, setOverlap] = useState(""), [contract, setContract] = useState("");
   const back = new URLSearchParams(location.search).get("back") ?? "";
   const backLink = "/erp/visits" + (back ? "?" + new URLSearchParams(back).toString() : "");
+  if (visitsPreparing(opts.error) || visitsPreparing(q.error)) return <p>현장 일정 준비 중입니다.</p>;
   if (opts.isLoading || (!fresh && q.isLoading)) return <Busy />;
   if (opts.error || q.error) {
     return (
@@ -259,6 +276,9 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
     );
   }
   const v = q.data, o = opts.data!, site = o.sites.find((s) => s.id === siteId);
+  const unknown = unknownChoice ?? (!!v && v.dueOn === null);
+  const dayInput = chosenDate ?? v?.dueOn ?? calendarDay(new URLSearchParams(back).get("date"), o.today);
+  const dateChanged = (unknown ? null : dayInput) !== v?.dueOn;
   async function save(e: FormEvent<HTMLFormElement>) {
     const f = formFields(e);
     if (busy) return;
@@ -280,7 +300,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
       : {
         expectedVersion: v!.version,
         action,
-        ...(action === "postpone" && { ...times, reason: f.reason, ...acceptance }),
+        ...(action === "postpone" && { ...times, ...(f.reason && {reason:f.reason}), ...acceptance }),
         ...(action === "assign" && { assignedTo: f.assignedTo, ...acceptance }),
         ...(action === "complete" && { actualOn: f.actualOn }),
         ...(["miss", "cancel"].includes(action) && { reason: f.reason }),
@@ -293,7 +313,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
         fresh ? "POST" : "PATCH",
         body,
       );
-      setOverlap("");if(saved.next)setNext(saved.next);
+      setUnknown(undefined);setChosenDate(undefined);setOverlap("");if(saved.next)setNext(saved.next);
       await refresh();
       if (fresh) go("/erp/visits/" + saved.id + (back ? "?back=" + encodeURIComponent(back) : ""));
     } catch (e) {
@@ -307,7 +327,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
   const slotInputs = (
     <>
       {!fresh && (
-        <label>
+        <label className="visit-undated">
           <input
             type="checkbox"
             checked={unknown}
@@ -323,7 +343,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
               type="date"
               name="dueOn"
               required
-              defaultValue={v?.dueOn ?? calendarDay(new URLSearchParams(back).get("date"), o.today)}
+              value={dayInput} onChange={e=>setChosenDate(e.target.value)}
             />
           </label>
           <label>
@@ -396,6 +416,12 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
             {v.contractId && <ErpLink href={"/erp/contracts/" + v.contractId}>연결 계약</ErpLink>}
             {v.purpose && <p>{v.purpose}</p>}
             {v.reason && <p>사유 · {v.reason}</p>}
+            {!!v.reasons?.length && <details>
+              <summary>변경 사유 이력 {v.reasons.length}건</summary>
+              {v.reasons.map(r => <p key={r.version + "/" + r.kind}>
+                {new Date(r.at).toLocaleDateString("ko-KR", {timeZone:"Asia/Seoul"})} · {r.author} · {r.kind === "overlap" ? "겹침 수락" : visitLabels[r.kind]} · {r.reason}
+              </p>)}
+            </details>}
             {v.completedAt && (
               <p>
                 실제 방문일 {v.actualOn} · 완료{" "}
@@ -446,7 +472,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
                             me.role === "owner")
                         ).map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.kind === "once" ? "단건" : "정기"} · {c.id}
+                            {c.kind === "once" ? "단건" : "정기"} · {c.label}
                           </option>
                         ))}
                       </select>
@@ -489,12 +515,13 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
                         type="date"
                         name="actualOn"
                         defaultValue={o.today}
+                        min={v?.createdOn}
                         max={o.today}
                         required
                       />
                     </label>
                   )}
-                  {["postpone", "cancel", "miss"].includes(action) && (
+                  {((action === "postpone" && dateChanged) || ["cancel", "miss"].includes(action)) && (
                     <label>
                       사유<input required name="reason" maxLength={500} />
                     </label>

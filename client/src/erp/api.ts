@@ -4,6 +4,8 @@ export { ErpError } from "./session";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ErpErrorResponse } from "@shared/erp-schema";
 
+export const visitsPreparing = (error: unknown) => error instanceof ErpError && error.fields.visits === "pending";
+
 export const sessionChanged = "erp:session-changed";
 
 export function newErpCache() {

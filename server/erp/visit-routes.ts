@@ -25,9 +25,14 @@ import {plusDays} from "../../shared/erp-subscriptions";
 import {intakeError} from "./intake-log";
 import { conflict } from "./billing-domain";
 const uuid = z.string().uuid();
-const handle =
+const preparing = { message: "현장 일정 준비 중입니다.", fields: { visits: "pending" } };
+export const visitHandler =
   (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
-    void fn(req, res).catch(next);
+    void fn(req, res).catch(error => {
+      if (intakeError(error).code === "42P01") {
+        res.status(503).json(preparing);
+      } else next(error);
+    });
   };
 function csv(res: Response, name: string, rows: (string | number | null)[][]) {
   return res.attachment(name + ".csv").type("text/csv; charset=utf-8").send(
@@ -36,13 +41,21 @@ function csv(res: Response, name: string, rows: (string | number | null)[][]) {
 }
 export function visitRoutes(store: ErpStore) {
   const r = Router(), v = store.visits;
-  r.get("/visits/options", handle(async (_, res) => res.json(await v.options(res.locals.erpStaff))));
+  r.get("/visits/options", visitHandler(async (_, res) => {
+    if (!await v.available()) return res.status(503).json(preparing);
+    return res.json(await v.options(res.locals.erpStaff));
+  }));
+  r.get("/visits/today", visitHandler(async (_, res) => res.json(await v.todayLists(res.locals.erpStaff))));
   r.get(
     ["/visits", "/visits/export.csv"],
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const filter = visitFilter.parse(req.query), rows = await v.list(res.locals.erpStaff, filter);
       if (req.path.endsWith(".csv")) {
-        await v.logExport(res.locals.erpStaff, "visits", rows.length);
+        const me = res.locals.erpStaff, bucket = {range:"기간", overdue:"지난 미완료", undated:"날짜 미정"}[filter.bucket];
+        const summary = [bucket, filter.bucket === "range" && (filter.from + "~" + filter.to),
+          filter.state && visitLabels[filter.state], filter.siteId && ("현장 " + filter.siteId),
+          "담당 " + (me.role === "owner" ? filter.assignedTo ?? "전체" : me.id)].filter(Boolean).join(" · ");
+        await v.logRead(me, "visit", "CSV 내보내기 · " + summary, rows.length);
         return csv(res, "visits", [
           ["번호", "날짜", "현장", "담당", "시작", "종료", "상태"],
           ...rows.map(
@@ -57,7 +70,7 @@ export function visitRoutes(store: ErpStore) {
   );
   r.get(
     "/visits/:id",
-    handle(async(req,res)=>{
+    visitHandler(async(req,res)=>{
       const row=await v.detail(res.locals.erpStaff,uuid.parse(req.params.id));
       const from=row.dueOn&&plusDays(row.dueOn,-42);
       const holiday=row.nominalOn && row.dueOn && from ? holidayNotice(row.dueOn,await store.visitGeneration.calendar(from,plusDays(row.dueOn,1)),from):null;
@@ -66,11 +79,11 @@ export function visitRoutes(store: ErpStore) {
   );
   r.post(
     "/visits",
-    handle(async (req, res) => res.json(await v.create(res.locals.erpStaff.id, createVisit.parse(req.body)))),
+    visitHandler(async (req, res) => res.json(await v.create(res.locals.erpStaff.id, createVisit.parse(req.body)))),
   );
   r.patch(
     "/visits/:id",
-    handle(async(req,res)=>{
+    visitHandler(async(req,res)=>{
       const me=res.locals.erpStaff.id,id=uuid.parse(req.params.id),cmd=editVisit.parse(req.body);
       const row=await v.change(me,id,cmd);
       if(cmd.action!=="complete")return res.json(row);
@@ -83,10 +96,12 @@ export function visitRoutes(store: ErpStore) {
     id = (req: Request) => uuid.parse(req.params.id);
   r.get(
     [base, base + "/export.csv"],
-    handle(async (req, res) => {
-      const data = await v.assets(res.locals.erpStaff, site(req), assetFilter.parse(req.query));
+    visitHandler(async (req, res) => {
+      const filter = assetFilter.parse(req.query), siteId = site(req);
+      const data = await v.assets(res.locals.erpStaff, siteId, filter);
       if (req.path.endsWith(".csv")) {
-        await v.logExport(res.locals.erpStaff, "assets", data.items.length);
+        const state = filter.state;
+        await v.logRead(res.locals.erpStaff, "site_asset", "CSV 내보내기 · 현장 " + siteId + " · " + (state ? assetStates[state] : "전체 상태"), data.items.length);
         return csv(res, "site-assets", [
           ["번호", "이름", "종류", "수량", "설치일", "상태"],
           ...data.items.map(
@@ -99,19 +114,19 @@ export function visitRoutes(store: ErpStore) {
   );
   r.post(
     base,
-    handle(async (req, res) =>
+    visitHandler(async (req, res) =>
       res.json(await v.addAsset(res.locals.erpStaff, site(req), newAsset.parse(req.body)))
     ),
   );
   r.patch(
     base + "/:id",
-    handle(async (req, res) =>
+    visitHandler(async (req, res) =>
       res.json(await v.changeAsset(res.locals.erpStaff, site(req), id(req), patchAsset.parse(req.body)))
     ),
   );
   r.post(
     base + "/:id/retire",
-    handle(async (req, res) =>
+    visitHandler(async (req, res) =>
       res.json(
         await v.changeAsset(
           res.locals.erpStaff,
@@ -124,7 +139,7 @@ export function visitRoutes(store: ErpStore) {
   );
   r.post(
     base + "/:id/replace",
-    handle(async (req, res) =>
+    visitHandler(async (req, res) =>
       res.json(await v.replace(res.locals.erpStaff, site(req), id(req), replaceAsset.parse(req.body)))
     ),
   );
@@ -138,19 +153,21 @@ export function visitBotRoutes(store: ErpStore, linked: (user: unknown) => Promi
     attempt = z.number().int().positive();
   r.get(
     "/find_visits",
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const me = await linked(req.get("X-ERP-Slack-User-Id"));
       const f = z.object({
         period: period.default("today"),
         assignedTo: uuid.optional(),
         page: z.coerce.number().int().min(1).max(50000).default(1),
       }).strict().parse(req.query);
-      return res.json(await v.toolRows(me, f.period, (f.page - 1) * 20, 20, undefined, f.assignedTo));
+      const page = await v.toolRows(me, f.period, (f.page - 1) * 20, 20, undefined, f.assignedTo);
+      await v.logRead(me, "visit", "Slack 방문 조회 · " + (f.period === "today" ? "오늘" : "이번 주"), page.items.length);
+      return res.json(page);
     }),
   );
   r.post(
     "/visit-preview",
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const { slackUserId: user, ...raw } = z.object({ slackUserId }).passthrough().parse(req.body),
         me = await linked(user);
       const { siteName, ...data } = slackVisitLookup.parse(raw);
@@ -173,7 +190,7 @@ export function visitBotRoutes(store: ErpStore, linked: (user: unknown) => Promi
   );
   r.post(
     "/create_visit",
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const { slackUserId: user, expectedStaffId, fingerprint, ...data } = visitCommandObject.extend({
           slackUserId,
           expectedStaffId: uuid,
@@ -185,17 +202,17 @@ export function visitBotRoutes(store: ErpStore, linked: (user: unknown) => Promi
       return res.json({ success: true });
     }),
   );
-  r.post("/visit-notices/claim", handle(async (_, res) => res.json({ notice: await dm.claim() })));
+  r.post("/visit-notices/claim", visitHandler(async (_, res) => res.json({ notice: await dm.claim() })));
   r.post(
     "/visit-notices/:id/ready",
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const b = z.object({ attempt, user: slackUserId }).strict().parse(req.body);
       return res.json({ count: await dm.ready(id(req), b.attempt, b.user) });
     }),
   );
   r.post(
     "/visit-notices/:id/result",
-    handle(async (req, res) => {
+    visitHandler(async (req, res) => {
       const b = z.object({ attempt, state: z.enum(["sent", "review", "off", "pending"]) }).strict().parse(
         req.body,
       );

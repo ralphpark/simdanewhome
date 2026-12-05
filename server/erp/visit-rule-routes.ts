@@ -1,13 +1,11 @@
-import { type Request, type RequestHandler, type Response, Router } from "express";
+import { visitHandler as call } from "./visit-routes";
+import { type Request, Router } from "express";
 import { z } from "zod";
 import { closedDayInput, ruleConfirmation, ruleInput } from "../../shared/erp-visit-rules";
 import { activityNoteInput } from "../../shared/erp-validation";
 import type { ErpStore } from "./store";
 import { denied } from "./billing-domain";
 const id = z.string().uuid();
-const call = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
-  void fn(req, res).catch(next);
-};
 export function visitRuleRoutes(store: ErpStore) {
   const r = Router(),
     srv = store.visitGeneration,

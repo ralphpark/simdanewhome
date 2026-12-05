@@ -68,3 +68,40 @@ test("내일 방문 DM은 발송 직전 다시 센 건수와 날짜만 담고 0�
   if(count){assert.equal(messages[0].text,"내일 방문 2건 · ERP 일정 열기\nhttps://simda.kr/erp/visits?date=2026-12-06");assert.equal(messages[0].unfurl_links,false);}
  }
 });
+
+test("방문 DM 전송을 Slack이 거절하면 재시도하고 응답이 유실되면 확인을 기다린다", async () => {
+  for (const outcome of ["rejected", "sdk", "lost", "unlinked"] as const) {
+    let result: string | undefined;
+    const web = {
+      conversations: { open: async () => ({ channel: { id: "D123" } }) },
+      chat: {
+        postMessage: async () => {
+          if (outcome === "lost") throw Error("응답 유실");
+          if (outcome === "sdk") {
+            throw Object.assign(Error("전송 거절"), {
+              code: "slack_webapi_platform_error",
+              data: { ok: false },
+            });
+          }
+          if (outcome === "unlinked") assert.fail("미연결 직원에게 발송");
+          return { ok: false };
+        },
+      },
+    } as unknown as WebClient;
+    const run = subscriptionNotices(
+      web,
+      async (path, _, body) => {
+        if (path.endsWith("/claim")) return Response.json({ notice: { ...n, visitOn: "2026-12-06" } });
+        if (path.endsWith("/ready")) return Response.json({ count: 1 });
+        result = (body as { state: string }).state;
+        return Response.json({ ok: true });
+      },
+      new Set([n.user]),
+      async () => outcome === "unlinked" ? null : { id: n.staffId },
+      "visit",
+    );
+    if (outcome === "lost") await assert.rejects(run(), /응답 유실/);
+    else await run();
+    assert.equal(result, outcome === "lost" ? "review" : outcome === "unlinked" ? "off" : "pending");
+  }
+});

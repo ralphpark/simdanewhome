@@ -15,14 +15,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -83,7 +83,7 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
 
 export function fixtureDatabase(execute?: (query: string, params: unknown[], rows: Tables) => Row[]) {
   let quoteSequence=0;
-  const locks:string[]=[];
+  const locks:string[]=[], lockModes: [string,string][]=[];
   let rows: Tables = Object.fromEntries(tables.map((t) => [name(t), []]));
   let tail = Promise.resolve();
   let rejectCommit: ((s: Tables) => boolean) | undefined;
@@ -125,7 +125,8 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
           else changes = r;
           return query;
         },
-        for() {
+        for(mode:string) {
+          lockModes.push([name(table),mode]);
           locks.push("lock "+name(table));
           return query;
         },
@@ -185,7 +186,10 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
                   r.sha256Sum = createHash("sha256").update(r.pdf).digest();
                 }
                 if(table===erpVisits){r.state??="scheduled";r.version??=1;r.assignmentReview??=false;r.manualOverride??=false;if(ignoreConflicts&&r.occurrenceKey&&stored.some(s=>s.contractId===r.contractId&&s.occurrenceKey===r.occurrenceKey))continue;}
-                if(table===erpSiteAssets)r.version??=1;
+                if(table===erpSiteAssets){
+                  if(ignoreConflicts && stored.some(s=>s.creationKey===r.creationKey))continue;
+                  r.version??=1;
+                }
                 if(table===erpVisitReminders && ignoreConflicts && stored.some(s=>s.staffId===r.staffId&&s.visitOn===r.visitOn))continue;
                 if (table === signDeliveries) r.attempts ??= 0;
                 if (table === erpOpportunities || table === erpTasks) r.version ??= 1;
@@ -285,7 +289,7 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
   };
   return {
     db: db as unknown as BillingDb,
-    locks,
+    locks, lockModes,
     rows: (t: Table) => rows[name(t)],
     failCommitWhen: (f: (s: Tables) => boolean) => {
       rejectCommit = f;
