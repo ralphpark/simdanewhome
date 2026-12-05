@@ -1,3 +1,4 @@
+import {ExtraSources} from "./VisitExtras";
 import { BillPayments } from "./Payments";
 import { useQuery } from "@tanstack/react-query";
 import { cloneElement, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from "react";
@@ -580,6 +581,7 @@ export function BillPage({ id, me }: { id: string; me: ErpStaff }) {
         <div>
           <section className="bill-panel">
             <small>{bill.billNo ?? "번호 없음"}</small>
+            <ExtraSources id={id}/>
             {source.data && <p><ErpLink href={"/erp/contracts/"+source.data.contractId}>계약 출처 · {source.data.month.slice(0,7)}</ErpLink></p>}
             <h2>{statusLabel(st)}</h2>
             <ol className="billing-progress" aria-label="발행 진행">

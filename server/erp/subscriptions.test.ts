@@ -1,3 +1,5 @@
+import {VisitExtras} from "./visit-extras";
+import {visitExtras} from "../../shared/erp-schema";
 import { VisitGeneration } from "./visit-generation";
 import { VisitService } from "./visits";
 import { ruleInput,type RuleInput } from "../../shared/erp-visit-rules";
@@ -1273,4 +1275,75 @@ test("현장 없는 기존 서명 계약에 활성 대표가 없으면 2A 계약
   s.rows(erpStaff).find((r) => r.id === s.owner)!.active = false;
   assert.equal((await s.service.activate(id, s.member)).active, false);
   assert.ok(s.rows(erpTasks).some((t) => t.assignedTo === s.member && t.body.includes("현장·기간·금액")));
+});
+
+test("방문 추가분은 다음 달 정액 일할 계산 후 전액으로 한 번만 배부되고 크론·버튼·커밋 실패 뒤 재개된다", async () => {
+  const s = setup("2026-12-01"),
+    contract = await s.signed("monthly", {
+      startOn: "2026-12-01",
+      endOn: "2027-01-15",
+      partialMonthRule: "prorate",
+      autoRenew: false,
+    });
+  await s.service.activate(contract, s.member);
+  const visit = randomUUID(), x = new VisitExtras(s.db, undefined, s.clock);
+  s.rows(erpVisits).push({
+    id: visit,
+    contractId: contract,
+    siteId: s.site,
+    clientId: s.client,
+    assignedTo: s.member,
+    state: "done",
+    actualOn: "2026-12-31",
+  });
+  s.day("2026-12-31");
+  const add = async (n: number) => {
+    const d = await x.info(visit, s.member);
+    return x.change(visit, s.member, {
+      action: "add",
+      key: randomUUID(),
+      version: d.version,
+      fields: {
+        item: "추가 식재",
+        basis: "기관 요청",
+        quantity: 1,
+        unitSupply: n,
+        taxType: "TAXABLE",
+        assetId: null,
+      },
+    });
+  };
+  await add(55);
+  await x.change(visit, s.member, { action: "confirm", version: 1 });
+  assert.equal(s.rows(visitExtras)[0].billId, null);
+  s.day("2027-01-01");
+  s.failCommitWhen((r) => r.erp_visit_extras.some((e) => e.billId));
+  await assert.rejects(s.service.makeDraft(contract, s.member, { supplyDate: "2027-01-01" }), /커밋/);
+  assert.equal(s.rows(erpBills).length, 0);
+  assert.equal(s.rows(contractBills).length, 0);
+  assert.equal(s.rows(visitExtras)[0].billId, null);
+  const [run, result] = await Promise.all([
+    s.service.sync(),
+    s.service.makeDraft(contract, s.member, { supplyDate: "2027-01-01" }),
+  ]);
+  assert.equal(run.failed, 0);
+  const b = s.rows(erpBills).find((r) => r.id === result.billId)!;
+  assert.deepEqual(b.lineItems.map((l: any) => l.supplyAmount), [486, 148, 55]);
+  assert.equal(b.taxAmount, 49 + 15 + 6);
+  assert.equal(s.rows(visitExtras)[0].lineNo, 3);
+  await add(305);
+  await Promise.all([
+    x.change(visit, s.member, { action: "confirm", version: 2 }),
+    s.service.makeDraft(contract, s.member, { supplyDate: "2027-01-01" }),
+    s.service.sync(),
+  ]);
+  const final = s.rows(erpBills).find((r) => r.id === b.id)!;
+  assert.deepEqual(final.lineItems.map((l: any) => l.supplyAmount), [486, 148, 55, 305]);
+  assert.equal(s.rows(visitExtras).filter((r) => r.billId === b.id).length, 2);
+  assert.equal(s.rows(contractBills).filter((r) => r.supplyMonth === "2027-01-01").length, 1);
+  assert.equal(
+    s.rows(erpApprovals).filter((r) => r.kind === "tax_invoice_issue").length +
+      s.rows(erpBillIssueAttempts).length,
+    0,
+  );
 });

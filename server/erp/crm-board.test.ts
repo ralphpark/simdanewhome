@@ -20,6 +20,7 @@ for (const [entry, title] of [
   ["crm-board-browser", "360px Chromium에서 단계 확인·취소 포커스·409 후 새 버전·보관 메모 입력을 확인한다"],
   ["drive-browser", "360px Chromium에서 두 계정 전환·Picker 지연 로딩·첨부·폴더 선택을 확인한다"],
   ["contracts-browser", "360px Chromium에서 서명 계약 조회와 월 청구 초안 생성·원장 연결을 확인한다"],
+  ["extras-browser", "360px Chromium에서 유상 작업 입력·10만원 대표 확인·청구와 출처 링크를 확인한다"],
   ["report-browser","360px에서 오늘 방문·점검 저장·완료와 세로·가로 JPEG·HEIC 실패를 확인한다"],
   ["visits-browser", "360px Chromium에서 오늘 방문·주소 미등록·완료·날짜 키보드 이동·수동 등록을 확인한다"],
 ]) test(title, {

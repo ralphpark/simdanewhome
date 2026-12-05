@@ -1,3 +1,4 @@
+import { contractExtras } from "./visit-extras";
 import { BillingRuleError } from "./error";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
@@ -347,7 +348,10 @@ async function draft(
   const existing = await tx.select().from(links).where(
     and(eq(links.contractId, ctx.contract.id), monthly ? eq(links.supplyMonth, month) : undefined),
   );
-  if (existing.length) return { billId: existing[0].billId, created: false };
+  if (existing.length) {
+    await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, existing[0]);
+    return { billId: existing[0].billId, created: false };
+  }
   if ((monthly && (!period || month !== cmd.supplyDate)) || cmd.supplyDate > today) {
     throw conflict("공급일과 계약 기간을 확인해 주세요.");
   }
@@ -458,7 +462,7 @@ async function draft(
       staffId ? undefined : ctx.quote.quoteNo,
     )).id;
   }
-  await tx.insert(links).values({
+  const [source] = await tx.insert(links).values({
     contractId: ctx.contract.id,
     supplyMonth: month,
     serviceKind: ctx.contract.serviceKind,
@@ -466,7 +470,8 @@ async function draft(
     origin: cmd.linkBillId ? "linked" : staffId ? "staff" : "automatic",
     staffId,
     reason: cmd.reason,
-  });
+  }).returning();
+  await contractExtras(tx, billing, ctx.contract, staffId ?? ctx.managerId, today, source);
   const [bill] = await tx.select({ no: bills.billNo }).from(bills).where(eq(bills.id, billId));
   await record(
     tx,
@@ -612,6 +617,7 @@ export class SubscriptionService {
             const p = await activate(unit, ctx, today, null);
             if (!p) return 0;
             const end = await periods(unit, ctx, p, today);
+            await contractExtras(unit, this.billing, ctx.contract, ctx.managerId, today);
             const processed = await unit.select({ month: links.supplyMonth }).from(links).where(
               eq(links.contractId, id),
             );

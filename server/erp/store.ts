@@ -1,3 +1,4 @@
+import { VisitExtras } from "./visit-extras";
 import { VisitReports } from "./visit-reports";
 import { ReportSending } from "./visit-report-send";
 import {VisitGeneration} from "./visit-generation";
@@ -57,12 +58,13 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "visit_rule" | "closed_day" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
+type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "visit_rule" | "closed_day" | "visit_extra" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  extras: VisitExtras;
   reports: VisitReports;
   reportSending:ReportSending;
   drive: DriveService;
@@ -218,6 +220,7 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly extras: VisitExtras;
   readonly reports:VisitReports;
   readonly reportSending:ReportSending;
   readonly drive: DriveService;
@@ -249,6 +252,7 @@ export class DrizzleErpStore implements ErpStore {
     this.payments = new PaymentService(db);
     this.bank = new BankStore(db);
     this.billing = new BillingService(db);
+    this.extras = new VisitExtras(db, this.billing);
   }
   withMcpWrite<T>(work: (unit: WriteUnit) => Promise<T>): Promise<T> {
     return this.db.transaction(async tx => {

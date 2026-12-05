@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Route, Router, Switch } from "wouter";
-import { newErpCache, RequestContext } from "../../../client/src/erp/api";
+import { ErpError, newErpCache, RequestContext } from "../../../client/src/erp/api";
 import { TodayVisits, VisitRecord } from "../../../client/src/erp/Visits";
 import { preparePhoto } from "../../../client/src/erp/field-photo";
 import { initialItem } from "../../../shared/erp-visit-report";
@@ -38,6 +38,7 @@ const info: ReportInfo = {
   approvals: [],
 };
 const send: ErpRequest = async <T,>(path: string, method = "GET", raw?: unknown) => {
+  if(path.endsWith("/extras"))throw new ErpError(503,"준비 중",{visits:"pending"});
   const base = "visits/" + id + "/check", body = raw as any;
   if (path === "visits/today") return { today: day, items: [visit], overdue: [], undated: [] } as T;
   if (path === "visits/options") return { today: day, sites: [], staff: [], contracts: [] } as T;

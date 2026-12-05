@@ -367,27 +367,7 @@ ALTER TABLE public.erp_approvals ADD COLUMN visit_recipient_id uuid,
 
 ### ④ 방문 추가 작업과 청구 줄 — PHASE2B-04.sql
 
-```sql
-CREATE TABLE public.erp_visit_extras (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), visit_id uuid NOT NULL REFERENCES public.erp_visits(id),
-  item text NOT NULL CHECK(btrim(item)<>''), quantity integer NOT NULL CHECK(quantity>0),
-  unit_supply bigint NOT NULL CHECK(unit_supply BETWEEN 1 AND 9007199254740991),
-  tax_type text NOT NULL CHECK(tax_type IN ('TAXABLE','TAX_FREE')), basis text NOT NULL,
-  target_month date CHECK(extract(day FROM target_month)=1), batch_version integer NOT NULL DEFAULT 1,
-  confirmed_by uuid REFERENCES public.erp_staff(id), confirmed_at timestamptz,
-  owner_by uuid REFERENCES public.erp_staff(id), owner_at timestamptz, hold_reason text,
-  bill_id uuid REFERENCES public.erp_bills(id), bill_line_no smallint CHECK(bill_line_no BETWEEN 1 AND 16),
-  billed_line jsonb, allocated_at timestamptz, corrects_id uuid REFERENCES public.erp_visit_extras(id),
-  creation_key uuid NOT NULL UNIQUE, archived_at timestamptz,
-  CHECK(quantity::numeric*unit_supply<=9007199254740991),
-  CHECK(num_nonnulls(confirmed_by,confirmed_at) IN (0,2) AND num_nonnulls(owner_by,owner_at) IN (0,2)),
-  CHECK(num_nonnulls(bill_id,bill_line_no,billed_line,allocated_at) IN (0,4)),
-  CHECK(bill_id IS NULL OR (target_month IS NOT NULL AND confirmed_at IS NOT NULL)),
-  UNIQUE(bill_id,bill_line_no)
-);
-CREATE INDEX erp_visit_extras_due ON public.erp_visit_extras(target_month,visit_id,id)
-  WHERE confirmed_at IS NOT NULL AND bill_id IS NULL AND archived_at IS NULL;
-```
+운영 파일은 ③ 뒤에 한 거래로 적용한다. 적용 전후 기존 방문·청구·계약 출처·활동 행을 대조한다. [④ 운영 SQL](PHASE2B-04.sql)
 
 확정·배부 시 방문 전체 줄을 잠그고 판·합계·대표 기준을 재검사한다. 멱등성의 최종 근거는 한 줄 한 `bill_id`와 배부 후 원 금액·출처·순번 수정 금지 트리거다. 청구 상태·줄 변경 경로 모두에서 연결 줄 보존을 검사한다. 보충 초안에도 같은 검사를 적용한다. 정정 줄은 원 줄 링크와 대표 사유를 요구하고 원 청구 취소/대조를 확인한다. 새 월별 정액 출처를 추가하지 않는다.
 

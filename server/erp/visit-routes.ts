@@ -34,7 +34,7 @@ export const visitHandler =
       } else next(error);
     });
   };
-function csv(res: Response, name: string, rows: (string | number | null)[][]) {
+export function csv(res: Response, name: string, rows: (string | number | null)[][]) {
   return res.attachment(name + ".csv").type("text/csv; charset=utf-8").send(
     "\uFEFF" + rows.map(csvLine).join(""),
   );

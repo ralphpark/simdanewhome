@@ -22,7 +22,7 @@ const row = {
   history: [],
 };
 const send: ErpRequest = async <T,>(path: string, method = "GET", body?: unknown) => {
-  if (path.endsWith("/check"))throw new ErpError(503,"준비 중",{visits:"pending"});
+  if (path.endsWith("/extras") || path.endsWith("/check"))throw new ErpError(503,"준비 중",{visits:"pending"});
   if (path === "visits/options") {
     return {
       today: day,

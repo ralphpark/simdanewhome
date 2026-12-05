@@ -405,7 +405,7 @@ export class VisitService {
       act,
     )
       .leftJoin(staff, eq(staff.id, act.staffId)).innerJoin(visits, eq(visits.id, act.entityId)).where(
-        and(inArray(act.entity,["visit","visit_rule"]), eq(visits.id, id), scope(me)),
+        and(inArray(act.entity, ["visit", "visit_rule", "visit_extra"]), eq(visits.id, id), scope(me)),
       ).orderBy(desc(act.createdAt));
     const reasons = await this.db.select({
       version: erpVisitReasonHistory.version, kind: erpVisitReasonHistory.kind, reason: erpVisitReasonHistory.reason,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { getTableColumns, getTableName, SQL, type Table } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -15,14 +16,14 @@ import {
   erpStaff,
 } from "../../../shared/erp-schema";
 import { bookings, b2bProposals } from "../../../shared/schema";
-import {visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
+import {visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles, erpOpportunities, erpTasks, erpCrmIntake } from "../../../shared/erp-schema";
 import type { BillingDb } from "../billing-records";
 
 // Transactional fixture for the small Drizzle query subset used by the workflow.
 // Unknown predicates fail the test. No driver, connection or external service is used.
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
-const tables = [visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
+const tables = [visitExtras,visitChecks,fieldPhotos,visitReports,visitRecipients,visitDriveCopies,visitDeliveries,erpVisitReasonHistory,erpVisitOccurrenceLinks,erpVisitRules,erpClosedDays,erpVisitProgress,erpVisits,erpSiteAssets,erpAssetReplacements,erpVisitReminders,driveConnections,driveStates,driveLinks,driveDestinations,driveCopies,subscriptionTerms,contractBills,contractEvents,signRequests,signDeliveries,signEvents,signContracts,signEvidence,erpQuotes,erpQuoteRevisions,erpQuoteFiles,bookings,b2bProposals,erpOpportunities,erpTasks,erpCrmIntake,erpBankReviews,paypleChecks,paypleSettings,paypleAlerts,paypleWithdrawals,erpBankImports,erpBankTransactions,erpPaymentSettings,erpBillBankMatches,erpBankOperations,erpBankPayerAliases,erpBills, erpApprovals, erpBillIssueAttempts, erpActivity, erpChannels, erpClients, erpSites, erpStaff];
 const dialect = new PgDialect();
 const names = new Map(
   tables.flatMap((t) =>
@@ -213,6 +214,15 @@ export function fixtureDatabase(execute?: (query: string, params: unknown[], row
             for (const ctx of contexts) {
               const r = ctx[tab];
               if (kind !== "select") {
+                if (kind === "update" && table === erpBills) {
+                  const next = { ...r, ...changes };
+                  const lines = next.lineItems ?? [{ name: next.itemName, supplyAmount: next.supplyAmount }];
+                  const partyChanged = ["clientId","siteId","supplyMonth","taxType","writtenOn"].some(k => r[k] !== next[k]);
+                  if (all[name(visitExtras)].some(e => e.billId === r.id &&
+                    (partyChanged || !isDeepStrictEqual(lines[e.lineNo - 1], e.billedLine)))) {
+                    throw Object.assign(Error("배부된 청구 줄 변경"), { code: "23514", constraint: "erp_extra_bill_fixed" });
+                  }
+                }
                 for (const [k, v] of Object.entries(changes)) {
                   if (v instanceof SQL) {
                     const sql = dialect.sqlToQuery(v).sql;

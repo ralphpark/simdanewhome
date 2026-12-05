@@ -1,3 +1,4 @@
+import {extraRoutes} from "./visit-extra-routes";
 import {reportRoutes} from "./visit-report-routes";
 import { driveCallback, driveRoutes } from "./drive-routes";
 import {subscriptionRoutes,subscriptionBotRoutes} from "./subscription-routes";
@@ -81,6 +82,9 @@ export const workspaceError: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
   const dbError = err?.cause ?? err;
+  if (["erp_extra_bill_fixed", "erp_extra_one_correction", "erp_visit_extras_pkey", "erp_visit_extras_creation_key_key"].includes(dbError?.constraint ?? "")) {
+    res.status(409).json({message:"방문에 배부된 원 청구 줄을 확인해 주세요."});return;
+  }
   if (dbError?.code === "23505" && dbError.constraint === "erp_staff_slack_user_id_idx") {
     res.status(409).json({ message: "이미 다른 직원과 연결된 슬랙 사용자 ID입니다.", fields: { slackUserId: "기존 직원의 연결을 먼저 해제해 주세요." } });
     return;
@@ -301,7 +305,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   );
   router.use(requireErp(store));
   router.use("/drive",driveRoutes(store.drive));
-  router.use(reportRoutes(store),visitRuleRoutes(store),visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
+  router.use(extraRoutes(store),reportRoutes(store),visitRuleRoutes(store),visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);

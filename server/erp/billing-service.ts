@@ -216,38 +216,40 @@ export class BillingService {
       return {...row,created:true,owner};
   }
   async patch(id: string, staffId: string, input: z.infer<typeof patchBillInput>) {
-    const { expectedVersion, expectedStatus, ...patch } = input;
     return this.db.transaction(async (tx) => {
       await actor(tx, staffId);
-      const ctx = await lockBill(tx, id, patch),
-        bill = ctx.bill;
-      checkVersion(bill, expectedVersion);
-      if (!["draft", "requested", "approved"].includes(bill.status) || bill.status !== expectedStatus) throw conflict();
-      const fields = {...patch,...normalizedLines(patch,bill)};
-      const updated = { ...bill, ...fields };
-      validParties(updated.clientId, updated.siteId, ctx);
-      if (bill.clientId !== updated.clientId || bill.siteId !== updated.siteId || bill.supplyMonth !== updated.supplyMonth) {
-        const [source] = await tx.select({ id: contractBills.contractId }).from(contractBills).where(eq(contractBills.billId,id));
-        if (source) throw conflict("계약에 연결한 청구는 거래처·현장·공급월을 바꿀 수 없습니다.");
-      }
-      validateAmount(updated);
-      if (!Object.entries(fields).some(([k, v]) => !isDeepStrictEqual(bill[k as keyof ErpBill],v))) return { id };
-      if (bill.clientId !== updated.clientId || amountsFor(bill).total !== amountsFor(updated).total) await assertUnallocated(tx,id);
-      await closeApproval(tx, id, staffId, "청구 내용 변경");
-      await tx
-        .update(b)
-        .set({ ...fields, status: "draft", contentVersion: nextVersion, updatedAt: now })
-        .where(eq(b.id, id));
-      const oldAmounts = amountsFor(bill);
-      const newAmounts = amountsFor(updated);
-      await logBill(tx, id, staffId, "청구 내용 변경", "update", "bill", {
-        ...(bill.supplyAmount !== updated.supplyAmount && { supplyAmount: [bill.supplyAmount, updated.supplyAmount] }),
-        ...(oldAmounts.tax !== newAmounts.tax && { taxAmount: [oldAmounts.tax, newAmounts.tax] }),
-        ...(oldAmounts.total !== newAmounts.total && { totalAmount: [oldAmounts.total, newAmounts.total] }),
-        ...(bill.status !== "draft" && { status: [bill.status, "draft"] }),
-      });
-      return { id };
+      const ctx = await lockBill(tx, id, input);
+      return this.patchIn(tx, ctx, staffId, input);
     });
+  }
+  async patchIn(tx: BillingTx, ctx: Awaited<ReturnType<typeof lockBill>>, staffId: string, input: z.infer<typeof patchBillInput>) {
+    const { expectedVersion, expectedStatus, ...patch } = input, { bill } = ctx, id = bill.id;
+    checkVersion(bill, expectedVersion);
+    if (!["draft", "requested", "approved"].includes(bill.status) || bill.status !== expectedStatus) throw conflict();
+    const fields = {...patch,...normalizedLines(patch,bill)};
+    const updated = { ...bill, ...fields };
+    validParties(updated.clientId, updated.siteId, ctx);
+    if (bill.clientId !== updated.clientId || bill.siteId !== updated.siteId || bill.supplyMonth !== updated.supplyMonth) {
+      const [source] = await tx.select({ id: contractBills.contractId }).from(contractBills).where(eq(contractBills.billId,id));
+      if (source) throw conflict("계약에 연결한 청구는 거래처·현장·공급월을 바꿀 수 없습니다.");
+    }
+    validateAmount(updated);
+    if (!Object.entries(fields).some(([k, v]) => !isDeepStrictEqual(bill[k as keyof ErpBill],v))) return { id };
+    if (bill.clientId !== updated.clientId || amountsFor(bill).total !== amountsFor(updated).total) await assertUnallocated(tx,id);
+    await closeApproval(tx, id, staffId, "청구 내용 변경");
+    await tx
+      .update(b)
+      .set({ ...fields, status: "draft", contentVersion: nextVersion, updatedAt: now })
+      .where(eq(b.id, id));
+    const oldAmounts = amountsFor(bill);
+    const newAmounts = amountsFor(updated);
+    await logBill(tx, id, staffId, "청구 내용 변경", "update", "bill", {
+      ...(bill.supplyAmount !== updated.supplyAmount && { supplyAmount: [bill.supplyAmount, updated.supplyAmount] }),
+      ...(oldAmounts.tax !== newAmounts.tax && { taxAmount: [oldAmounts.tax, newAmounts.tax] }),
+      ...(oldAmounts.total !== newAmounts.total && { totalAmount: [oldAmounts.total, newAmounts.total] }),
+      ...(bill.status !== "draft" && { status: [bill.status, "draft"] }),
+    });
+    return { id };
   }
   async preview(id: string, staffId: string, requestVersion?: number) {
     const bolta = this.bolta();

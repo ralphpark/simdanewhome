@@ -17,7 +17,7 @@ export function selectionValues(value: string | string[] | null): string[] {
 export const settlementBanks = ["국민은행", "농협은행", "없음"] as const;
 export const staffRoles = ["owner", "member"] as const;
 export const roleLabels = { owner: "대표", member: "직원" } as const;
-export const activityEntities = ["client", "site", "channel", "staff", "auth", "bill", "approval", "bank_import", "bank_transaction", "payment_settings", "opportunity", "task", "quote", "visit", "site_asset", "visit_rule", "closed_day"] as const;
+export const activityEntities = ["client", "site", "channel", "staff", "auth", "bill", "approval", "bank_import", "bank_transaction", "payment_settings", "opportunity", "task", "quote", "visit", "site_asset", "visit_rule", "closed_day", "visit_extra"] as const;
 export const activityActions = ["read", "create", "update", "archive", "restore", "note", "import", "login", "login_failed", "password", "unlock",
   "request_approval", "approve", "reject", "close_approval", "withdraw", "cancel", "reopen", "issue", "reconcile", "resolve_review"] as const;
 export const actionLabels = { read: "조회", create: "생성", update: "수정", archive: "보관", restore: "복원", note: "메모", import: "가져오기", login: "로그인", login_failed: "로그인 실패", password: "비밀번호 변경", unlock: "잠금 해제",

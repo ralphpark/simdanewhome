@@ -127,3 +127,6 @@
 .field-cameras label { position:relative; border:1px solid currentColor; border-radius:6px; padding:.5rem; cursor:pointer; }
 .field-cameras input { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
 .field-cameras label:focus-within { outline:2px solid currentColor; }
+
+.visit-extras article { padding-block:.65rem; border-bottom:1px solid #d5ded8; }
+.visit-extras :is(button,a), .visit-page.field-report a { display:inline-flex; align-items:center; min-height:44px; }
