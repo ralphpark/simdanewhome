@@ -14,6 +14,7 @@ import {
   requestVisits,
   serviceRequests,
 } from "../../shared/erp-schema";
+import { assignFieldFollowups } from "./field-followups";
 import { ServiceRequests } from "./service-requests";
 import { FieldPhotos } from "./field-photos";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
@@ -129,4 +130,24 @@ test("요청·봇·사진 열람은 담당 범위와 부모를 검사하고 원�
   assert.equal(rows.items.length, 2);
   assert.ok(!JSON.stringify(rows).includes("노래요"));
   assert.equal((await svc.toolRows({ id: other, role: "member" }, 0, 20)).items.length, 0);
+});
+
+test("긴급 요청은 대표 로그인 잠금·비활성 중에도 접수하고 종결할 때 할 일 버전을 올린다", async () => {
+  for (const active of [true, false]) {
+    const s = setup(), owner = () => s.f.rows(erpStaff).find(r => r.id === s.owner)!;
+    Object.assign(owner(), {active, lockedUntil: "2099-01-01T00:00:00Z"});
+    const { id } = await s.svc.create(s.staff, { ...s.input(), priority: "urgent" });
+    assert.equal(s.f.rows(serviceRequests)[0].state, "received");
+    assert.equal(s.f.rows(erpTasks).length, active ? 1 : 0);
+    owner().active = true;
+    await s.f.db.transaction(tx => assignFieldFollowups(tx));
+    await s.svc.change(id, s.staff, { action: "resolve", version: 1, result: "처리", remoteReason: "전화" });
+    await s.svc.change(id, s.staff, { action: "close", version: 2, replyVia: "phone", replySummary: "안내" });
+    await s.f.db.transaction(tx => assignFieldFollowups(tx));
+    assert.equal(s.f.rows(erpTasks).length, 1);
+    const [task] = s.f.rows(erpTasks);
+    assert.equal(task.assignedTo, s.owner);
+    assert.ok(task.completedAt);
+    assert.equal(task.version, 2);
+  }
 });

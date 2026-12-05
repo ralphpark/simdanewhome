@@ -574,6 +574,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
     refresh = useRefresh(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
+    [sent, setSent] = useState<{ skipped: string }>(),
     [key, setKey] = useState(() => crypto.randomUUID());
   const [address,setAddress]=useState(""),[mode,setMode]=useState("manual"),[surveyReason,setSurveyReason]=useState("수신 주소와 전달 방식을 확인해 주세요.");
   useEffect(()=>{
@@ -586,15 +587,18 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     setBusy(true);
+    setError("");
+    setSent(undefined);
+    const includeSurvey = mode === "smtp" && !surveyReason && f.has("includeSurvey");
     try {
       const response=await send<{surveyReason?:string}>("visit-reports/" + id + "/send", "POST", {
         ...Object.fromEntries(f),
         key,
         verified: true,
-        includeSurvey: mode==="smtp"&&!surveyReason&&f.has("includeSurvey"),
+        includeSurvey,
       });
       setKey(crypto.randomUUID());
-      setError(response.surveyReason??"");
+      setSent({ skipped: response.surveyReason || (!includeSurvey ? surveyReason || "설문 링크를 선택하지 않았습니다." : "") });
       await refresh();
     } catch (e) {
       setError(err(e));
@@ -605,7 +609,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
   return (
     <details>
       <summary>발송 결재 요청</summary>
-      <form className="visit-form" onSubmit={submit} onChange={() => setKey(crypto.randomUUID())}>
+      <form className="visit-form" onSubmit={submit} onChange={() => { setKey(crypto.randomUUID()); setSent(undefined); setError(""); }}>
         <label>
           현장 업무 수신 주소<input type="email" name="recipient" onChange={e=>setAddress(e.target.value)} list={"candidate-" + id} required />
         </label>
@@ -632,6 +636,7 @@ function SendForm({ id, data }: { id: string; data: ReportInfo }) {
         </label>
         {surveyReason?<p>{surveyReason}</p>:<label><input name="includeSurvey" type="checkbox" defaultChecked/>만족도 링크 포함 · 대표 승인 후 발송</label>}
         <button disabled={busy}>이 판의 발송 승인 요청</button>
+        {sent && <div role="status"><p>승인 요청 접수</p>{sent.skipped && <p>설문 생략 사유 · {sent.skipped}</p>}</div>}
         {error && <p role="alert">{error}</p>}
       </form>
     </details>

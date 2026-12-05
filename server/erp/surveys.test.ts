@@ -14,6 +14,7 @@ import {
   erpTasks,
   erpVisits,
   signContracts,
+  subscriptionTerms,
   surveyOptOuts,
   visitChecks,
   visitDeliveries,
@@ -21,6 +22,7 @@ import {
   visitSurveys,
 } from "../../shared/erp-schema";
 import { fixtureDatabase } from "./test-helpers/billing-fixture";
+import { assignFieldFollowups } from "./field-followups";
 import { Surveys } from "./surveys";
 import { surveyPublic } from "./survey-public";
 import { McpAccess } from "./mcp/access";
@@ -107,8 +109,8 @@ function setup() {
     receipt: (s: string) => {
       delivery = s;
     },
-    off: () => {
-      secret = undefined;
+    off: (invalid?: string) => {
+      secret = invalid;
     },
   };
 }
@@ -192,6 +194,7 @@ test("공개 셸·미리보기는 무기록, 동일 출처 세션·CSRF·공유 
   const s = setup(), r = s.report(), a = await s.mail.request(r, s.member, s.input());
   await s.decide(a.id);
   const token = s.sent[0]!.split("#")[1], logs: string[] = [], limits: string[] = [];
+  const warnings = t.mock.method(console, "warn", () => {});
   let allow = true;
   const app = express(), srv = app.listen(0, "127.0.0.1");
   await once(srv, "listening");
@@ -219,6 +222,7 @@ test("공개 셸·미리보기는 무기록, 동일 출처 세션·CSRF·공유 
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
     assert.match(response.headers.get("x-robots-tag")!, /noindex/);
   }
+  assert.equal(warnings.mock.callCount(), 0);
   assert.equal(limits.length, 0);
   assert.deepEqual(s.f.rows(visitSurveys), initial);
   assert.equal((await fetch(origin + "/survey/qr")).status, 404);
@@ -238,7 +242,11 @@ test("공개 셸·미리보기는 무기록, 동일 출처 세션·CSRF·공유 
   assert.deepEqual(s.f.rows(visitSurveys), initial);
   assert.ok(limits.some((x) => x.includes(sha256(token))));
   const answer = { score: 1, comment: "고객 의견 예시" };
-  assert.equal((await post("submit", answer, cookie, "incorrect")).status, 410);
+  for (const [session, nonce] of [[cookie, "incorrect"], ["", csrf], [cookie.replace(/\.\d{13}\./, ".1000000000000."), csrf]]) {
+    const expired = await post("submit", answer, session, nonce);
+    assert.equal(expired.status, 410);
+    assert.match((await expired.json()).message, /링크를 다시 열어/);
+  }
   allow = false;
   assert.equal((await post("submit", answer, cookie, csrf)).status, 429);
   allow = true;
@@ -266,6 +274,14 @@ test("공개 셸·미리보기는 무기록, 동일 출처 세션·CSRF·공유 
     unknown = await post("open", { token: randomBytes(32).toString("base64url") });
   assert.equal(gone.status, 410);
   assert.deepEqual(await gone.json(), await unknown.json());
+  const diagnostics = warnings.mock.calls.map(call => call.arguments);
+  assert.ok(diagnostics.some(([, entry]) => entry.category === "session"));
+  for (const [label, entry, ...rest] of diagnostics) {
+    assert.equal(label, "[공개 설문]");
+    assert.deepEqual(Object.keys(entry).sort(), ["category", "status"]);
+    assert.match(entry.category, /^(origin|session|limit|input|link)$/);
+    assert.equal(rest.length, 0);
+  }
 });
 test("설문 회수는 기존 열기 세션의 제출까지 막는다", async () => {
   const s = setup(), r = s.report(null), a = await s.mail.request(r, s.member, s.input());
@@ -289,6 +305,8 @@ test("⑤ SQL은 기존 부모·공유 제한을 검증한 뒤 교체하고 공�
         sql.indexOf("VALIDATE CONSTRAINT " + next) < sql.indexOf("DROP CONSTRAINT " + old),
     );
   }
+  assert.match(sql, /erp_survey_contract REFERENCES public\.erp_contracts\(id\)/);
+  assert.match(sql, /field_photo_request ON public\.erp_field_photos\(service_request_id\) WHERE archived_at IS NULL/);
   assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
   assert.match(sql, /EXCEPT ALL/);
   assert.match(sql, /FOREIGN KEY\(visit_id,site_id\)/);
@@ -360,6 +378,9 @@ test("360px 공개 설문에서 링크를 열고 44px 별점을 선택해 세션
   assert.equal(await evaluate("document.querySelector('#open').getBoundingClientRect().height>=44"), true);
   await evaluate("document.querySelector('#open').click()");
   await rendered("form:not([hidden])");
+  for (const label of ["매우 불만족", "매우 만족", "1년 보관", "이름·전화번호"]) {
+    assert.ok((await evaluate("document.body.innerText") as string).includes(label));
+  }
   assert.ok(
     await evaluate(
       "document.documentElement.scrollWidth<=360 && !location.hash && document.querySelector('fieldset label').getBoundingClientRect().height>=44",
@@ -370,4 +391,70 @@ test("360px 공개 설문에서 링크를 열고 44px 별점을 선택해 세션
   );
   await rendered("form[hidden]");
   assert.equal(s.f.rows(visitSurveys)[0].score, 5);
+});
+
+test("구독 조건 행이 없는 정기 계약도 미리보기와 결재 요청이 같은 계약월을 예약한다", async () => {
+  const s = setup(), report = s.report();
+  assert.equal(s.f.rows(subscriptionTerms).length, 0);
+  assert.equal((await s.mail.preview(report, s.member, s.input().recipient, "smtp")).reason, "");
+  const a = await s.mail.request(report, s.member, s.input());
+  const [invite] = s.f.rows(visitSurveys);
+  assert.equal(invite.contractId, s.f.rows(signContracts)[0].id);
+  assert.equal(invite.month, "2026-12-01");
+  assert.equal(invite.approvalId, a.id);
+});
+
+test("발송 직전 비밀키가 없거나 형식이 틀리면 초대만 해제하고 PDF를 한 번 보낸다", async () => {
+  for (const key of [undefined, "bad"]) {
+    const s = setup(), a = await s.mail.request(s.report(), s.member, s.input());
+    s.off(key);
+    assert.equal((await s.decide(a.id)).delivery, "accepted");
+    await s.decide(a.id);
+    assert.deepEqual(s.sent, [undefined]);
+    assert.equal(s.f.rows(visitSurveys)[0].state, "released");
+    assert.equal(s.f.rows(visitSurveys)[0].tokenHash, null);
+  }
+});
+
+test("초대 발급 실패·메일 꺼짐·명확한 거절은 실패로 기록하고 계약월 자리를 돌려준다", async t => {
+  for (const result of ["issue", "off", "failed"]) {
+    const s = setup(), r = s.report(), a = await s.mail.request(r, s.member, s.input());
+    if (result === "issue") t.mock.method(s.svc, "issue", async () => { throw Error("발급 지연"); });
+    else s.receipt(result);
+    assert.equal((await s.decide(a.id)).delivery, "failed");
+    assert.equal(s.sent.length, result === "issue" ? 0 : 1);
+    const [invite] = s.f.rows(visitSurveys);
+    assert.equal(invite.state, "released");
+    assert.equal(invite.tokenHash, null);
+    assert.equal((await s.mail.request(s.report(), s.member, s.input())).surveyReason, "");
+  }
+});
+
+test("대표 로그인 잠금 중에도 저평점 할 일을 배정하고 비활성이면 응답 저장 뒤 배정을 재개한다", async () => {
+  for (const active of [true, false]) {
+    const s = setup(), a = await s.mail.request(s.report(), s.member, s.input());
+    await s.decide(a.id);
+    const owner = () => s.f.rows(erpStaff).find(r => r.id === s.owner)!;
+    Object.assign(owner(), { active, lockedUntil: "2099-01-01T00:00:00Z" });
+    const hash = s.f.rows(visitSurveys)[0].tokenHash;
+    await s.svc.submit(hash, { score: 2 });
+    assert.equal(s.f.rows(visitSurveys)[0].state, "answered");
+    assert.equal(s.f.rows(erpTasks).length, active ? 1 : 0);
+    owner().active = true;
+    await s.f.db.transaction(tx => assignFieldFollowups(tx));
+    await s.f.db.transaction(tx => assignFieldFollowups(tx));
+    assert.equal(s.f.rows(erpTasks).length, 1);
+    assert.equal(s.f.rows(erpTasks)[0].assignedTo, s.owner);
+    assert.equal(s.f.rows(visitSurveys)[0].taskId, s.f.rows(erpTasks)[0].id);
+  }
+});
+
+test("승인 전에 고객이 수신 거부를 해제하면 이미 회수한 초대 없이 PDF만 발송한다", async () => {
+  const s = setup(), a = await s.mail.request(s.report(), s.member, s.input());
+  const recipient = { siteId: s.site, address: s.input().recipient };
+  await s.svc.manage(s.owner, { action: "record", ...recipient });
+  await s.svc.manage(s.owner, { action: "release", reason: "고객 요청", ...recipient });
+  assert.equal((await s.decide(a.id)).delivery, "accepted");
+  assert.deepEqual(s.sent, [undefined]);
+  assert.equal(s.f.rows(visitSurveys)[0].state, "released");
 });

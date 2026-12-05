@@ -1,10 +1,9 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   erpApprovals,
   erpSites,
-  erpTasks,
   erpVisits,
   signContracts,
   surveyOptOuts as opts,
@@ -13,14 +12,13 @@ import {
   visitSurveys as invites,
 } from "../../shared/erp-schema";
 import { surveyAnswer } from "../../shared/erp-requests";
-import { plusDays } from "../../shared/erp-subscriptions";
 import { reportText } from "../../shared/erp-visit-report";
-import { actor, approvalOwner, type BillingDb, type BillingTx as Tx } from "./billing-records";
-import { denied, missing, seoulDay } from "./billing-domain";
+import { actor, type BillingDb, type BillingTx as Tx } from "./billing-records";
+import { denied, missing } from "./billing-domain";
 import { ErpStoreError } from "./error";
 import { sha256 } from "./quote-pdf";
 import { mailbox } from "./sign-mail";
-import { holidayNotice, holidays } from "./visit-calendar";
+import { assignFieldFollowups } from "./field-followups";
 import { auditVisit } from "./visits";
 
 type Visit = typeof erpVisits.$inferSelect;
@@ -112,26 +110,33 @@ export class Surveys {
         .where(
           and(
             eq(invites.approvalId, approvalId),
-            eq(invites.state, "reserved"),
             eq(erpApprovals.state, "consumed"),
             eq(visitDeliveries.mode, "smtp"),
             eq(visitDeliveries.state, "sending"),
           ),
         );
-      if (!row) return;
-      const blocked = !row.address || !this.enabled() || (await this.opted(tx, row.site, row.address)).row;
-      const token = blocked ? null : randomBytes(32).toString("base64url");
-      const updated = await tx.update(invites).set(
-        token
-          ? {
-            state: "open",
-            tokenHash: sha256(token),
-            expiresAt: new Date(this.clock().getTime() + 7 * 86400000).toISOString(),
-          }
-          : { state: "released" },
-      )
-        .where(and(eq(invites.id, row.s.id), eq(invites.state, "reserved"))).returning({ id: invites.id });
-      if (updated.length && token) return "https://simda.kr/survey#" + token;
+      if (!row?.address) throw surveyUnavailable();
+      const enabled = this.enabled();
+      const optedOut = enabled
+        ? !!(await this.opted(tx, row.site, row.address)).row
+        : row.s.state === "released";
+      if (row.s.state === "released") return { kind: optedOut ? "opted_out" : "omit" } as const;
+      if (row.s.state !== "reserved") throw surveyUnavailable();
+      if (!enabled || optedOut) {
+        const released = await tx.update(invites).set({ state: "released" })
+          .where(and(eq(invites.id, row.s.id), eq(invites.state, "reserved"))).returning({ id: invites.id });
+        // 키가 빠진 사이 수신 거부 처리가 예약을 먼저 해제했다면 대표 재확인이 필요하다.
+        return { kind: optedOut || (!enabled && !released.length) ? "opted_out" : "omit" } as const;
+      }
+      const token = randomBytes(32).toString("base64url");
+      const issued = await tx.update(invites).set({
+        state: "open",
+        tokenHash: sha256(token),
+        expiresAt: new Date(this.clock().getTime() + 7 * 86400000).toISOString(),
+      }).where(and(eq(invites.id, row.s.id), eq(invites.state, "reserved"))).returning({ id: invites.id });
+      // 수신 거부 후 해제하더라도 이미 회수한 초대를 다시 열지 않는다.
+      if (!issued.length) return { kind: "omit" } as const;
+      return { kind: "link", url: "https://simda.kr/survey#" + token } as const;
     });
   }
   async open(hash: string) {
@@ -153,34 +158,13 @@ export class Surveys {
         !["answered", "open"].includes(s.state)
       ) throw surveyUnavailable();
       if (s.state === "answered") return;
-      let taskId: string | null = null;
-      if (answer.score <= 2) {
-        const owner = await approvalOwner(tx),
-          [v] = await tx.select({ site: erpVisits.siteId }).from(erpVisits).where(eq(erpVisits.id, s.visitId));
-        let day = plusDays(seoulDay(this.clock()), 1);
-        while (holidayNotice(day, await holidays(day, plusDays(day, 1), tx), day).closed) {
-          day = plusDays(day, 1);
-        }
-        const [t] = await tx.insert(erpTasks).values({
-          creationKey: randomUUID(),
-          inputHash: sha256(s.id),
-          eventKey: s.id,
-          entity: "site",
-          entityId: v.site,
-          assignedTo: owner.id,
-          createdBy: owner.id,
-          dueOn: day,
-          body: "방문 만족도 확인 · /erp/surveys/" + s.id,
-        }).returning({ id: erpTasks.id });
-        taskId = t.id;
-      }
       await tx.update(invites).set({
         state: "answered",
         score: answer.score,
         comment: answer.comment || null,
         answeredAt: this.clock().toISOString(),
-        taskId,
       }).where(eq(invites.id, s.id));
+      if (answer.score <= 2) await assignFieldFollowups(tx, { surveyId: s.id });
     });
   }
   async dashboard(staff: string, id?: string, exporting = false) {

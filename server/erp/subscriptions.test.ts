@@ -1386,3 +1386,29 @@ test("거절되는 옛 청구 표기가 있어도 월 초안과 다음 달 초�
   assert.ok(s.rows(contractBills).some(r=>r.supplyMonth==="2027-02-01"));
   assert.equal(s.rows(signContracts)[0].syncFailures ?? 0,0);
 });
+
+test("거래처 또는 현장 보관 뒤 추가 작업은 대조함에 남고 기존 월 초안 ID와 정액 줄을 보존한다", async () => {
+  for (const table of [erpClients, erpSites]) {
+    const s = setup("2026-12-01"), contract = await s.signed("monthly", {
+      startOn: "2026-12-01", endOn: "2027-03-31", autoRenew: false,
+    });
+    await s.service.activate(contract, s.member);
+    s.day("2027-01-01");
+    assert.equal((await s.service.sync()).failed, 0);
+    const month = { supplyDate: "2027-01-01" };
+    const { billId } = await s.service.makeDraft(contract, s.member, month);
+    const lines = structuredClone(s.rows(erpBills).find(b => b.id === billId)!.lineItems);
+    s.rows(table).find(r => r.id === (table === erpClients ? s.client : s.site))!.archivedAt = s.clock().toISOString();
+    const visit = randomUUID();
+    s.rows(erpVisits).push({ id: visit, contractId: contract, siteId: s.site, clientId: s.client,
+      assignedTo: s.member, state: "done", actualOn: "2026-12-28" });
+    s.rows(visitExtras).push({ id: randomUUID(), visitId: visit, item: "화분", quantity: 1, unitSupply: 500,
+      taxType: "TAXABLE", confirmedBy: s.member, confirmedAt: "2026-12-31", targetMonth: month.supplyDate });
+    assert.equal((await s.service.makeDraft(contract, s.member, month)).billId, billId);
+    assert.equal((await s.service.sync()).failed, 0);
+    const [extra] = s.rows(visitExtras);
+    assert.match(extra.holdReason, table === erpClients ? /거래처/ : /현장/);
+    assert.ok(!extra.billId);
+    assert.deepEqual(s.rows(erpBills).find(b => b.id === billId)!.lineItems, lines);
+  }
+});

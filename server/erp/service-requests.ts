@@ -15,7 +15,8 @@ import {
 } from "../../shared/erp-schema";
 import { newRequest, requestChange, requestToolRow } from "../../shared/erp-requests";
 import { createVisit } from "../../shared/erp-visits";
-import { actor, approvalOwner, type BillingDb, type BillingTx as Tx } from "./billing-records";
+import { actor, type BillingDb, type BillingTx as Tx } from "./billing-records";
+import { assignFieldFollowups } from "./field-followups";
 import { conflict, denied, missing, seoulDay } from "./billing-domain";
 import { sha256 } from "./quote-pdf";
 import { lockEmployees, VisitService } from "./visits";
@@ -258,20 +259,7 @@ export class ServiceRequests {
         state: "received",
         version: 1,
       }).returning();
-      if (r.priority === "urgent") {
-        const owner = await approvalOwner(tx), key = "urgent-request/" + r.id;
-        await tx.insert(erpTasks).values({
-          entity: "site",
-          entityId: r.siteId,
-          assignedTo: owner.id,
-          createdBy: staff,
-          creationKey: randomUUID(),
-          inputHash: sha256(key),
-          eventKey: key,
-          dueOn: seoulDay(this.clock()),
-          body: "긴급 고객 요청 확인 · /erp/service-requests/" + r.id,
-        }).onConflictDoNothing();
-      }
+      if (r.priority === "urgent") await assignFieldFollowups(tx, { requestId: r.id });
       await record(tx, r.id, staff, "create", "고객 요청 접수");
       return { id: r.id };
     });
@@ -368,7 +356,7 @@ export class ServiceRequests {
         const until = new Date(now);
         until.setUTCFullYear(until.getUTCFullYear() + 1);
         await tx.update(fieldPhotos).set({ retainUntil: seoulDay(until) }).where(eq(fieldPhotos.requestId, id));
-        await tx.update(erpTasks).set({ completedAt: now, completedBy: staff }).where(
+        await tx.update(erpTasks).set({ completedAt: now, completedBy: staff, version: sql`version + 1` }).where(
           and(eq(erpTasks.eventKey, "urgent-request/" + id), isNull(erpTasks.completedAt)),
         );
       }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   erpApprovals as approvals,
@@ -228,19 +228,37 @@ export class ReportSending {
       }
     });
     if (work) {
-      let state: string, surveyChanged=false;
+      let state = "failed", errorClass: string | null = null, attempted = false;
       try {
-        const link=work.rec.includeSurvey?await this.surveys.issue(id):undefined;
-        surveyChanged=work.rec.includeSurvey && !link;
-        state = surveyChanged?"failed":await this.send(work.rec, work.bytes, work.messageId, work.rev,link);
+        if (!this.enabled()) {
+          errorClass = "smtp_off";
+        } else {
+          const invite = work.rec.includeSurvey ? await this.surveys.issue(id) : undefined;
+          if (invite?.kind === "opted_out") {
+            errorClass = "survey_changed";
+          } else {
+            attempted = true;
+            state = await this.send(work.rec, work.bytes, work.messageId, work.rev, invite?.kind === "link" ? invite.url : undefined);
+            if (state === "off") {
+              state = "failed";
+              errorClass = "smtp_off";
+            }
+          }
+        }
       } catch {
-        state = "review";
+        state = attempted ? "review" : "failed";
+        errorClass = attempted ? "receipt" : "before_send";
       }
       await this.db.transaction(async (tx) => {
-        const changed = await tx.update(deliveries).set({ state,...(surveyChanged&&{errorClass:"survey_changed"}), resultAt: new Date().toISOString() }).where(
+        const changed = await tx.update(deliveries).set({ state, errorClass, resultAt: new Date().toISOString() }).where(
           and(eq(deliveries.id, work.id), eq(deliveries.state, "sending")),
         ).returning({ id: deliveries.id });
         if (changed.length) {
+          if (state === "failed" && work.rec.includeSurvey) {
+            await tx.update(visitSurveys).set({ state: "released", tokenHash: null, expiresAt: null }).where(
+              and(eq(visitSurveys.approvalId, id), inArray(visitSurveys.state, ["reserved", "open"])),
+            );
+          }
           await auditVisit(
             tx,
             "visit",
@@ -248,7 +266,8 @@ export class ReportSending {
             staff,
             "update",
             "보고서 " + work.rev + "판 " +
-              ({ accepted: "메일 서버 접수", failed: surveyChanged?"수신 조건 변경 · 발송 보류":"메일 거절", off: "메일 꺼짐" }[state] ??
+              ({ accepted: "메일 서버 접수", failed: errorClass === "survey_changed" ? "수신 조건 변경 · 발송 보류" :
+                  errorClass === "smtp_off" ? "메일 꺼짐" : errorClass === "before_send" ? "메일 준비 실패" : "메일 거절" }[state] ??
                 "메일 접수 확인 필요"),
           );
         }

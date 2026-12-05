@@ -37,7 +37,10 @@ function predicate(condition: SQL | undefined, ctx: Row): boolean {
   if (!condition) return true;
   const { sql, params } = dialect.sqlToQuery(condition);
   const expression = sql.replace(qualified, (_, t, c) => t + "." + names.get(t + "." + c));
-  function value(token: string) {
+  function value(token: string): any {
+    if (token.startsWith("'") && token.endsWith("'")) return token.slice(1, -1);
+    const concat = token.match(/^concat\(([^,]+),([^,]+)\)$/);
+    if (concat) return String(value(concat[1])) + String(value(concat[2]));
     if (token === "now()") return "2026-11-30T00:00:00Z";
     if (token.startsWith("$")) return params[Number(token.slice(1)) - 1];
     const [table, field] = token.split(".");

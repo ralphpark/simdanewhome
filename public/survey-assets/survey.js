@@ -9,7 +9,7 @@ for (let i = 1; i <= 5; i++) {
   radio.name = "score";
   radio.required = true;
   radio.value = String(i);
-  label.append(radio, i + "점");
+  label.append(radio, i + "점" + (i === 1 ? " 매우 불만족" : i === 5 ? " 매우 만족" : ""));
   form.querySelector("fieldset").append(label);
 }
 async function post(action, data) {

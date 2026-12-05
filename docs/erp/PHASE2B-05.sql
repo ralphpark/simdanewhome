@@ -45,6 +45,7 @@ ALTER TABLE public.erp_field_photos ADD COLUMN service_request_id uuid,
  ADD CONSTRAINT erp_photo_parent_2b05 CHECK(num_nonnulls(visit_id,asset_id,service_request_id)=1) NOT VALID;
 ALTER TABLE public.erp_field_photos VALIDATE CONSTRAINT erp_photo_parent_2b05;
 ALTER TABLE public.erp_field_photos DROP CONSTRAINT erp_photo_parent_2b03;
+CREATE INDEX field_photo_request ON public.erp_field_photos(service_request_id) WHERE archived_at IS NULL;
 CREATE TRIGGER photo_request_fixed BEFORE UPDATE ON public.erp_field_photos FOR EACH ROW WHEN
  (OLD.service_request_id IS DISTINCT FROM NEW.service_request_id) EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE FUNCTION public.erp_reopen_visit_requests() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
@@ -63,7 +64,7 @@ CREATE TRIGGER mark_survey_eligible BEFORE UPDATE OF state,survey_eligible ON pu
 ALTER TABLE public.erp_visit_recipients DROP CONSTRAINT erp_visit_recipients_include_survey_check;
 CREATE TABLE public.erp_visit_surveys(
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),visit_id uuid NOT NULL,report_id uuid NOT NULL,approval_id uuid NOT NULL UNIQUE,
- contract_id uuid CONSTRAINT erp_survey_contract REFERENCES public.erp_subscription_terms(contract_id),visit_month date CHECK(extract(day FROM visit_month)=1),
+ contract_id uuid CONSTRAINT erp_survey_contract REFERENCES public.erp_contracts(id),visit_month date CHECK(extract(day FROM visit_month)=1),
  state text NOT NULL CHECK(state IN ('reserved','released','open','answered','revoked','expired')),token_hash text UNIQUE CHECK(token_hash~'^[0-9a-f]{64}$'),
  expires_at timestamptz,score integer CHECK(score BETWEEN 1 AND 5),comment text CHECK(length(comment)<=200),answered_at timestamptz,purged_at timestamptz,
  task_id uuid UNIQUE CONSTRAINT erp_survey_task REFERENCES public.erp_tasks(id),
@@ -102,11 +103,16 @@ CREATE TRIGGER request_fixed BEFORE UPDATE ON public.erp_service_requests FOR EA
  IS DISTINCT FROM ROW(NEW.id,NEW.site_id,NEW.client_id,NEW.creation_key,NEW.created_by,NEW.received_at,NEW.channel,NEW.source_kind,NEW.source_id,NEW.previous_id,NEW.input_hash)) EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE TRIGGER request_link_fixed BEFORE UPDATE ON public.erp_request_visits FOR EACH ROW WHEN
  (OLD.released_at IS NOT NULL OR ROW(OLD.request_id,OLD.visit_id,OLD.site_id,OLD.linked_at) IS DISTINCT FROM ROW(NEW.request_id,NEW.visit_id,NEW.site_id,NEW.linked_at)) EXECUTE FUNCTION public.erp_field_record_immutable();
+CREATE FUNCTION public.erp_unsent_survey(approval uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+ SELECT EXISTS(SELECT FROM public.erp_visit_deliveries WHERE approval_id=approval AND mode='smtp' AND state='failed')
+$$;
 CREATE TRIGGER survey_fixed BEFORE UPDATE ON public.erp_visit_surveys FOR EACH ROW WHEN
  (ROW(OLD.id,OLD.visit_id,OLD.report_id,OLD.approval_id,OLD.contract_id,OLD.visit_month) IS DISTINCT FROM ROW(NEW.id,NEW.visit_id,NEW.report_id,NEW.approval_id,NEW.contract_id,NEW.visit_month)
  OR OLD.token_hash IS NOT NULL AND ROW(OLD.token_hash,OLD.expires_at) IS DISTINCT FROM ROW(NEW.token_hash,NEW.expires_at)
- OR OLD.state<>NEW.state AND NOT ((OLD.state='reserved' AND NEW.state IN ('released','open')) OR (OLD.state='open' AND NEW.state IN ('answered','revoked','expired')))
- OR OLD.state='answered' AND (ROW(OLD.score,OLD.answered_at,OLD.task_id) IS DISTINCT FROM ROW(NEW.score,NEW.answered_at,NEW.task_id) OR OLD.comment IS DISTINCT FROM NEW.comment AND NEW.purged_at IS NULL))
+    AND NOT (OLD.state='open' AND NEW.state='released' AND NEW.token_hash IS NULL)
+ OR OLD.state<>NEW.state AND NOT ((OLD.state='reserved' AND NEW.state IN ('released','open')) OR (OLD.state='open' AND NEW.state IN ('answered','revoked','expired'))
+    OR (OLD.state='open' AND NEW.state='released' AND public.erp_unsent_survey(OLD.approval_id)))
+ OR OLD.state='answered' AND (ROW(OLD.score,OLD.answered_at) IS DISTINCT FROM ROW(NEW.score,NEW.answered_at) OR (OLD.task_id IS DISTINCT FROM NEW.task_id AND (OLD.task_id IS NOT NULL OR OLD.score>2)) OR OLD.comment IS DISTINCT FROM NEW.comment AND NEW.purged_at IS NULL))
  EXECUTE FUNCTION public.erp_field_record_immutable();
 CREATE TRIGGER opt_fixed BEFORE UPDATE ON public.erp_survey_opt_outs FOR EACH ROW WHEN
  (OLD.released_at IS NOT NULL OR ROW(OLD.id,OLD.site_id,OLD.fingerprint,OLD.recorded_by,OLD.recorded_at) IS DISTINCT FROM ROW(NEW.id,NEW.site_id,NEW.fingerprint,NEW.recorded_by,NEW.recorded_at)) EXECUTE FUNCTION public.erp_field_record_immutable();
@@ -131,7 +137,7 @@ ALTER TABLE public.erp_activity DROP CONSTRAINT erp_activity_mcp_visits;
 ALTER TABLE public.erp_activity ADD CONSTRAINT erp_activity_requests CHECK(entity NOT IN ('service_request','visit_survey') OR
  (via IS NULL AND staff_id IS NOT NULL AND action IN ('create','update','read'))) NOT VALID;
 ALTER TABLE public.erp_activity VALIDATE CONSTRAINT erp_activity_requests;
-REVOKE ALL ON FUNCTION public.erp_reopen_visit_requests(),public.erp_mark_survey_eligible(),public.erp_check_survey_slot(),public.erp_release_survey_slot() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.erp_unsent_survey(uuid),public.erp_reopen_visit_requests(),public.erp_mark_survey_eligible(),public.erp_check_survey_slot(),public.erp_release_survey_slot() FROM PUBLIC,anon,authenticated;
 DO $$ DECLARE t regclass; r text; BEGIN
  FOREACH t IN ARRAY ARRAY['public.erp_service_requests'::regclass,'public.erp_request_visits'::regclass,'public.erp_visit_surveys'::regclass,'public.erp_survey_opt_outs'::regclass] LOOP
  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY',t);

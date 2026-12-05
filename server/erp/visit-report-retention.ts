@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { fieldPhotos } from "../../shared/erp-schema";
+import { assignFieldFollowups } from "./field-followups";
 import { FieldPhotos } from "./field-photos";
 import { type BillingDb } from "./billing-records";
 import { withErpJobLock } from "./job-lock";
@@ -17,6 +18,7 @@ export async function maintainFieldReports(db: BillingDb, photos: FieldPhotos) {
       await tx.execute(sql`UPDATE public.erp_visit_surveys SET comment=NULL,purged_at=now() WHERE answered_at<now()-interval '1 year' AND purged_at IS NULL`);
       await tx.execute(sql`UPDATE public.erp_visit_surveys SET state='expired' WHERE state='open' AND expires_at<=now()`);
     });
+    await job.transaction((tx) => assignFieldFollowups(tx));
     if (photos.enabled()) {
       const rows = await job.select().from(fieldPhotos).where(eq(fieldPhotos.state, "purging")).limit(32);
       for (const row of rows) await photos.purge(row);

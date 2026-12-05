@@ -803,6 +803,7 @@ export const fieldPhotos = pgTable("erp_field_photos", {
   uniqueIndex("erp_photo_active_key").on(t.key).where(sql`state IN ('reserved','ready')`),
   uniqueIndex("field_one_asset_photo").on(t.assetId).where(sql`asset_id IS NOT NULL AND archived_at IS NULL AND state='ready'`),
   index('field_photo_visit').on(t.visitId).where(sql`archived_at IS NULL`),
+  index('field_photo_request').on(t.requestId).where(sql`archived_at IS NULL`),
   index('field_photo_asset').on(t.assetId).where(sql`archived_at IS NULL`),
 ]).enableRLS();
 export const visitReports = pgTable("erp_visit_reports", {
@@ -967,7 +968,7 @@ export const visitSurveys=pgTable("erp_visit_surveys",{
 },t=>[
   foreignKey({name:"erp_survey_report",columns:[t.reportId,t.visitId],foreignColumns:[visitReports.id,visitReports.visitId]}),
   foreignKey({name:"erp_survey_approval",columns:[t.reportId,t.approvalId],foreignColumns:[erpApprovals.visitReportId,erpApprovals.id]}),
-  foreignKey({name:"erp_survey_contract",columns:[t.contractId],foreignColumns:[subscriptionTerms.contractId]}),
+  foreignKey({name:"erp_survey_contract",columns:[t.contractId],foreignColumns:[signContracts.id]}),
   foreignKey({name:"erp_survey_task",columns:[t.taskId],foreignColumns:[erpTasks.id]}),
   uniqueIndex("erp_survey_one_visit").on(t.visitId).where(sql`state<>'released'`),
   uniqueIndex("erp_survey_recurring_month").on(t.contractId,t.month).where(sql`contract_id IS NOT NULL AND state<>'released'`),

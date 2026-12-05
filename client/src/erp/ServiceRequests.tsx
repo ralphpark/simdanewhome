@@ -261,7 +261,7 @@ export function RequestRecord({ id }: { id: string }) {
   const path = base + "/" + id,
     q = useErpQuery<Detail>(path),
     cmd = useCommand(),
-    [key] = useState(() => crypto.randomUUID());
+    [key, setKey] = useState(() => crypto.randomUUID());
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   if (!q.data) return <Busy />;
   const { r, site, history, options, owner, editable } = q.data;
@@ -278,7 +278,7 @@ export function RequestRecord({ id }: { id: string }) {
           endsAt: body.endsAt || null,
           ...(cmd.overlap && { overlapKey: cmd.overlap }),
         }),
-    });
+    }, body.action === "schedule" ? () => setKey(crypto.randomUUID()) : undefined);
   }
   return (
     <article className="record-page visit-page">
