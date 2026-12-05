@@ -61,7 +61,7 @@ async function audit(
 ) {
   await tx.insert(act).values({ entity, entityId: id, staffId: me, action, note, changes });
 }
-async function lockEmployees(tx: BillingTx, ids: string[]) {
+export async function lockEmployees(tx: BillingTx, ids: string[]) {
   await tx.select({ id: staff.id }).from(staff).where(inArray(staff.id, Array.from(new Set(ids)))).orderBy(
     asc(staff.id),
   ).for("update");
@@ -121,7 +121,7 @@ async function checkOverlap(
   }
   return accept.overlapReason;
 }
-async function queueReminder(tx: BillingTx, assignedTo: string, day: string | null, today: string) {
+export async function queueReminder(tx: BillingTx, assignedTo: string, day: string | null, today: string) {
   if (day && day > today) {
     await tx.insert(reminders).values({ staffId: assignedTo, visitOn: day, state: "pending" })
       .onConflictDoNothing();
@@ -227,6 +227,7 @@ export class VisitService {
       startsAt: visits.startsAt,
       endsAt: visits.endsAt,
       state: visits.state,
+      nominalOn:visits.nominalOn,reviewReason:visits.reviewReason,assignmentReview:visits.assignmentReview,
     })
       .from(visits).innerJoin(sites, eq(sites.id, visits.siteId)).innerJoin(
         staff,
@@ -287,6 +288,7 @@ export class VisitService {
       startsAt: visits.startsAt,
       endsAt: visits.endsAt,
       state: visits.state,
+      nominalOn:visits.nominalOn,reviewReason:visits.reviewReason,assignmentReview:visits.assignmentReview,
       version: visits.version,
       actualOn: visits.actualOn,
       completedAt: visits.completedAt,
@@ -304,8 +306,8 @@ export class VisitService {
     }).from(
       act,
     )
-      .innerJoin(staff, eq(staff.id, act.staffId)).innerJoin(visits, eq(visits.id, act.entityId)).where(
-        and(eq(act.entity, "visit"), eq(visits.id, id), scope(me)),
+      .leftJoin(staff, eq(staff.id, act.staffId)).innerJoin(visits, eq(visits.id, act.entityId)).where(
+        and(inArray(act.entity,["visit","visit_rule"]), eq(visits.id, id), scope(me)),
       ).orderBy(desc(act.createdAt));
     return { ...row, history };
   }
@@ -327,6 +329,7 @@ export class VisitService {
   create(staffId: string, input: NewVisit, slack?: string, expectedSite?: string) {
     return this.db.transaction(async (tx) => {
       const assigned = input.assignedTo ?? staffId;
+      if(input.contractId)await tx.select({id:contracts.id}).from(contracts).where(eq(contracts.id,input.contractId)).for("share");
       await lockEmployees(tx, [staffId, assigned]);
       await lockKey(tx, input.requestKey);
       const me = await actor(tx, staffId, false, slack);
@@ -407,8 +410,9 @@ export class VisitService {
   }
   change(staffId: string, id: string, input: Change) {
     return this.db.transaction(async (tx) => {
-      const [before] = await tx.select({ assigned: visits.assignedTo }).from(visits).where(eq(visits.id, id));
+      const [before] = await tx.select({ assigned: visits.assignedTo,contract:visits.contractId }).from(visits).where(eq(visits.id, id));
       if (!before) throw missing();
+      if(before.contract)await tx.select({id:contracts.id}).from(contracts).where(eq(contracts.id,before.contract)).for("share");
       const assigned = input.action === "assign" ? input.assignedTo : before.assigned;
       await lockEmployees(tx, [staffId, before.assigned, assigned]);
       const me = await actor(tx, staffId);
@@ -460,6 +464,9 @@ export class VisitService {
         patch.reason = input.reason;
         note = (input.action === "miss" ? "미방문" : "취소") + " · " + input.reason;
       }
+      if(v.assignmentReview)await tx.update(erpTasks).set({completedAt:this.clock().toISOString(),completedBy:me.id,version:sql`version+1`})
+        .where(and(eq(erpTasks.eventKey,"visit-overlap/"+id),isNull(erpTasks.completedAt)));
+      patch.assignmentReview=false;
       await tx.update(visits).set(patch).where(eq(visits.id, id));
       const changes: Record<string, [unknown, unknown]> = {};
       for (const k of ["assignedTo", "state", "dueOn", "startsAt", "endsAt"] as const) {

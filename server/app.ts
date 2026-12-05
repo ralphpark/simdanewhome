@@ -44,7 +44,7 @@ export const app = express();
 app.get("/erp-drive-picker.html", pickerFrameHeaders);
 const erpStore = new DrizzleErpStore(db);
 registerTaxInvoiceRoutes(app, undefined, process.env, () => erpStore.billing.sync(),
-  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync(), () => erpStore.drive.maintain());
+  (deadline) => erpStore.crm.reconcile(deadline), () => erpStore.signing.maintain(), () => erpStore.subscriptions.sync(), () => erpStore.drive.maintain(), deadline=>erpStore.visitGeneration.sync(deadline));
 
 const secret = process.env.SESSION_SECRET!;
 const access = new McpAccess(pool, secret);

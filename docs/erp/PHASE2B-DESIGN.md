@@ -255,7 +255,7 @@ ALTER TABLE public.erp_visits ADD COLUMN rule_id uuid, ADD COLUMN occurrence_key
   ADD CONSTRAINT erp_visit_once_per_slot UNIQUE(contract_id,occurrence_key);
 ```
 
-`-1`은 마지막 요일이다. 동일 계약 규칙 유효 구간의 중첩과 달력상 같은 날짜 두 번은 계약 잠금 안에서 검증한다. 기간 종료 외에 이미 확정된 규칙 판을 수정하지 않는다. 도입일·마지막 성공 위치는 운영 설정/작업 원장으로 보존한다. ① 수동 방문에는 새 세 칸 모두 NULL이며 임의 회차를 채우지 않는다.
+`-1`은 마지막 요일이다. 동일 계약 규칙 유효 구간의 중첩과 달력상 같은 날짜 두 번은 계약 잠금 안에서 검증한다. 기간 종료 외에 이미 확정된 규칙 판을 수정하지 않는다. [운영 SQL](PHASE2B-02.sql)은 도입일·보충한 구간의 끝·마지막 시도 시각을 계약별 `erp_visit_generation`에 기록한다. 대표가 선행 방문을 새 회차에 연결하면 `erp_visit_occurrence_links`에 회차·원예정일·기존 방문·확인자·근거를 남긴다. ① 수동 방문에는 새 세 칸 모두 NULL이며 임의 회차를 채우지 않는다.
 
 ### ③ 점검·사진·보고서·발송 결재 — PHASE2B-03.sql
 

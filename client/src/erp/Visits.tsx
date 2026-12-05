@@ -1,4 +1,6 @@
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {ClosedDays,NextAppointment,type NextVisit} from "./VisitRules";
+import type {holidayNotice} from "../../../server/erp/visit-calendar";
 import { Breadcrumbs, Busy, Failure } from "./components";
 import { ErpError, useErpQuery, useRefresh, useWorkspaceRequest } from "./api";
 import { ErpLink, go } from "./navigation";
@@ -9,8 +11,8 @@ import type { VisitService } from "../../../server/erp/visits";
 import { useIsMobile } from "../hooks/use-mobile";
 import "./visits.css";
 type Options = Awaited<ReturnType<VisitService["options"]>>;
-type Item = Awaited<ReturnType<VisitService["list"]>>[number];
-type Detail = Awaited<ReturnType<VisitService["detail"]>>;
+type Item = Awaited<ReturnType<VisitService["list"]>>[number] & {holiday?:ReturnType<typeof holidayNotice>};
+type Detail = Awaited<ReturnType<VisitService["detail"]>> & {holiday?:ReturnType<typeof holidayNotice>};
 type Calendar = { items: Item[]; holidays: Record<string, string[] | null>; today: string };
 const today = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
 function calendarDay(value: string | null, fallback: string) {
@@ -28,6 +30,7 @@ function items(rows: Item[], back = "") {
       <ErpLink className="visit-card" href={"/erp/visits/" + v.id + back} key={v.id}>
         <strong>{v.site}</strong>
         <span>{v.dueOn ?? "날짜 미정"} · {time(v)}</span>
+        {v.assignmentReview&&<small>배정 확인 필요</small>}{v.reviewReason&&<small>{v.reviewReason}</small>}{v.holiday?.closed&&<small>휴무 확인{v.holiday.previous&&" · 앞 영업일 "+v.holiday.previous}</small>}{v.holiday?.unknown&&<small>공휴일 미확인</small>}
         <small>{v.staffName} · {visitLabels[v.state]}</small>
       </ErpLink>
     ))
@@ -213,6 +216,7 @@ export function VisitCalendar({ me }: { me: ErpStaff }) {
           </div>
         </>
       )}
+      {me.role==="owner"&&<ClosedDays/>}
       <ExtraList back={back} label="날짜 미정" path={rangeUrl(from, to, { ...filters, bucket: "undated" })} />
       <ExtraList
         back={back}
@@ -227,6 +231,7 @@ function formFields(e: FormEvent<HTMLFormElement>) {
   return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
 }
 export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
+  const [next,setNext]=useState<NextVisit>();
   const fresh = id === "new",
     opts = useErpQuery<Options>("visits/options"),
     q = useErpQuery<Detail>("visits/" + id, !fresh);
@@ -283,12 +288,12 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
     setBusy(true);
     setError(undefined);
     try {
-      const saved = await send<{ id: string }>(
+      const saved = await send<{ id: string;next?:NextVisit }>(
         fresh ? "visits" : "visits/" + id,
         fresh ? "POST" : "PATCH",
         body,
       );
-      setOverlap("");
+      setOverlap("");if(saved.next)setNext(saved.next);
       await refresh();
       if (fresh) go("/erp/visits/" + saved.id + (back ? "?back=" + encodeURIComponent(back) : ""));
     } catch (e) {
@@ -402,7 +407,9 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
                 후속 방문 잡기
               </ErpLink>
             )}
-            <p>방문 보고서 · 도입 전</p>
+            {v.nominalOn&&<p>규칙의 원예정일 · {v.nominalOn}</p>}{v.assignmentReview&&<p>배정 확인 필요</p>}{v.reviewReason&&<p>방문 대조 · {v.reviewReason}</p>}
+              {v.holiday?.closed&&<p>휴무 확인 · {v.holiday.names.join(" · ")} {v.holiday.previous&&"앞 영업일 제안 "+v.holiday.previous}</p>}{v.holiday?.unknown&&<p>공휴일 미확인</p>}
+              {next&&<NextAppointment next={next}/>}<p>방문 보고서 · 도입 전</p>
           </>
         )}
         {(fresh || v?.state === "scheduled" || v?.state === "postponed") && (
@@ -511,7 +518,7 @@ export function VisitRecord({ id, me }: { id: string; me: ErpStaff }) {
           <h2>활동 기록</h2>
           {v.history.map((h, i) => (
             <p key={i}>
-              {new Date(h.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · {h.author} · {h.note}
+              {new Date(h.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · {h.author??"자동 일정"} · {h.note}
               {h.changes &&
                 Object.entries(h.changes).map(([k, [a, b]]) => (
                   <small key={k}>

@@ -74,6 +74,7 @@ async function load(tx: Tx, id: string, lock = true) {
     signedOn: seoulDay(new Date(proof.signedAt)),
   };
 }
+export { load as loadSignedContract };
 type Context = Awaited<ReturnType<typeof load>>;
 async function manager(tx: Tx, ctx: Context, now: Date) {
   const [staff] = await tx.select().from(erpStaff).where(eq(erpStaff.id, ctx.contract.assignedTo)).for("share");
@@ -232,7 +233,7 @@ async function activate(tx: Tx, ctx: Context, today: string, staffId: string | n
       ctx.signedOn,
       "서명한 계약의 현장·기간·금액 확인",
       today,
-      ctx.managerId,
+      ctx.contract.siteId ? ctx.managerId : (await approvalOwner(tx)).id,
     );
     return null;
   }
@@ -518,10 +519,10 @@ export class SubscriptionService {
   async stop(id: string, staffId: string, raw: unknown) {
     const cmd = contractStop.parse(raw);
     return this.db.transaction(async (tx) => {
-      await actor(tx, staffId, true);
       if (cmd.replacementId === id) throw conflict("다른 서명 계약을 선택해 주세요.");
       const ids = [id, ...(cmd.replacementId ? [cmd.replacementId] : [])].sort();
       await tx.select({ id: c.id }).from(c).where(inArray(c.id, ids)).orderBy(asc(c.id)).for("update");
+      await actor(tx, staffId, true);
       const ctx = await load(tx, id), p = ctx.period, today = this.today();
       if (!p || cmd.stopOn < p.startOn || cmd.stopOn > plusDays(p.currentEndOn, 1)) {
         throw conflict("구독 기간 안의 공급 중단일을 선택해 주세요.");

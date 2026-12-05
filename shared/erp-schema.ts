@@ -624,7 +624,42 @@ export const erpSiteAssets = pgTable("erp_site_assets", {
   check("erp_site_assets_version_check",sql`version>0`),
   check("erp_site_assets_in_use_check",sql`state='retired' OR quantity>0`),
   unique().on(t.id,t.siteId),index("erp_assets_site").on(t.siteId,t.state)]).enableRLS();
+export const erpClosedDays=pgTable("erp_closed_days",{
+  closedOn:date("closed_on").primaryKey(),name:text("name").notNull(),recordedBy:uuid("recorded_by").notNull().references(()=>erpStaff.id),
+  archivedAt:time("archived_at")
+}).enableRLS();
+export const erpVisitRules=pgTable("erp_visit_rules",{
+  id:uuid("id").primaryKey().defaultRandom(),contractId:uuid("contract_id").notNull().references(()=>subscriptionTerms.contractId),rev:integer("rev").notNull(),
+  cadence:text("cadence",{enum:["weekly","biweekly","monthly-nth","manual"]}).notNull(),anchorWeek:date("anchor_week"),
+  weekday:integer("weekday"),firstN:integer("first_n"),secondN:integer("second_n"),secondWeekday:integer("second_weekday"),
+  startsAt:clockTime("starts_at"),endsAt:clockTime("ends_at"),assignedTo:uuid("assigned_to").notNull().references(()=>erpStaff.id),
+  validFrom:date("valid_from").notNull(),validUntil:date("valid_until"),confirmedAt:time("confirmed_at").defaultNow().notNull(),
+  confirmedBy:uuid("confirmed_by").notNull().references(()=>erpStaff.id),sourceText:text("source_text").notNull(),
+  previousContractId:uuid("previous_contract_id").references(()=>signContracts.id),
+},t=>[unique().on(t.contractId,t.rev),unique().on(t.id,t.contractId),
+  uniqueIndex("erp_visit_one_open_rule").on(t.contractId).where(sql`valid_until IS NULL`),
+  check("erp_rule_rev",sql`rev>0`),
+  check("erp_rule_cadence",sql`cadence IN ('weekly','biweekly','monthly-nth','manual')`),
+  check("erp_rule_weekday",sql`weekday BETWEEN 1 AND 7`),
+  check("erp_rule_second_weekday",sql`second_weekday BETWEEN 1 AND 7`),
+  check("erp_rule_period",sql`valid_until IS NULL OR valid_from<=valid_until`),
+  check("erp_rule_time",sql`num_nonnulls(starts_at,ends_at)=0 OR (num_nonnulls(starts_at,ends_at)=2 AND starts_at<ends_at)`),
+  check("erp_rule_day",sql`(cadence='manual')=(weekday IS NULL)`),
+  check("erp_rule_cadence_slots",sql`(cadence IN ('weekly','biweekly','manual') AND num_nonnulls(first_n,second_n)=0)
+     OR (cadence='monthly-nth' AND first_n IS NOT NULL AND second_n IS NULL)
+     OR (cadence='monthly-nth' AND num_nonnulls(first_n,second_n)=2)`),
+  check("erp_rule_second_slot",sql`(second_n IS NULL)=(second_weekday IS NULL)`),
+  check("erp_rule_ordinals",sql`first_n IN (-1,1,2,3,4) AND second_n IN (-1,1,2,3,4)`),
+  check("erp_rule_distinct_slots",sql`second_n IS NULL OR weekday<>second_weekday OR
+    (first_n<>second_n AND NOT (4 IN (first_n,second_n) AND -1 IN (first_n,second_n)))`),
+  check("erp_rule_anchor",sql`(cadence='biweekly')=(anchor_week IS NOT NULL)`),
+  check("erp_rule_anchor_day",sql`anchor_week IS NULL OR extract(isodow FROM anchor_week)=1`)]).enableRLS();
+export const erpVisitProgress=pgTable("erp_visit_generation",{
+  contractId:uuid("contract_id").primaryKey().references(()=>subscriptionTerms.contractId),introducedOn:date("introduced_on").notNull(),
+  coveredUntil:date("covered_until"),attemptedAt:time("attempted_at"),
+},t=>[index("erp_visit_generation_queue").on(t.attemptedAt,t.contractId)]).enableRLS();
 export const erpVisits = pgTable("erp_visits", {
+  ruleId:uuid("rule_id"),occurrenceKey:text("occurrence_key"),nominalOn:date("nominal_on"),reviewReason:text("review_reason"),assignmentReview:boolean("assignment_review").notNull().default(false),
   ...recordColumns(),clientId:uuid("client_id").notNull(),siteId:uuid("site_id").notNull(),contractId:uuid("contract_id"),
   siteConfirmedBy:uuid("site_confirmed_by").references(()=>erpStaff.id),siteConfirmReason:text("site_confirm_reason"),
   assignedTo:uuid("assigned_to").notNull().references(()=>erpStaff.id),purpose:text("purpose"),
@@ -634,6 +669,8 @@ export const erpVisits = pgTable("erp_visits", {
   reason:text("reason"),actualOn:date("actual_on"),completedAt:time("completed_at"),completedBy:uuid("completed_by").references(()=>erpStaff.id),
   followsVisitId:uuid("follows_visit_id"),manualOverride:boolean("manual_override").notNull().default(false),version:integer("version").notNull().default(1)
 },t=>[
+  unique("erp_visit_once_per_slot").on(t.contractId,t.occurrenceKey),foreignKey({name:"erp_visit_rule_contract",columns:[t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
+  check("erp_visit_origin",sql`num_nonnulls(rule_id,occurrence_key,nominal_on)=0 OR (contract_id IS NOT NULL AND num_nonnulls(rule_id,occurrence_key,nominal_on)=3)`),
   check("erp_visits_state_check",sql`state IN ('scheduled','done','cancelled','missed','postponed')`),
   check("erp_visits_version_check",sql`version>0`),
   check("erp_visits_site_proof_check",sql`num_nonnulls(site_confirmed_by,site_confirm_reason) IN (0,2)`),
@@ -646,6 +683,13 @@ export const erpVisits = pgTable("erp_visits", {
   foreignKey({columns:[t.followsVisitId],foreignColumns:[t.id]}),
   index("erp_visits_today").on(t.assignedTo,t.dueOn,t.startsAt,t.id).where(sql`archived_at IS NULL`),
   index("erp_visits_calendar").on(t.dueOn,t.siteId).where(sql`archived_at IS NULL`)]).enableRLS();
+export const erpVisitOccurrenceLinks=pgTable("erp_visit_occurrence_links",{
+  contractId:uuid("contract_id").notNull(),occurrenceKey:text("occurrence_key").notNull(),ruleId:uuid("rule_id").notNull(),
+  nominalOn:date("nominal_on").notNull(),visitId:uuid("visit_id").notNull().unique(),siteId:uuid("site_id").notNull(),
+  recordedBy:uuid("recorded_by").notNull().references(()=>erpStaff.id),reason:text("reason").notNull(),recordedAt:time("recorded_at").notNull().defaultNow()
+},t=>[primaryKey({columns:[t.contractId,t.occurrenceKey]}),
+  foreignKey({columns:[t.ruleId,t.contractId],foreignColumns:[erpVisitRules.id,erpVisitRules.contractId]}),
+  foreignKey({columns:[t.visitId,t.siteId],foreignColumns:[erpVisits.id,erpVisits.siteId]})]).enableRLS();
 export const erpAssetReplacements=pgTable("erp_asset_replacements",{
   id:uuid("id").primaryKey().defaultRandom(),siteId:uuid("site_id").notNull(),oldId:uuid("old_id").notNull(),newId:uuid("new_id").notNull(),oldName:text("old_name").notNull(),newName:text("new_name").notNull(),
   visitId:uuid("visit_id"),workedOn:date("worked_on").notNull(),quantity:integer("quantity").notNull(),reason:text("reason").notNull(),

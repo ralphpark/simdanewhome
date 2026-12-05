@@ -23,12 +23,16 @@ const terms = {
     autoRenew: false,
   },
 };
-let posted = 0, archived = false;
+let posted = 0, archived = false, ruleConfirmed=false;
 const send: ErpRequest = async <T,>(path: string, method = "GET", input?: unknown) => {
   if (path === "drive/connections") {
     return { enabled: true, accounts: [{ id: "a", label: "계정", mine: true, state: "active" }] } as T;
   }
   if (path === "drive/files/contract/contract") return [] as T;
+  const base="contracts/contract/visit-rule";
+  if(path===base)return {source:"주 1회",site:"본관",siteCycle:"주 1회",startOn:date,endOn:"2027-12-31",today:date,manager:staffId,people:[{id:staffId,name:"담당자"}],history:[],links:[],reviews:[],suggestion:{cadence:"weekly"},next:{id:ruleConfirmed?"visit":null,day:ruleConfirmed?date:null,message:ruleConfirmed?"다음 방문":"방문 규칙 미확정"}} as T;
+  if(path===base+"/preview" && method==="POST" && (input as {weekday:number}).weekday===1)return {preview:"test-preview",first:[{day:date,key:"W/"+date}],affected:[],ownerRequired:false} as T;
+  if(path===base+"/confirm" && method==="POST" && (input as {preview:string}).preview==="test-preview"){ruleConfirmed=true;return {} as T;}
   if (path === "contracts") {
     return [{
       id,
@@ -106,6 +110,12 @@ async function run() {
   await wait(() => !!document.querySelector('a[href="/erp/bills/bill"]'));
   if (posted !== 1) throw Error("중복 요청");
   await wait(() => !!button("드라이브 파일 붙이기"));
+  await wait(()=>!!button("회차 미리보기"));
+  const weekday=document.querySelector<HTMLSelectElement>('select[name="weekday"]')!;
+  weekday.value="1";weekday.dispatchEvent(new Event("change",{bubbles:true}));
+  button("회차 미리보기")!.click();await wait(()=>!!button("규칙 확정"));
+  if(!document.body.innerText.includes("처음 세 회차"))throw Error("회차 미리보기");
+  button("규칙 확정")!.click();await wait(()=>!!document.querySelector('a[href="/erp/visits/visit"]'));
   archived = true;
   await cache.invalidateQueries();
   await wait(() =>

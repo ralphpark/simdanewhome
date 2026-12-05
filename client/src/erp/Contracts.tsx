@@ -1,3 +1,4 @@
+import {ContractVisitRules} from "./VisitRules";
 import {DriveFiles} from "./Drive";
 import { type FormEvent, useState } from "react";
 import { ErpLink } from "./navigation";
@@ -163,6 +164,7 @@ function Sheet({ d, owner, staffId }: { d: Detail; owner: boolean; staffId: stri
           </>
         )}
       </section>
+      {permitted && monthly && p && !d.archivedAt && <ContractVisitRules id={d.id} owner={owner}/>}
       {permitted && (monthly ? !!p : !d.charges.length) && (
         <form onSubmit={submit}>
           <h2>{monthly ? "월 청구" : "단건 청구"}</h2>

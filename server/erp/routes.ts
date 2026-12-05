@@ -20,6 +20,7 @@ export function registerTaxInvoiceRoutes(
   maintainSignatures?: () => Promise<void>,
   syncSubscriptions?: () => Promise<{locked:boolean;processed:number;drafts:number;failed:number}>,
   maintainDrive?: () => Promise<void>,
+  generateVisits?: (deadline:number) => Promise<{locked:boolean;processed:number;created:number;failed:number;remaining:number}>,
 ) {
   let running: ReturnType<typeof sync> | undefined;
   const path = "/api/erp/tax-invoices/sync";
@@ -42,7 +43,20 @@ export function registerTaxInvoiceRoutes(
     if(req.method!=="GET")return res.status(405).end();
     if(!matches(req.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1],env.CRON_SECRET))
       return res.status(401).json({message:"크론 인증이 필요합니다."});
-    try {const result=await syncSubscriptions(); res.json(result);}
+    const deadline=Date.now()+20000;
+    try {
+      const result=await syncSubscriptions();
+      if(generateVisits && Date.now()<deadline){
+        try {
+          const visits=await generateVisits(deadline);
+          res.set("X-ERP-Visit-Sync",JSON.stringify(visits));
+        }catch(error){
+          res.set("X-ERP-Visit-Sync","pending");
+          console.warn("[ERP 방문 동기화 대기]",intakeError(error));
+        }
+      }else if(generateVisits)res.set("X-ERP-Visit-Sync","pending");
+      res.json(result);
+    }
     catch {res.status(503).json({message:"구독 청구 대조를 다시 실행해 주세요."});}
   });
   if (maintainSignatures) {

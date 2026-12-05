@@ -1,4 +1,6 @@
 import { type Request, type RequestHandler, type Response, Router } from "express";
+import {intakeError} from "./intake-log";
+import {contractStop} from "../../shared/erp-subscriptions";
 import { csvLine } from "./crm";
 import { publicLabel, publicText } from "../../shared/erp-validation";
 import { z } from "zod";
@@ -70,7 +72,11 @@ export function subscriptionRoutes(store: ErpStore) {
   );
   router.post(
     "/contracts/:id/end",
-    handle(async (req, res) => res.json(await store.subscriptions.stop(id(req), staff(res), req.body))),
+    handle(async (req,res)=>{
+      const cmd=contractStop.parse(req.body),contract=id(req),result=await store.subscriptions.stop(contract,staff(res),cmd);
+      try{await store.visitGeneration.afterStop(contract,cmd.replacementId);}catch(e){console.warn("[ERP 계약 방문 대조 대기]",intakeError(e));res.set("X-ERP-Visit-Sync","pending");}
+      return res.json(result);
+    }),
   );
   return router;
 }

@@ -1,3 +1,4 @@
+import {VisitGeneration} from "./visit-generation";
 import {VisitService} from "./visits";
 import {VisitReminders} from "./visit-reminders";
 import { DriveService } from "./drive";
@@ -54,7 +55,7 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
+type Entity = Exclude<ActivityEntry["entity"], "visit" | "site_asset" | "visit_rule" | "closed_day" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
@@ -64,6 +65,7 @@ export interface ErpStore {
   subscriptions: SubscriptionService;
   signing: SigningService;
   quotes: QuoteService;
+  visitGeneration: VisitGeneration;
   visits: VisitService;
   visitReminders: VisitReminders;
   crm: CrmService;
@@ -216,6 +218,7 @@ export class DrizzleErpStore implements ErpStore {
   readonly subscriptions: SubscriptionService;
   readonly signing: SigningService;
   readonly quotes: QuoteService;
+  readonly visitGeneration: VisitGeneration;
   readonly visits: VisitService;
   readonly visitReminders: VisitReminders;
   readonly crm: CrmService;
@@ -230,6 +233,7 @@ export class DrizzleErpStore implements ErpStore {
     this.signing=new SigningService(db);
     this.quotes = new QuoteService(db);
     this.visits=new VisitService(db);
+    this.visitGeneration=new VisitGeneration(db);
     this.visitReminders=new VisitReminders(db);
     this.crm = new CrmService(db);
     this.payple = new PaypleBalance(db);

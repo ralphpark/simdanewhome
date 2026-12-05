@@ -20,7 +20,9 @@ import { slackUserId } from "../../shared/erp-validation";
 import type { ErpStaff } from "../../shared/erp-schema";
 import type { ErpStore } from "./store";
 import { csvLine } from "./crm";
-import { holidays } from "./visit-calendar";
+import { holidayNotice } from "./visit-calendar";
+import {plusDays} from "../../shared/erp-subscriptions";
+import {intakeError} from "./intake-log";
 import { conflict } from "./billing-domain";
 const uuid = z.string().uuid();
 const handle =
@@ -48,16 +50,19 @@ export function visitRoutes(store: ErpStore) {
           ),
         ]);
       }
-      return res.json({
-        items: rows,
-        holidays: filter.bucket === "range" ? await holidays(filter.from, filter.to) : {},
-        today: v.today(),
-      });
+      const from=plusDays(filter.from,-42),days=filter.bucket==="range"?await store.visitGeneration.calendar(from,filter.to):{};
+      return res.json({items:rows.map(row=>({...row,...(row.nominalOn&&row.dueOn&&filter.bucket==="range"&&{holiday:holidayNotice(row.dueOn,days,from)})})),
+        holidays:Object.fromEntries(Object.entries(days).filter(([day])=>day>=filter.from)),today:v.today()});
     }),
   );
   r.get(
     "/visits/:id",
-    handle(async (req, res) => res.json(await v.detail(res.locals.erpStaff, uuid.parse(req.params.id)))),
+    handle(async(req,res)=>{
+      const row=await v.detail(res.locals.erpStaff,uuid.parse(req.params.id));
+      const from=row.dueOn&&plusDays(row.dueOn,-42);
+      const holiday=row.nominalOn && row.dueOn && from ? holidayNotice(row.dueOn,await store.visitGeneration.calendar(from,plusDays(row.dueOn,1)),from):null;
+      return res.json({...row,holiday});
+    }),
   );
   r.post(
     "/visits",
@@ -65,9 +70,13 @@ export function visitRoutes(store: ErpStore) {
   );
   r.patch(
     "/visits/:id",
-    handle(async (req, res) =>
-      res.json(await v.change(res.locals.erpStaff.id, uuid.parse(req.params.id), editVisit.parse(req.body)))
-    ),
+    handle(async(req,res)=>{
+      const me=res.locals.erpStaff.id,id=uuid.parse(req.params.id),cmd=editVisit.parse(req.body);
+      const row=await v.change(me,id,cmd);
+      if(cmd.action!=="complete")return res.json(row);
+      try{return res.json({...row,next:await store.visitGeneration.afterComplete(me,id)});}
+      catch(e){console.warn("[ERP 완료 후 방문 보충 대기]",intakeError(e));return res.json({...row,next:{id:null,day:null,message:"다음 방문 계산 대기"}});}
+    }),
   );
   const base = "/sites/:siteId/assets",
     site = (req: Request) => uuid.parse(req.params.siteId),
