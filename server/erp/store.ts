@@ -1,3 +1,4 @@
+import { Costs } from "./costs";
 import { Surveys } from "./surveys";
 import { ServiceRequests } from "./service-requests";
 import { VisitExtras } from "./visit-extras";
@@ -60,12 +61,13 @@ type RecordPatch =
   | { entity: "site"; data: Partial<Omit<Extract<RecordWrite, { entity: "site" }>["data"], "clientId">> }
   | { entity: "channel"; data: Partial<Extract<RecordWrite, { entity: "channel" }>["data"]> };
 export type BusinessEntity = RecordWrite["entity"];
-type Entity = Exclude<ActivityEntry["entity"], "service_request" | "visit_survey" | "visit" | "site_asset" | "visit_rule" | "closed_day" | "visit_extra" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
+type Entity = Exclude<ActivityEntry["entity"], "cost" | "service_request" | "visit_survey" | "visit" | "site_asset" | "visit_rule" | "closed_day" | "visit_extra" | "approval" | "bank_import" | "bank_transaction" | "payment_settings">;
 type ErpRecord = ErpClient | ErpChannel | ErpSite;
 
 export type WriteActor = string | { staffId: string; slackUserId: string; expected?: Record<string, unknown> };
 type ReadPage = {offset: number; limit: number};
 export interface ErpStore {
+  costs: Costs;
   extras: VisitExtras;
   reports: VisitReports;
   surveys:Surveys;
@@ -224,6 +226,7 @@ const nowIso = () => new Date().toISOString();
 const dummyHash = "scrypt:" + "0".repeat(32) + ":" + "0".repeat(128);
 
 export class DrizzleErpStore implements ErpStore {
+  readonly costs: Costs;
   readonly extras: VisitExtras;
   readonly reports:VisitReports;
   readonly requests:ServiceRequests;
@@ -243,6 +246,7 @@ export class DrizzleErpStore implements ErpStore {
   readonly bank: BankStore;
   readonly billing: BillingService;
   constructor(private readonly db: Database, private readonly checkPassword = verifyPassword) {
+    this.costs = new Costs(db);
     this.drive = new DriveService(db);
     this.reports=new VisitReports(db,undefined,this.drive);
     this.surveys=new Surveys(db);

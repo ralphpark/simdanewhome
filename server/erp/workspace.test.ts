@@ -1038,6 +1038,30 @@ test("페이플 운영·테스트 잔액·조회·꺼내기·설정은 직원 40
   }
 });
 
+test("구독·고정비 목록·채널 월 비용·첫 화면 카드·쓰기·환율은 직원 403이고 대표는 금액 없는 오류로 검증된다",async()=>{
+  const calls:string[]=[];
+  const costs=new Proxy({},{get:(_t,name)=>async()=>{calls.push(String(name));return {};}});
+  const asMember=createErpRouter(fixtureStore({costs} as Partial<ErpStore>));
+  const session={erpStaffId:member.id,erpAt:Date.now()};
+  const routes=[["/costs","GET"],["/costs/by-channel","GET"],["/costs/upcoming","GET"],["/costs","POST"],["/costs/rate","PUT"],
+    ["/costs/"+member.id,"PATCH"],["/costs/"+member.id+"/archive","POST"],["/costs/"+member.id+"/restore","POST"]];
+  for(const [path,method] of routes) {
+    const res=await request(asMember,{path,method,session});
+    assert.equal(res.status,403,path);
+    assert.equal(res.body.message,"대표만 이용할 수 있습니다.");
+  }
+  assert.deepEqual(calls,[]);
+  const db=fixtureDatabase();
+  db.rows(erpStaff).push({...owner,active:true});
+  const asOwner=createErpRouter({async getStaff(){return owner;},costs:new DrizzleErpStore(db.db).costs} as unknown as ErpStore);
+  const bad=await request(asOwner,{path:"/costs",method:"POST",session,body:{requestKey:member.id,name:"Vercel",category:"hosting",cycle:"monthly",
+    currency:"USD",amount:20,anchorOn:"2026-01-01",autoRenew:true,paymentAlias:"4111 1111 1111 1111",channelIds:[]}});
+  assert.equal(bad.status,400);
+  assert.ok(bad.body.fields.paymentAlias);
+  assert.doesNotMatch(JSON.stringify(bad.body),/4111/);
+  assert.equal((await request(asOwner,{path:"/costs/not-a-uuid",method:"PATCH",session})).status,400);
+});
+
 test("내 비밀번호 변경과 대표 초기화는 직원 변경·MCP 폐기를 같이 커밋하고 폐기 실패 시 롤백한다", async () => {
   const admin = { ...owner, id: "00000000-0000-4000-8000-000000000333" };
   for (const reset of [false, true]) {

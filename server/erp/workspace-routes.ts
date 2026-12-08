@@ -1,3 +1,4 @@
+import {costRoutes} from "./cost-routes";
 import {extraRoutes} from "./visit-extra-routes";
 import {serviceRequestRoutes} from "./service-request-routes";
 import {reportRoutes} from "./visit-report-routes";
@@ -317,6 +318,7 @@ export function createErpRouter(store: ErpStore, env: { ERP_BOT_TOKEN?: string; 
   router.use("/drive",driveRoutes(store.drive));
   router.use(serviceRequestRoutes(store),extraRoutes(store),reportRoutes(store),visitRuleRoutes(store),visitRoutes(store),crmWebRoutes(store),quoteWebRoutes(store),subscriptionRoutes(store));
   router.use("/payple", requireOwner, paypleWebRoutes(store));
+  router.use("/costs", requireOwner, costRoutes(store));
   router.post("/logout", handle(async (req, res) => {
     emptyBody.parse(req.body);
     const isAdmin = req.session.isAdmin;

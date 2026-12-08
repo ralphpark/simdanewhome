@@ -9,6 +9,7 @@ import {QuoteList,QuoteRecord} from "./Quotes";
 import { ClaudeConfirm } from "./ClaudeConfirm";
 import { ClaudeConnections, OAuthReturn } from "./ClaudeConnections";
 import { PayplePage } from "./Payple";
+import { CostRecord, CostsPage } from "./Costs";
 import { ReceivablesPage } from "./Payments";
 import { BankPage } from "./Bank";
 import { BillsPage, NewBill, BillPage, ApprovalInbox, ApprovalPage } from "./Billing";
@@ -36,6 +37,7 @@ import "./list.css";
 import "./record.css";
 import "./staff.css";
 import "./shell.css";
+import "./costs.css";
 
 function LoginForm({ onSuccess, expected }: { onSuccess: (staff: ErpStaff) => void | Promise<void>; expected?: ErpStaff }) {
   const [login, setLogin] = useState(expected?.login ?? "");
@@ -81,7 +83,7 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
   useLayoutEffect(() => {
     session.updateStaff(current, isEditing(), warnRoleChange);
     if (current.role !== me.role && current.role === "member") {
-      cache.removeQueries({ predicate: ({queryKey})=>/^(surveys|service-requests|visits|sites\/[^/]+\/assets)/.test(String(queryKey[0])) });
+      cache.removeQueries({ predicate: ({queryKey})=>/^(surveys|service-requests|visits|sites\/[^/]+\/assets|costs)/.test(String(queryKey[0])) });
       cache.removeQueries({ predicate: ({ queryKey }) => /^(staff$|bank\/|approvals(?:\/|$)|activity\?entity=(staff|auth)&)/.test(String(queryKey[0])) });
     }
     setMe(current);
@@ -118,7 +120,9 @@ function Workspace({ current, logout, error, expired, onVerified, confirmation }
       <Route path="/erp/quote-approvals/:id">{p=>me.role==="owner"?<QuoteApproval key={p.id} id={p.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/approvals/:id">{p=>me.role==="owner"?<ApprovalPage key={p.id} id={p.id} me={me}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       <Route path="/erp/clients"><ErpList key="clients" kind="clients" /></Route>
-      <Route path="/erp/channels"><ErpList key="channels" kind="channels" /></Route>
+      <Route path="/erp/channels"><ErpList key="channels" kind="channels" owner={me.role === "owner"} /></Route>
+      <Route path="/erp/costs">{me.role==="owner"?<CostsPage/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
+      <Route path="/erp/costs/:id">{p=>me.role==="owner"?<CostRecord key={p.id} id={p.id}/>:<Failure error={new ErpError(403,"대표만 이용할 수 있습니다.")}/>}</Route>
       {(["clients", "channels", "sites"] as const).map(kind => <Route key={kind} path={`/erp/${kind}/:id` as const}>{params => <RecordPage key={location} id={params.id} kind={kind} />}</Route>)}
       <Route path="/erp/confirm/:id">{p=><ClaudeConfirm key={p.id+me.id} id={p.id} ticket={confirmation?.id===p.id?confirmation.ticket:undefined}/>}</Route>
       <Route path="/erp/oauth/:flow">{p=><OAuthReturn flow={p.flow}/>}</Route>

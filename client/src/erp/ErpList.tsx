@@ -10,6 +10,7 @@ import { useErpQuery, useWorkspaceRequest } from "./api";
 import { Breadcrumbs, Busy, Failure } from "./components";
 import { ErpLink, go } from "./navigation";
 import { formatValue, labels, recordInitial } from "./fields";
+import { useChannelCosts } from "./Costs";
 
 type ListKind = "clients" | "channels";
 type Row = ErpClient | ErpChannel;
@@ -131,8 +132,8 @@ export function groupedRows<T>(rows: T[], group: string | null): [string, T[]][]
   return Array.from(result).sort(([a], [b]) => a.localeCompare(b, "ko"));
 }
 
-export type ListColumn = { label: string; text: string; badge?: boolean | string[]; numeric?: boolean };
-function columns(record: Row, owner: string, visitCycle: string): ListColumn[] {
+export type ListColumn = { label: string; text: string; badge?: boolean | string[]; numeric?: boolean; href?: string; hint?: string };
+function columns(record: Row, owner: string, visitCycle: string, monthCost: string | null): ListColumn[] {
   return "name" in record ? [
     { label: "거래처명", text: record.name }, { label: "구분", text: formatValue("categories", record.categories) },
     { label: "방문 주기", text: visitCycle }, { label: "상태", text: record.status, badge: true },
@@ -142,6 +143,8 @@ function columns(record: Row, owner: string, visitCycle: string): ListColumn[] {
     { label: "사이트", text: record.site }, { label: "용도", text: record.purpose || "미입력" },
     { label: "결제사", text: formatValue("pg", record.pg), badge: selectionValues(record.pg) }, { label: "정산 은행", text: record.settlementBank || "미입력" },
     { label: "정산 주기", text: record.settlementCycle || "미입력" }, { label: "우리 담당", text: owner },
+    ...(monthCost == null ? [] : [{ label: "월 비용", text: monthCost, numeric: true, href: "/erp/costs?channel=" + record.id,
+      hint: "여러 사이트가 함께 쓰는 비용은 균등 배분, 공통 비용 제외" }]),
   ];
 }
 
@@ -162,7 +165,7 @@ function ViewSwitcher() {
   </div>;
 }
 
-export function ErpList({ kind }: { kind: ListKind }) {
+export function ErpList({ kind, owner = false }: { kind: ListKind; owner?: boolean }) {
   const search = useSearch();
   const path = listPaths[kind];
   const params = new URLSearchParams(search);
@@ -174,6 +177,7 @@ export function ErpList({ kind }: { kind: ListKind }) {
   const page = Math.min(Math.max(1, Math.floor(Number(params.get("page"))) || 1), Math.max(1, Math.ceil(rows.length / PAGE_SIZE)));
   const visible = ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const request = useWorkspaceRequest();
+  const monthCost = useChannelCosts(kind === "channels" && owner);
   const visibleClients = kind === "clients" ? visible : [];
   const details = useQueries({ queries: visibleClients.map(row => {
     const path = "clients/" + row.id;
@@ -189,7 +193,7 @@ export function ErpList({ kind }: { kind: ListKind }) {
   const pager = query.isSuccess && <PageNav page={page} total={rows.length} change={next => changeSearch(kind, search, "page", next === 1 ? "" : String(next))} />;
   function rowColumns(row: Row) {
     const assigned = row.ownerStaffId ? staff.data?.find(person => person.id === row.ownerStaffId)?.name : undefined;
-    return columns(row, row.ownerStaffId ? assigned || (staff.isPending ? "확인 중…" : "이름 확인 불가") : "지정 안 됨", cycles.get(row.id) ?? "확인 중…");
+    return columns(row, row.ownerStaffId ? assigned || (staff.isPending ? "확인 중…" : "이름 확인 불가") : "지정 안 됨", cycles.get(row.id) ?? "확인 중…", monthCost(row.id));
   }
 
   return <section className="erp-list-page">
@@ -200,6 +204,7 @@ export function ErpList({ kind }: { kind: ListKind }) {
     <header className="erp-list-phone-heading" data-erp-mobile-header>
       <ErpLink href="/erp" aria-label="앱 런처로"><ChevronLeft size={22} /></ErpLink><AppIcon app={kind} size={28} />
       <h1>{labels[kind]}</h1>{query.isSuccess && <span>{rows.length}{units[kind]}</span>}
+      {kind === "channels" && owner && <ErpLink className="erp-list-phone-link" href="/erp/costs">구독·고정비</ErpLink>}
     </header>
     <div className="erp-list-toolbar"><FacetSearch kind={kind} search={search} />
       <div className="erp-list-desktop-tools">{pager}<ViewSwitcher /></div>
@@ -217,6 +222,7 @@ function CellValue({ column }: { column: ListColumn }) {
   if (Array.isArray(column.badge)) return <span className="erp-row-badges">{column.badge.map(value =>
     <span key={value} className="erp-row-badge" data-value={value}>{value}</span>)}</span>;
   if (column.badge) return <span className="erp-row-badge" data-value={column.text}>{column.text}</span>;
+  if (column.href) return <ErpLink href={column.href}>{column.text}</ErpLink>;
   return <>{column.text}</>;
 }
 
@@ -250,9 +256,9 @@ export function ListRows<T extends { id: string }>({ kind, rows, group, search, 
     <div className="erp-list-tablewrap"><table className="erp-list-table" aria-label={listLabels[kind] + " 목록"}>
       <thead><tr><th scope="col" className="erp-row-check"><input type="checkbox" aria-label="이 쪽 모두 선택" checked={all}
         ref={input => { if (input) input.indeterminate = !all && some; }} onChange={() => setSelected(all ? new Set() : new Set(rows.map(row => row.id)))} /></th>
-        {heading.map((col, i) => <th key={col.label} scope="col" className={col.numeric ? "erp-numeric" : undefined} aria-sort={i === 0 ? sortOrder : undefined}>
+        {heading.map((col, i) => <th key={col.label} scope="col" className={col.numeric ? "erp-numeric" : undefined} aria-sort={i === 0 ? sortOrder : undefined} title={col.hint}>
           {i === 0 ? <button type="button" className="erp-list-sort" onClick={() => changeSearch(kind, search, "sort", sort === "name" ? "name_desc" : "name")}>
-            {col.label}{sort === "name" && <ArrowUp size={12} />}{sort === "name_desc" && <ArrowDown size={12} />}</button> : col.label}
+            {col.label}{sort === "name" && <ArrowUp size={12} />}{sort === "name_desc" && <ArrowDown size={12} />}</button> : <>{col.label}{col.hint && <span className="sr-only">, {col.hint}</span>}</>}
         </th>)}</tr></thead>
       {groups.map(([groupName, records]) => <tbody key={groupName}>
         {groupName && <tr><th scope="rowgroup" colSpan={heading.length + 1} className="erp-row-group">{groupName} <span>· {records.length}{units[kind]}</span></th></tr>}

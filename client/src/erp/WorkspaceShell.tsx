@@ -2,6 +2,7 @@ import {UrgentRequests} from "./ServiceRequests";
 import {TodayVisits} from "./Visits";
 import {TodayTasks} from "./Crm";
 import { PaypleCard } from "./Payple";
+import { UpcomingCosts } from "./Costs";
 import { TodayFinance } from "./Payments";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, LogOut, Search, UserRound } from "lucide-react";
@@ -84,6 +85,7 @@ export function Launcher({ me }: { me: ErpStaff }) {
       {!search && <TodayTasks owner={me.role==="owner"}/>}
       {!search && <TodayFinance/>}
       {!search && me.role==="owner" && <PaypleCard/>}
+      {!search && me.role==="owner" && <UpcomingCosts/>}
       {!visible.length && <p className="erp-launch-no-results" role="status">검색한 이름의 앱이 없습니다.</p>}
     </section>
     <footer>{company} · 심다 ERP</footer>
@@ -109,8 +111,10 @@ function appMenu(location: string, owner: boolean): { app: AppKey; name: string;
     app:"billing",name:"청구",items:[{label:"청구 목록",path:"/erp/bills",selected:location.startsWith("/erp/bills")},
       ...(owner?[{label:"승인함",path:"/erp/approvals",selected:location.startsWith("/erp/approvals")}]:[])]
   };
-  if (location.startsWith("/erp/channels")) {
-    return { app: "channels", name: "채널·결제", items: [{ label: "채널·결제", path: "/erp/channels", selected: true }, settings] };
+  if (location.startsWith("/erp/channels") || location.startsWith("/erp/costs")) {
+    const costs = location.startsWith("/erp/costs");
+    return { app: "channels", name: "채널·결제", items: [{ label: "채널·결제", path: "/erp/channels", selected: !costs },
+      ...(owner ? [{ label: "구독·고정비", path: "/erp/costs", selected: costs }] : []), settings] };
   }
   if (location.startsWith("/erp/settings") || location === "/erp/me") {
     const profile = location === "/erp/me";

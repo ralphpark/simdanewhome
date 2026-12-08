@@ -25,6 +25,7 @@ const fieldTables = new Set([
   "erp_visit_drive_copies",
   "erp_visit_recipients",
   "erp_visit_extras", "erp_service_requests","erp_request_visits","erp_visit_surveys","erp_survey_opt_outs",
+  "erp_costs", "erp_cost_channels", "erp_cost_settings",
 ]);
 let warnedFieldSchema = false;
 export function fieldSchemaPending(error: unknown) {

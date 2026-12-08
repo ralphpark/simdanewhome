@@ -6,8 +6,8 @@ export * from "./erp-payple-schema";
 import type { BankInput, BankReviewSnapshot } from "./erp-bank";
 import type { BillLine } from "./erp-billing";
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, type AnyPgColumn, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
-import { opportunityStages, opportunitySources, billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles } from "./erp-options";
+import { pgTable, uuid, text, time as clockTime, timestamp, boolean, integer, jsonb, index, uniqueIndex, check, unique, bigint, date, foreignKey, pgSequence, numeric, type AnyPgColumn, type PgTableExtraConfigValue } from "drizzle-orm/pg-core";
+import { opportunityStages, opportunitySources, billStatuses, taxTypes, approvalStates, activityActions, activityEntities, billingMethods, channelPlatforms, channelPurposes, clientCategories, clientStatuses, paymentProviders, settlementBanks, staffRoles, visitCycles, costCategories, costCurrencies, costCycles } from "./erp-options";
 
 const time = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
 const recordColumns = () => ({
@@ -981,4 +981,47 @@ export const surveyOptOuts=pgTable("erp_survey_opt_outs",{
   foreignKey({name:"erp_opt_recorder",columns:[t.recordedBy],foreignColumns:[erpStaff.id]}),
   foreignKey({name:"erp_opt_releaser",columns:[t.releasedBy],foreignColumns:[erpStaff.id]}),
   uniqueIndex("erp_survey_opt_active").on(t.siteId,t.fingerprint).where(sql`released_at IS NULL`),
+]).enableRLS();
+
+// 구독·고정비(대표 전용). 해지는 보관으로 남기고 행을 지우지 않는다. docs/erp/COSTS-01.sql과 같은 이름·제약.
+export const erpCosts = pgTable("erp_costs", {
+  id: uuid("id").defaultRandom().primaryKey(), name: text("name").notNull(),
+  category: text("category", { enum: costCategories }).notNull(), cycle: text("cycle", { enum: costCycles }).notNull(),
+  amount: numeric("amount", { precision: 12, scale: 2 }).notNull(), currency: text("currency", { enum: costCurrencies }).notNull(),
+  anchorOn: date("anchor_on").notNull(), autoRenew: boolean("auto_renew").notNull().default(true),
+  paymentAlias: text("payment_alias"), memo: text("memo"), version: integer("version").notNull().default(1),
+  creationKey: uuid("creation_key").notNull().unique("erp_costs_creation_key_key"), inputHash: text("input_hash").notNull(),
+  changeKey: uuid("change_key"), changeHash: text("change_hash"),
+  createdBy: uuid("created_by").notNull(), updatedBy: uuid("updated_by").notNull(),
+  createdAt: time("created_at").notNull().defaultNow(), updatedAt: time("updated_at").notNull().defaultNow(), archivedAt: time("archived_at"),
+}, t => [
+  foreignKey({ name: "erp_costs_created_by_fkey", columns: [t.createdBy], foreignColumns: [erpStaff.id] }),
+  foreignKey({ name: "erp_costs_updated_by_fkey", columns: [t.updatedBy], foreignColumns: [erpStaff.id] }),
+  check("erp_cost_name", sql`btrim(name)<>'' AND char_length(name)<=60`),
+  check("erp_cost_category", sql`category IN ('hosting','database','domain','email','software','other')`),
+  check("erp_cost_cycle", sql`cycle IN ('monthly','yearly')`),
+  check("erp_cost_amount", sql`amount>0 AND amount<=100000000`),
+  check("erp_cost_currency", sql`currency IN ('KRW','USD') AND (currency<>'KRW' OR amount=trunc(amount))`),
+  check("erp_cost_anchor", sql`anchor_on BETWEEN '2000-01-01' AND '2099-12-31'`),
+  check("erp_cost_alias", sql`payment_alias IS NULL OR (btrim(payment_alias)<>'' AND char_length(payment_alias)<=40)`),
+  check("erp_cost_memo", sql`memo IS NULL OR (btrim(memo)<>'' AND char_length(memo)<=500)`),
+  check("erp_cost_version", sql`version>0`),
+  check("erp_cost_hashes", sql`input_hash ~ '^[0-9a-f]{64}$' AND num_nonnulls(change_key,change_hash) IN (0,2) AND (change_hash IS NULL OR change_hash ~ '^[0-9a-f]{64}$')`),
+]).enableRLS();
+export const erpCostChannels = pgTable("erp_cost_channels", {
+  costId: uuid("cost_id").notNull(), channelId: uuid("channel_id").notNull(),
+}, t => [
+  primaryKey({ name: "erp_cost_channels_pkey", columns: [t.costId, t.channelId] }),
+  foreignKey({ name: "erp_cost_channels_cost_id_fkey", columns: [t.costId], foreignColumns: [erpCosts.id] }),
+  foreignKey({ name: "erp_cost_channels_channel_id_fkey", columns: [t.channelId], foreignColumns: [erpChannels.id] }),
+  index("erp_cost_channels_channel").on(t.channelId),
+]).enableRLS();
+export const erpCostSettings = pgTable("erp_cost_settings", {
+  id: integer("id").primaryKey(), usdKrw: numeric("usd_krw", { precision: 8, scale: 2 }),
+  updatedBy: uuid("updated_by"), updatedAt: time("updated_at"),
+}, t => [
+  foreignKey({ name: "erp_cost_settings_updated_by_fkey", columns: [t.updatedBy], foreignColumns: [erpStaff.id] }),
+  check("erp_cost_settings_one", sql`id=1`),
+  check("erp_cost_settings_rate", sql`usd_krw IS NULL OR usd_krw>0`),
+  check("erp_cost_settings_writer", sql`num_nonnulls(updated_by,updated_at) IN (0,2)`),
 ]).enableRLS();

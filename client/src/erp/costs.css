@@ -1,0 +1,56 @@
+.erp-main:has(> .cost-page) { width: 100%; max-width: 1320px; margin-inline: auto; padding: 28px 24px 40px; }
+.cost-page { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.cost-warn { color: #893b31; font-weight: 600; }
+.cost-usd { font-size: 14px; color: var(--erp-ink); font-variant-numeric: tabular-nums; }
+
+.cost-rate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 12px 16px; background: var(--erp-surface); border: 1px solid var(--erp-line); border-radius: var(--erp-card); font-size: 14px; }
+.cost-rate > label { font-weight: 600; }
+.cost-rate-row { display: inline-flex; align-items: center; gap: 8px; }
+.erp .cost-rate input { width: 120px; min-height: 44px; padding: 0 12px; border: 1px solid var(--erp-border); border-radius: 10px; font: inherit; text-align: right; font-variant-numeric: tabular-nums; }
+.erp .cost-rate button { min-height: 44px; padding: 0 16px; border-radius: var(--erp-pill); background: var(--erp-green); color: white; font: inherit; font-weight: 600; }
+.cost-rate small { color: var(--erp-ink-2); }
+
+.cost-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.cost-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 16px 18px; background: var(--erp-surface); border: 1px solid var(--erp-line); border-radius: var(--erp-card); }
+.erp .cost-card h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--erp-ink-2); }
+.cost-card h2 span { font-weight: 500; }
+.cost-card strong { font-size: 24px; line-height: 1.25; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cost-card small { font-size: 12px; color: var(--erp-ink-2); }
+.cost-card small.cost-warn { color: #893b31; }
+
+.cost-name-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 6px 0; }
+.erp .cost-name-cell .erp-row-link { min-height: 28px; }
+.cost-name-cell small { font-size: 12px; }
+.cost-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.cost-chip, .cost-chip-more { display: inline-flex; align-items: center; min-height: 24px; padding: 0 9px; border-radius: var(--erp-pill); background: #e9e7f6; color: #51457f; font-size: 12px; font-weight: 600; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.cost-chip[data-common] { background: #f0f0f3; color: #505056; }
+.cost-chip-more { background: transparent; color: var(--erp-ink-2); padding: 0 4px; }
+.cost-next { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.erp-row-badge.cost-dday { background: #fbefd9; color: #78561e; }
+.cost-next .cost-warn { font-size: 12px; }
+
+.cost-upcoming { width: 100%; max-width: 760px; margin-top: 28px; padding: 16px 18px; }
+.erp .cost-upcoming h2 { margin: 0 0 8px; font-size: 15px; font-weight: 700; }
+.cost-upcoming ul { margin: 0; padding: 0; list-style: none; }
+.cost-upcoming a { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--erp-line); color: var(--erp-ink); text-decoration: none; }
+.cost-upcoming li:first-child a { border-top: 0; }
+.cost-upcoming a > span:first-child { font-weight: 600; }
+.cost-upcoming a:hover > span:first-child { text-decoration: underline; }
+
+@media (max-width: 700px) {
+  .erp-main:has(> .cost-page) { padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); }
+  .cost-page { gap: 14px; }
+  .erp .cost-page .cost-heading { display: flex; }
+  .erp .cost-heading h1 { font-size: 24px; }
+  .cost-heading .erp-list-create { display: none; }
+  .cost-cards { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cost-card { padding: 12px; }
+  .cost-card strong { font-size: 18px; }
+  .cost-page .erp-list-toolbar { margin: 0 -16px; }
+  .cost-page .erp-list-cards { padding: 0; }
+  .cost-page > :is(.erp-list-empty, .erp-busy, .erp-failure) { margin: 0; }
+  .cost-row-card { align-items: flex-start; min-height: 44px; }
+  .cost-row-card .erp-list-card-text > span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .cost-row-card > svg { flex-shrink: 0; margin-top: 4px; color: var(--erp-ink-2); }
+  .erp .cost-rate input { width: 100px; }
+}
